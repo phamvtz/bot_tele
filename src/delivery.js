@@ -6,6 +6,15 @@ import { checkStock, invalidateStockCache } from "./inventory.js";
 import { broadcastNewOrder, maskBuyerName } from "./broadcast.js";
 import { sendLog } from "./lib/logger.js";
 import { recordFlashSalePurchase } from "./flash-sale.js";
+import {
+    buildProviderHeaders,
+    appendProviderQueryAuth,
+    extractProviderProductList,
+    findMatchingProviderProduct,
+    evaluateProviderStock,
+    buildProviderPurchaseRequest,
+    extractApiDeliveryContent,
+} from "./api-provider.js";
 
 function httpGet(urlStr, headers = {}) {
     return new Promise((resolve, reject) => {
@@ -23,6 +32,9 @@ function httpGet(urlStr, headers = {}) {
             let data = "";
             res.on("data", (c) => data += c);
             res.on("end", () => {
+                if (res.statusCode >= 400) {
+                    return reject(new Error(`HTTP ${res.statusCode} — ${data.slice(0, 200)}`));
+                }
                 try { resolve(JSON.parse(data)); }
                 catch { reject(new Error(`Invalid JSON from provider`)); }
             });
@@ -1855,69 +1867,52 @@ async function deliverApiCall({ prisma, telegram, order, product, chatId, lang =
     }
 
     try {
-        const headers = { "Content-Type": "application/json", "Accept": "application/json" };
-        if (apiKey) {
-            if (authMode === "bearer")     headers["Authorization"] = `Bearer ${apiKey}`;
-            else if (authMode === "plain") headers["Authorization"] = apiKey;
-            else if (authMode === "x-api-key") headers["X-Api-Key"] = apiKey;
-        }
-        if (customHeaders) {
-            customHeaders.split("\n").forEach((line) => {
-                const [k, ...v] = line.split(":"); if (k && v.length) headers[k.trim()] = v.join(":").trim();
-            });
-        }
+        const {
+            baseUrl = "",
+            purchaseEndpoint = "",
+            listEndpoint = "",
+            idField = "",
+            stockField = "",
+            providerProductId,
+            providerProductCode = "",
+        } = config;
+        const needsListLookup = Boolean(listEndpoint && (stockField || (purchaseEndpoint.includes("/api/v1/orders") && !providerProductCode)));
+        let foundProduct = null;
 
-        // Kiểm tra tồn kho thực tế từ API provider trước khi mua
-        if (listEndpoint && stockField && providerProductId) {
-            let listUrl = `${baseUrl}${listEndpoint}`;
-            if (authMode === "query" && apiKey) {
-                listUrl += `${listUrl.includes("?") ? "&" : "?"}api_key=${encodeURIComponent(apiKey)}`;
-            }
-            const listData = await httpGet(listUrl, { ...headers, "Content-Type": undefined }).catch(() => null);
+        // Kiểm tra tồn kho thực tế từ API provider (hoặc lấy product_code TeleShop) trước khi mua
+        if (needsListLookup && (providerProductId || providerProductCode)) {
+            const listUrl = appendProviderQueryAuth(`${String(baseUrl).replace(/\/$/, "")}${listEndpoint}`, config);
+            const listHeaders = buildProviderHeaders({ ...config, includeJsonContentType: false });
+            const listData = await httpGet(listUrl, listHeaders).catch(() => null);
             if (listData) {
-                const arr = Array.isArray(listData) ? listData
-                    : (listData.data || listData.products || listData.items || listData.result || listData.list || []);
-                const pid = String(providerProductId);
-                const found = arr.find((p) =>
-                    String(p[idField] ?? "") === pid ||
-                    String(p._id ?? "") === pid ||
-                    String(p.id ?? "") === pid
-                );
-                if (found) {
-                    const sv = found[stockField];
-                    const isOut = sv === null || sv === false || sv === "false" || sv === "0"
-                        || (typeof sv === "number" && sv <= 0)
-                        || (typeof sv === "string" && !isNaN(sv) && Number(sv) <= 0);
-                    if (isOut) {
-                        const refundable = isPaidUpfrontMethod(order.paymentMethod) && order.finalAmount > 0;
-                        if (refundable) {
-                            const refundResult = await refund(
-                                String(order.odelegramId || order.chatId),
-                                order.finalAmount,
-                                order.id,
-                                `Hoàn tiền hết hàng — đơn #${orderId}`,
-                            );
-                            if (!refundResult?.success) throw new Error(refundResult?.error || "Refund failed");
-                        }
-                        await prisma.order.update({ where: { id: order.id }, data: { status: "CANCELED", deliveryRef: "OUT_OF_STOCK" } });
-                        await telegram.sendMessage(chatId,
-                            `${iconOf("OUT_OF_STOCK_SAD")} <b>Hết hàng</b>\n\nSản phẩm <b>${escapeHtml(product.name)}</b> hiện đã hết hàng tại nhà cung cấp.\n\n` +
-                            (refundable
-                                ? `${iconOf("STATUS_SUCCESS")} Đã hoàn <b>${order.finalAmount.toLocaleString()}đ</b> vào ví của bạn.`
-                                : `Vui lòng liên hệ admin để được hoàn tiền.`),
-                            { parse_mode: "HTML" }
-                        ).catch(() => {});
-                        return { deliveryRef: "OUT_OF_STOCK" };
+                const arr = extractProviderProductList(listData);
+                foundProduct = findMatchingProviderProduct(arr, { providerProductId, providerProductCode, idField });
+                const stockCheck = evaluateProviderStock(foundProduct, { quantity: order.quantity, stockField });
+                if (stockCheck.outOfStock) {
+                    const refundable = isPaidUpfrontMethod(order.paymentMethod) && order.finalAmount > 0;
+                    if (refundable) {
+                        const refundResult = await refund(
+                            String(order.odelegramId || order.chatId),
+                            order.finalAmount,
+                            order.id,
+                            `Hoàn tiền hết hàng — đơn #${orderId}`,
+                        );
+                        if (!refundResult?.success) throw new Error(refundResult?.error || "Refund failed");
                     }
+                    await prisma.order.update({ where: { id: order.id }, data: { status: "CANCELED", deliveryRef: "OUT_OF_STOCK" } });
+                    await telegram.sendMessage(chatId,
+                        `${iconOf("OUT_OF_STOCK_SAD")} <b>Hết hàng</b>\n\nSản phẩm <b>${escapeHtml(product.name)}</b> hiện đã hết hàng tại nhà cung cấp.\n\n` +
+                        (refundable
+                            ? `${iconOf("STATUS_SUCCESS")} Đã hoàn <b>${order.finalAmount.toLocaleString()}đ</b> vào ví của bạn.`
+                            : `Vui lòng liên hệ admin để được hoàn tiền.`),
+                        { parse_mode: "HTML" }
+                    ).catch(() => {});
+                    return { deliveryRef: "OUT_OF_STOCK" };
                 }
             }
         }
 
-        let purchaseUrl = `${baseUrl}${purchaseEndpoint}`;
-        if (authMode === "query" && apiKey) {
-            const sep = purchaseUrl.includes("?") ? "&" : "?";
-            purchaseUrl += `${sep}api_key=${encodeURIComponent(apiKey)}`;
-        }
+        const purchaseReq = buildProviderPurchaseRequest({ config, order, orderCode: orderId, foundProduct });
         const providerClaim = await prisma.order.updateMany({
             where: { id: order.id, status: "DELIVERING", deliveryRef: { in: [null, ""] } },
             data: { deliveryRef: API_CALL_WIP_REF },
@@ -1930,11 +1925,8 @@ async function deliverApiCall({ prisma, telegram, order, product, chatId, lang =
             return { deliveryRef: API_CALL_WIP_REF, skipped: true, blocked: true };
         }
 
-        const data = await httpPost(purchaseUrl,
-            { productId: providerProductId, quantity: order.quantity, orderId },
-            headers
-        );
-        const content = data.content || data.key || data.account || data.serial || data.code || data.result || data.data || JSON.stringify(data, null, 2);
+        const data = await httpPost(purchaseReq.url, purchaseReq.body, purchaseReq.headers);
+        const content = extractApiDeliveryContent(data);
 
         await prisma.order.update({
             where: { id: order.id },

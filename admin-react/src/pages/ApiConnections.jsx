@@ -8,7 +8,7 @@ import EmptyState from "../components/EmptyState";
 import { ToastContainer, useToast } from "../components/Toast";
 import { formatCurrency } from "../utils/format";
 
-const EMPTY_FORM = { name: "", baseUrl: "", apiKey: "", authMode: "bearer", listEndpoint: "/products", purchaseEndpoint: "/orders", customHeaders: "", currency: "VND" };
+const EMPTY_FORM = { name: "", baseUrl: "", apiKey: "", authMode: "bearer", apiFormat: "standard", listEndpoint: "/products", purchaseEndpoint: "/orders", customHeaders: "", currency: "VND" };
 
 // Heuristic: pick best field from an object for id/name/price
 function pick(obj, candidates) {
@@ -116,6 +116,7 @@ export default function ApiConnections() {
           const oid = p.originalId ?? p.origId;
           return {
             originalId: oid,
+            productCode: p.origCode || p.raw?.code || "",
             name: userNames[oid] ?? p.name ?? p.origName,
             price: userPrices[oid] !== undefined ? userPrices[oid] : (p.price ?? p.origPrice ?? 0),
             description: p.origDesc || "",
@@ -142,10 +143,10 @@ export default function ApiConnections() {
     if (!mappedProducts.length) return;
     if (!confirm(`Nhập tất cả ${mappedProducts.length} sản phẩm vào bot?`)) return;
     const all = mappedProducts.map((item) => ({
-      origId: item.origId, origName: userNames[item.origId] ?? item.origName,
+      origId: item.origId, origCode: item.origCode, origName: userNames[item.origId] ?? item.origName,
       origPrice: userPrices[item.origId] !== undefined ? userPrices[item.origId] : item.origPrice,
       origDesc: item.origDesc,
-      originalId: item.origId, name: userNames[item.origId] ?? item.origName,
+      originalId: item.origId, productCode: item.origCode || item.raw?.code || "", name: userNames[item.origId] ?? item.origName,
       price: userPrices[item.origId] !== undefined ? userPrices[item.origId] : item.origPrice,
       description: item.origDesc || "",
     }));
@@ -166,8 +167,29 @@ export default function ApiConnections() {
       setDelModal({ provider: p, count: null, loading: false });
     }
   }
-  function openEdit(p) { setForm({ name: p.name, baseUrl: p.baseUrl, apiKey: "", authMode: p.authMode || "bearer", listEndpoint: p.listEndpoint, purchaseEndpoint: p.purchaseEndpoint, customHeaders: p.customHeaders || "", currency: p.currency || "VND" }); setProviderModal({ provider: p }); }
+  function openEdit(p) { setForm({ name: p.name, baseUrl: p.baseUrl, apiKey: "", authMode: p.authMode || "bearer", apiFormat: p.apiFormat || "standard", listEndpoint: p.listEndpoint, purchaseEndpoint: p.purchaseEndpoint, customHeaders: p.customHeaders || "", currency: p.currency || "VND" }); setProviderModal({ provider: p }); }
   function openBrowse(p) { setBrowseProvider(p); setRawProducts([]); setFetchError(""); setRawSample(null); setSelected({}); setUserPrices({}); setUserNames({}); setImportMsg(""); setImportError(""); setIdField(""); setNameField(""); setPriceField(""); setStockField(""); setDescField(""); setBulkPrice(""); }
+
+  function handleFormatChange(e) {
+    const nextFmt = e.target.value;
+    setForm((prev) => {
+      if (nextFmt === "teleshop") {
+        return {
+          ...prev,
+          apiFormat: nextFmt,
+          authMode: "bearer",
+          listEndpoint: !prev.listEndpoint || prev.listEndpoint === "/products" ? "/api/v1/products" : prev.listEndpoint,
+          purchaseEndpoint: !prev.purchaseEndpoint || prev.purchaseEndpoint === "/orders" ? "/api/v1/orders" : prev.purchaseEndpoint,
+        };
+      }
+      return {
+        ...prev,
+        apiFormat: nextFmt,
+        listEndpoint: prev.listEndpoint === "/api/v1/products" ? "/products" : prev.listEndpoint,
+        purchaseEndpoint: prev.purchaseEndpoint === "/api/v1/orders" ? "/orders" : prev.purchaseEndpoint,
+      };
+    });
+  }
 
   async function testProvider(p) {
     setTestingId(p.id);
@@ -184,11 +206,12 @@ export default function ApiConnections() {
   // Mapped view of rawProducts
   const mappedProducts = rawProducts.map((raw) => {
     const origId = String(idField ? raw[idField] ?? "" : guessId(raw));
+    const origCode = String(raw?.code || "").trim();
     const origName = String(nameField ? raw[nameField] ?? "" : guessName(raw));
     const origPrice = Number(priceField ? raw[priceField] ?? 0 : guessPrice(raw));
     const origStock = stockField ? raw[stockField] : guessStock(raw);
     const origDesc = String(descField ? raw[descField] ?? "" : guessDesc(raw));
-    return { origId, origName, origPrice, origStock, origDesc, raw };
+    return { origId, origCode, origName, origPrice, origStock, origDesc, raw };
   });
 
   const allFields = rawProducts.length ? Object.keys(rawProducts[0]) : [];
@@ -396,6 +419,17 @@ export default function ApiConnections() {
               <option value="query">Query param: ?api_key={"{key}"}</option>
               <option value="none">Không gửi tự động (dùng Custom Headers)</option>
             </select>
+          </div>
+          <div>
+            <label className="text-xs font-medium text-gray-400 block mb-1">Kiểu API mua hàng</label>
+            <select value={form.apiFormat} onChange={handleFormatChange}
+              className="w-full glass-input rounded-lg px-3 py-2 text-sm">
+              <option value="standard">Mặc định (POST productId / quantity / orderId)</option>
+              <option value="teleshop">TeleShop / ShopMail API v1 (/api/v1/products & /api/v1/orders)</option>
+            </select>
+            {form.apiFormat === "teleshop" && (
+              <p className="text-[11px] text-cyan-400 mt-1">Tự gửi <code>product_code</code> + header <code>Idempotency-Key</code> và tách mỗi dòng tài khoản.</p>
+            )}
           </div>
           <div className="grid grid-cols-2 gap-3">
             <div>

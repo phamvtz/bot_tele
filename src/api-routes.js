@@ -53,6 +53,12 @@ import {
     updateKey1bConfig,
     resetKey1bBatch,
 } from "./key1b.js";
+import {
+    buildProviderHeaders,
+    appendProviderQueryAuth,
+    extractProviderProductList,
+    detectProviderApiFormat,
+} from "./api-provider.js";
 import { deliverInviteGrantsMessages } from "./referral-scheduler.js";
 
 let _bot = null;
@@ -2149,10 +2155,24 @@ router.get("/api-providers", async (req, res) => {
 
 router.post("/api-providers", async (req, res) => {
     try {
-        const { name, baseUrl, apiKey, authMode, listEndpoint, purchaseEndpoint, customHeaders, currency } = req.body;
+        const { name, baseUrl, apiKey, authMode, apiFormat, listEndpoint, purchaseEndpoint, customHeaders, currency } = req.body;
         if (!name || !baseUrl) return res.status(400).json({ error: "name và baseUrl là bắt buộc" });
         const providers = await getProviders(prisma);
-        const provider = { id: Date.now().toString(), name, baseUrl: baseUrl.replace(/\/$/, ""), apiKey: apiKey || "", authMode: authMode || "bearer", listEndpoint: listEndpoint || "/products", purchaseEndpoint: purchaseEndpoint || "/orders", customHeaders: customHeaders || "", currency: currency || "VND", createdAt: new Date().toISOString() };
+        const normalizedList = listEndpoint || "/products";
+        const normalizedPurchase = purchaseEndpoint || "/orders";
+        const provider = {
+            id: Date.now().toString(),
+            name,
+            baseUrl: baseUrl.replace(/\/$/, ""),
+            apiKey: apiKey || "",
+            authMode: authMode || "bearer",
+            apiFormat: detectProviderApiFormat({ apiFormat, listEndpoint: normalizedList, purchaseEndpoint: normalizedPurchase }),
+            listEndpoint: normalizedList,
+            purchaseEndpoint: normalizedPurchase,
+            customHeaders: customHeaders || "",
+            currency: currency || "VND",
+            createdAt: new Date().toISOString(),
+        };
         providers.push(provider);
         await saveProviders(prisma, providers);
         res.json(maskProviderForClient(provider));
@@ -2266,31 +2286,10 @@ router.post("/api-providers/:id/fetch-products", async (req, res) => {
         const provider = providers.find((p) => p.id === req.params.id);
         if (!provider) return res.status(404).json({ error: "Provider not found" });
 
-        const headers = { "Accept": "application/json" };
-        const authMode = provider.authMode || "bearer";
-        if (provider.apiKey) {
-            if (authMode === "bearer")    headers["Authorization"] = `Bearer ${provider.apiKey}`;
-            else if (authMode === "plain") headers["Authorization"] = provider.apiKey;
-            else if (authMode === "x-api-key") headers["X-Api-Key"] = provider.apiKey;
-            // authMode === "none" → no auth header, rely on customHeaders
-        }
-        if (provider.customHeaders) {
-            provider.customHeaders.split("\n").forEach((line) => {
-                const [k, ...v] = line.split(":"); if (k && v.length) headers[k.trim()] = v.join(":").trim();
-            });
-        }
-
-        let url = `${provider.baseUrl}${provider.listEndpoint}`;
-        if (authMode === "query" && provider.apiKey) {
-            const sep = url.includes("?") ? "&" : "?";
-            url += `${sep}api_key=${encodeURIComponent(provider.apiKey)}`;
-        }
-
+        const headers = buildProviderHeaders(provider);
+        const url = appendProviderQueryAuth(`${String(provider.baseUrl || "").replace(/\/$/, "")}${provider.listEndpoint}`, provider);
         const data = await httpGetJson(url, headers);
-        // Try common envelope keys; fall back to raw data as array
-        const products = Array.isArray(data)
-            ? data
-            : (data.data || data.products || data.items || data.result || data.services || data.list || []);
+        const products = extractProviderProductList(data);
         res.json({ products, total: products.length, rawSample: products.length === 0 ? data : undefined });
     } catch (e) { res.status(400).json({ error: e.cause?.message || e.message }); }
 });
@@ -2305,10 +2304,24 @@ router.post("/api-providers/:id/import", async (req, res) => {
         // unlisted=true: import cả lô dạng ẩn — không hiện trong danh mục/web shop,
         // chỉ bán qua link t.me/<bot>?start=product_<id>.
         const asUnlisted = unlisted === true || unlisted === "true";
+        const resolvedFormat = detectProviderApiFormat(provider);
         const created = [];
         for (let i = 0; i < products.length; i++) {
             const item = products[i];
-            const payload = JSON.stringify({ providerId: provider.id, providerProductId: item.originalId, purchaseEndpoint: provider.purchaseEndpoint, listEndpoint: provider.listEndpoint || "", idField, stockField, baseUrl: provider.baseUrl, apiKey: provider.apiKey, authMode: provider.authMode || "bearer", customHeaders: provider.customHeaders || "" });
+            const payload = JSON.stringify({
+                providerId: provider.id,
+                providerProductId: item.originalId,
+                providerProductCode: item.productCode || "",
+                apiFormat: resolvedFormat,
+                purchaseEndpoint: provider.purchaseEndpoint,
+                listEndpoint: provider.listEndpoint || "",
+                idField,
+                stockField,
+                baseUrl: provider.baseUrl,
+                apiKey: provider.apiKey,
+                authMode: provider.authMode || "bearer",
+                customHeaders: provider.customHeaders || "",
+            });
             const product = await prisma.product.create({
                 data: { code: autoCode(item.name, i), name: item.name, price: Number(item.price) || 0, currency: provider.currency || "VND", deliveryMode: "API_CALL", payload, description: item.description || null, categoryId: item.categoryId || null, isActive: true, unlisted: asUnlisted },
             });
