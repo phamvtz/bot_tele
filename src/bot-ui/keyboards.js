@@ -416,16 +416,10 @@ export function buildReplyKeyboard({ isAdmin = false, icons = {}, iconIds = null
         if (id) btn.icon_custom_emoji_id = id;
         return btn;
     };
-    // Menu dưới: Tạo API key / Hỗ trợ / Ví / API key của tôi / Nhập GIFTCODE / Ngôn ngữ
-    // (+ hàng nút Mở Cửa Hàng Mini App trên cùng khi MINI_APP_URL được cấu hình).
-    // Ba nút Ví–key–giftcode thêm theo yêu cầu 2026-09-13: đó là ba thứ khách chạm
-    // hằng ngày (xem số dư, xem key đang dùng, đổi mã quà) mà trước chỉ với được qua
-    // menu inline. Các chức năng còn lại (Mua hàng, Đơn hàng, Tài khoản, Giới thiệu)
-    // vẫn dùng qua menu inline và lệnh — bàn phím dưới giữ gọn.
-    //
-    // Ô đầu ưu tiên "Tạo API key" (lối vào chính của shop). Cửa hàng API key chưa
-    // cấu hình hoặc bị ẩn thì rơi về "Sản phẩm" — chứ để trống một ô ở bàn phím
-    // dưới thì khách mất luôn lối tắt tới hàng hoá.
+    // Menu dưới: Mở Mini App / Mua hàng / Tạo API key / Hỗ trợ / Ví / API key của tôi / Nhập GIFTCODE / Ngôn ngữ.
+    // Thêm nút Mua hàng (LIST_PRODUCTS) full-width ngay dưới Mở Mini App để đồng bộ
+    // lối vào chính với menu inline. Ô đầu hàng kế tiếp vẫn ưu tiên "Tạo API key"
+    // (nếu tắt hoặc chưa cấu hình thì rơi về "Sản phẩm").
     // Bàn phím dưới cũng theo cấu hình ẩn — để nút vẫn nằm đây sau khi admin ẩn
     // nó khỏi menu inline thì coi như chưa ẩn được gì.
     const vis = (action) => isMenuActionVisibleSync(action);
@@ -435,6 +429,11 @@ export function buildReplyKeyboard({ isAdmin = false, icons = {}, iconIds = null
         if (miniAppUrl && vis("OPEN_MINI_APP")) {
             rows.push([
                 replyWebAppBtn("OPEN_MINI_APP", lg ? uiLabel(lg, "openMiniApp") : "Mở Cửa Hàng Mini App", miniAppUrl),
+            ]);
+        }
+        if (vis("LIST_PRODUCTS")) {
+            rows.push([
+                t("LIST_PRODUCTS", lg ? uiLabel(lg, "buy") : "Mua hàng"),
             ]);
         }
         const apikeyOk = isGpt2apiEnabledSync() && vis("APIKEY_BUY");

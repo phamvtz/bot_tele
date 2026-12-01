@@ -6665,7 +6665,7 @@ ${lines.join("\n\n")}`, {
         // Ví–key–giftcode (2026-09-13). Thêm nút vào buildReplyKeyboard mà quên thêm
         // vào đây thì nút bấm im lặng — test menu-button-toggles bắt lỗi này.
         const REPLY_ACTIONS = new Set([
-            "OPEN_MINI_APP", "ALL_PRODUCTS", "APIKEY_BUY", "HELP", "LANGUAGE", "ADMIN_PANEL",
+            "OPEN_MINI_APP", "LIST_PRODUCTS", "ALL_PRODUCTS", "APIKEY_BUY", "HELP", "LANGUAGE", "ADMIN_PANEL",
             "WALLET", "REDEEM_GIFTCODE", "APIKEY_MY_KEYS",
         ]);
         const textMap = new Map();

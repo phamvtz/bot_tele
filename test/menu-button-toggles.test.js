@@ -131,10 +131,22 @@ test("ẩn 'Tạo API key' thì ô đầu rơi về 'Sản phẩm', không bỏ 
     assert.ok(!texts.some((t) => /Tạo API key/.test(t)));
 });
 
+test("bàn phím dưới có nút Mua hàng (LIST_PRODUCTS) và ẩn được qua BTN_CATALOG", async () => {
+    await hide();
+    const textsVi = textsOf(buildReplyKeyboard({ lang: "vi" }));
+    const textsEn = textsOf(buildReplyKeyboard({ lang: "en" }));
+    assert.ok(textsVi.some((t) => /Mua hàng/.test(t)), "bàn phím dưới phải có nút Mua hàng (vi)");
+    assert.ok(textsEn.some((t) => /Buy/.test(t)), "bàn phím dưới phải có nút Buy (en)");
+
+    await hide("BTN_CATALOG");
+    const textsHidden = textsOf(buildReplyKeyboard({ lang: "vi" }));
+    assert.ok(!textsHidden.some((t) => /Mua hàng/.test(t)), "tắt BTN_CATALOG thì Mua hàng phải ẩn khỏi bàn phím dưới");
+});
+
 test("tắt sạch bàn phím dưới → GỠ bàn phím, không gửi bàn phím rỗng", async () => {
     // Markup.keyboard([]) để Telegram giữ nguyên bàn phím cũ trên máy khách,
     // tức là ẩn không có tác dụng gì.
-    await hide("BTN_APIKEY", "BTN_ALL_PRODUCTS", "BTN_SUPPORT", "BTN_LANGUAGE", "BTN_WALLET", "BTN_GIFTCODE", "BTN_MYKEYS");
+    await hide("BTN_CATALOG", "BTN_APIKEY", "BTN_ALL_PRODUCTS", "BTN_SUPPORT", "BTN_LANGUAGE", "BTN_WALLET", "BTN_GIFTCODE", "BTN_MYKEYS");
     const kb = buildReplyKeyboard({ lang: "vi" });
     assert.equal(kb.reply_markup.remove_keyboard, true);
 });
@@ -165,7 +177,7 @@ test("mọi action trên bàn phím dưới đều nằm trong REPLY_ACTIONS", a
     const botSource = await readFile(new URL("../src/bot.js", import.meta.url), "utf8");
     const set = botSource.match(/const REPLY_ACTIONS = new Set\(\[([^\]]*)\]\)/);
     assert.ok(set, "không tìm thấy REPLY_ACTIONS");
-    for (const action of ["APIKEY_BUY", "ALL_PRODUCTS", "HELP", "LANGUAGE", "WALLET", "REDEEM_GIFTCODE", "APIKEY_MY_KEYS"]) {
+    for (const action of ["LIST_PRODUCTS", "APIKEY_BUY", "ALL_PRODUCTS", "HELP", "LANGUAGE", "WALLET", "REDEEM_GIFTCODE", "APIKEY_MY_KEYS"]) {
         assert.ok(set[1].includes(`"${action}"`), `${action} có trên bàn phím dưới nhưng thiếu trong REPLY_ACTIONS`);
     }
 });
