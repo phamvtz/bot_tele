@@ -1,13 +1,45 @@
 import { useState } from "react";
 import { createPortal } from "react-dom";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
-import { ShoppingCart, X, Eye, DownloadCloud, Search, ChevronUp, ChevronDown } from "lucide-react";
+import { ShoppingCart, X, Eye, DownloadCloud, Search, ChevronUp, ChevronDown, KeyRound, Copy, Check } from "lucide-react";
 import { api } from "../api/endpoints";
 import TabFilter from "../components/TabFilter";
 import Pagination from "../components/Pagination";
 import Badge from "../components/Badge";
 import EmptyState from "../components/EmptyState";
 import { formatCurrency, formatDate, formatOrderCode } from "../utils/format";
+
+const SERVER_FAMILY_STYLE = {
+  Claude: "bg-amber-500/15 text-amber-300 border-amber-500/30",
+  Codex: "bg-cyan-500/15 text-cyan-300 border-cyan-500/30",
+  Antigravity: "bg-violet-500/15 text-violet-300 border-violet-500/30",
+  Gemini: "bg-sky-500/15 text-sky-300 border-sky-500/30",
+};
+
+function fmtTokens(n) {
+  const num = Number(n || 0);
+  if (num <= 0) return "0";
+  const m = num / 1e6;
+  if (m >= 1000) return `${Number((m / 1000).toFixed(2))}B`;
+  if (Number.isInteger(m)) return `${m}M`;
+  return `${Number(m.toFixed(2))}M`;
+}
+
+function formatServerBadgeText(meta) {
+  if (!meta?.profileName) return "Mặc định";
+  if (meta.serverFamily && !meta.profileName.toLowerCase().includes(meta.serverFamily.toLowerCase())) {
+    return `${meta.serverFamily} · ${meta.profileName}`;
+  }
+  return meta.profileName;
+}
+
+function formatValidity(meta) {
+  if (!meta) return "—";
+  if (meta.isRenew) return meta.validDays > 0 ? `+${meta.validDays} ngày` : "Không cộng ngày";
+  if (meta.validDays === 0) return "Không hết hạn";
+  if (meta.validDays > 0) return `${meta.validDays} ngày`;
+  return "Mặc định";
+}
 
 const TABS = [
   { value: "", label: "Tất cả" },
@@ -47,10 +79,19 @@ export default function Orders() {
   });
   const [search, setSearch] = useState("");
   const [searchInput, setSearchInput] = useState("");
+  const [profileId, setProfileId] = useState("");
+  const [copiedKey, setCopiedKey] = useState(false);
   const [sortCol, setSortCol] = useState("createdAt");
   const [sortDir, setSortDir] = useState("desc");
   const [startDate, setStartDate] = useState("");
   const [endDate, setEndDate] = useState("");
+
+  const { data: cfgData } = useQuery({
+    queryKey: ["gpt2api-config"],
+    queryFn: api.gpt2apiConfig,
+    staleTime: 60_000,
+  });
+  const servers = cfgData?.effectiveProfiles || [];
 
   function setPreset(days) {
     const end = new Date().toISOString().split("T")[0];
@@ -72,7 +113,7 @@ export default function Orders() {
   }
 
   const { data, isLoading } = useQuery({
-    queryKey: ["orders", tab, page, pageSize, search, sortCol, sortDir, startDate, endDate],
+    queryKey: ["orders", tab, page, pageSize, search, profileId, sortCol, sortDir, startDate, endDate],
     queryFn: () => api.orders({
       status: tab,
       page,
@@ -80,6 +121,7 @@ export default function Orders() {
       sort: sortCol,
       order: sortDir,
       ...(search ? { search } : {}),
+      ...(profileId ? { profileId } : {}),
       ...(startDate ? { startDate } : {}),
       ...(endDate ? { endDate } : {}),
     }),
@@ -209,7 +251,21 @@ export default function Orders() {
             )}
           </div>
 
-          <form onSubmit={doSearch} className="flex items-center gap-1.5 ml-auto">
+          <div className="flex items-center gap-2 flex-wrap ml-auto">
+            <select
+              value={profileId}
+              onChange={(e) => { setProfileId(e.target.value); setPage(1); }}
+              className="dev-input px-2.5 py-1 text-xs font-mono text-slate-300 max-w-[220px]"
+              title="Lọc theo loại đơn / Server API Key"
+            >
+              <option value="">Tất cả đơn & server</option>
+              <option value="all_apikey">Chỉ đơn API Key</option>
+              {servers.map((s) => (
+                <option key={s.id} value={String(s.id)}>{s.name}</option>
+              ))}
+            </select>
+
+            <form onSubmit={doSearch} className="flex items-center gap-1.5">
             <div className="relative">
               <Search size={12} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-500" />
               <input
@@ -225,16 +281,17 @@ export default function Orders() {
             >
               TÌM
             </button>
-            {search && (
-              <button
-                type="button"
-                onClick={() => { setSearch(""); setSearchInput(""); setPage(1); }}
-                className="text-xs text-slate-500 hover:text-slate-300 font-mono ml-1"
-              >
-                ✕
-              </button>
-            )}
-          </form>
+              {search && (
+                <button
+                  type="button"
+                  onClick={() => { setSearch(""); setSearchInput(""); setPage(1); }}
+                  className="text-xs text-slate-500 hover:text-slate-300 font-mono ml-1"
+                >
+                  ✕
+                </button>
+              )}
+            </form>
+          </div>
         </div>
 
         {isLoading ? (
@@ -295,10 +352,55 @@ export default function Orders() {
                             <div className="text-[11px] font-mono text-slate-500 mt-0.5">{o.user.telegramId}</div>
                           )}
                         </td>
-                        <td className="px-3 py-3 text-slate-300 max-w-[180px]">
-                          <span className="truncate block font-medium" title={o.product?.name}>
-                            {o.product?.name || "—"}
-                          </span>
+                        <td className="px-3 py-3 text-slate-300 max-w-[290px]">
+                          {o.apiKeyMeta ? (
+                            <div className="space-y-1">
+                              <div className="flex items-center gap-1.5 flex-wrap">
+                                <span className="font-medium text-slate-100">API Key</span>
+                                <span className={`text-[10px] font-mono px-1.5 py-0.5 rounded border ${
+                                  o.apiKeyMeta.isRenew
+                                    ? "bg-amber-950/60 text-amber-300 border-amber-700/50"
+                                    : "bg-indigo-950/60 text-indigo-300 border-indigo-700/50"
+                                }`}>
+                                  {o.apiKeyMeta.kindLabel}
+                                </span>
+                              </div>
+                              <div>
+                                <span
+                                  className={`inline-flex items-center gap-1 text-[10px] font-mono px-2 py-0.5 rounded border max-w-full truncate ${
+                                    SERVER_FAMILY_STYLE[o.apiKeyMeta.serverFamily] || "bg-slate-800/80 text-slate-300 border-slate-700"
+                                  }`}
+                                  title={formatServerBadgeText(o.apiKeyMeta)}
+                                >
+                                  {formatServerBadgeText(o.apiKeyMeta)}
+                                </span>
+                              </div>
+                              <div className="text-[10px] font-mono text-slate-400 flex items-center gap-1.5 flex-wrap">
+                                <span>{o.apiKeyMeta.isRenew ? `+${fmtTokens(o.apiKeyMeta.tokenAmount)}` : fmtTokens(o.apiKeyMeta.tokenAmount)} token</span>
+                                <span>·</span>
+                                <span>{o.apiKeyMeta.rpm > 0 ? `${o.apiKeyMeta.rpm} RPM` : "RPM chuẩn"}</span>
+                                <span>·</span>
+                                <span>{formatValidity(o.apiKeyMeta)}</span>
+                                {o.apiKeyMeta.keyMasked && (
+                                  <>
+                                    <span>·</span>
+                                    <code className="text-emerald-400/90">{o.apiKeyMeta.keyMasked}</code>
+                                  </>
+                                )}
+                              </div>
+                            </div>
+                          ) : (
+                            <div>
+                              <span className="truncate block font-medium" title={o.product?.name}>
+                                {o.product?.name || "—"}
+                              </span>
+                              {o.product?.deliveryMode && o.product.deliveryMode !== "STOCK_LINES" && (
+                                <span className="text-[10px] font-mono text-slate-500">
+                                  {o.product.deliveryMode}
+                                </span>
+                              )}
+                            </div>
+                          )}
                         </td>
                         <td className="px-3 py-3 font-mono text-slate-400">{o.quantity}</td>
                         <td className="px-3 py-3 font-mono font-semibold text-slate-100">
@@ -318,7 +420,7 @@ export default function Orders() {
                         <td className="px-3.5 py-3 text-right">
                           <div className="flex items-center justify-end gap-1.5 flex-wrap">
                             <button
-                              onClick={() => { setDetail(o); setDetailId(o.id); }}
+                              onClick={() => { setCopiedKey(false); setDetail(o); setDetailId(o.id); }}
                               title="Xem chi tiết"
                               className="p-1 text-slate-400 hover:text-indigo-400 hover:bg-slate-800/60 rounded border border-transparent hover:border-slate-700 transition-all cursor-pointer"
                             >
@@ -391,7 +493,7 @@ export default function Orders() {
                       {[
                         ["Khách hàng", d.user?.firstName || d.userId || "—"],
                         ["Telegram ID", d.user?.telegramId || d.chatId || "—"],
-                        ["Sản phẩm", d.product?.name || "—"],
+                        ["Sản phẩm", d.apiKeyMeta ? `API Key (${d.apiKeyMeta.kindLabel})` : (d.product?.name || "—")],
                         ["Số lượng", d.quantity],
                         ["Tổng thanh toán", formatCurrency(d.finalAmount)],
                         ["Phương thức", d.paymentMethod || "—"],
@@ -405,17 +507,124 @@ export default function Orders() {
                       ))}
                     </div>
 
+                    {/* Chi tiết server & gói API Key */}
+                    {d.apiKeyMeta && (() => {
+                      const meta = d.apiKeyMeta;
+                      const badgeStyle = SERVER_FAMILY_STYLE[meta.serverFamily] || "bg-slate-800 text-slate-300 border-slate-700";
+                      const keyValue = meta.keyFull || meta.keyMasked;
+                      return (
+                        <div className="p-3.5 rounded-xl bg-slate-900/70 border border-indigo-500/25 space-y-3">
+                          <div className="flex items-center justify-between gap-2 flex-wrap">
+                            <span className="eyebrow text-indigo-300 flex items-center gap-1.5">
+                              <KeyRound size={13} className="text-indigo-400" />
+                              CHI TIẾT SERVER & GÓI API KEY
+                            </span>
+                            <span className={`text-[11px] font-mono px-2.5 py-0.5 rounded-md border font-semibold ${badgeStyle}`}>
+                              {formatServerBadgeText(meta)}
+                            </span>
+                          </div>
+
+                          <div className="grid grid-cols-2 gap-2 text-xs">
+                            <div className="p-2 rounded-lg bg-slate-950/60 border border-slate-800/80">
+                              <span className="text-[10px] font-mono text-slate-400 block">Loại đơn</span>
+                              <span className="font-mono font-semibold text-slate-200">{meta.kindLabel}</span>
+                            </div>
+                            <div className="p-2 rounded-lg bg-slate-950/60 border border-slate-800/80">
+                              <span className="text-[10px] font-mono text-slate-400 block">Server ID / Nhóm</span>
+                              <span className="font-mono font-semibold text-slate-200">
+                                {meta.profileId != null ? `#${meta.profileId}` : "—"}
+                                {meta.serverFamily ? ` · ${meta.serverFamily}` : ""}
+                              </span>
+                            </div>
+                            <div className="p-2 rounded-lg bg-slate-950/60 border border-slate-800/80">
+                              <span className="text-[10px] font-mono text-slate-400 block">
+                                {meta.isRenew ? "Nạp thêm token" : "Quota token"}
+                              </span>
+                              <span className="font-mono font-semibold text-emerald-300">
+                                {meta.isRenew ? `+${fmtTokens(meta.tokenAmount)}` : fmtTokens(meta.tokenAmount)} token
+                                {meta.newTokens != null ? ` (tổng ${fmtTokens(meta.newTokens)})` : ""}
+                              </span>
+                            </div>
+                            <div className="p-2 rounded-lg bg-slate-950/60 border border-slate-800/80">
+                              <span className="text-[10px] font-mono text-slate-400 block">RPM / Thời hạn</span>
+                              <span className="font-mono font-semibold text-slate-200">
+                                {meta.rpm > 0 ? `${meta.rpm} RPM` : "RPM chuẩn"} · {formatValidity(meta)}
+                              </span>
+                            </div>
+                            {(meta.expiresAt || d.displayFinalUsd != null) && (
+                              <>
+                                <div className="p-2 rounded-lg bg-slate-950/60 border border-slate-800/80">
+                                  <span className="text-[10px] font-mono text-slate-400 block">Giá quy đổi (USD)</span>
+                                  <span className="font-mono font-semibold text-emerald-400">
+                                    {d.displayFinalUsd != null ? `$${Number(d.displayFinalUsd).toFixed(2)}` : "—"}
+                                  </span>
+                                </div>
+                                <div className="p-2 rounded-lg bg-slate-950/60 border border-slate-800/80">
+                                  <span className="text-[10px] font-mono text-slate-400 block">Hết hạn key</span>
+                                  <span className="font-mono font-semibold text-slate-200">
+                                    {meta.expiresAt ? formatDate(meta.expiresAt) : "Không hết hạn"}
+                                  </span>
+                                </div>
+                              </>
+                            )}
+                          </div>
+
+                          {keyValue && (
+                            <div className="space-y-1">
+                              <span className="text-[10px] font-mono text-slate-400 uppercase">API Key đã cấp</span>
+                              <div className="flex items-center gap-2">
+                                <code className="flex-1 bg-slate-950 text-emerald-300 font-mono text-xs px-2.5 py-1.5 rounded-lg border border-slate-800 break-all">
+                                  {keyValue}
+                                </code>
+                                {meta.keyFull && (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      navigator.clipboard.writeText(meta.keyFull);
+                                      setCopiedKey(true);
+                                      setTimeout(() => setCopiedKey(false), 2000);
+                                    }}
+                                    className="p-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white border border-slate-700 transition-colors cursor-pointer"
+                                    title="Sao chép API Key"
+                                  >
+                                    {copiedKey ? <Check size={13} className="text-emerald-400" /> : <Copy size={13} />}
+                                  </button>
+                                )}
+                              </div>
+                            </div>
+                          )}
+
+                          {meta.endpoint && (
+                            <p className="text-[11px] font-mono text-slate-400 break-all">
+                              Endpoint: <span className="text-slate-300">{meta.endpoint}</span>
+                            </p>
+                          )}
+                        </div>
+                      );
+                    })()}
+
                     {/* Delivery content */}
                     {!fullDetail && detailId && (
                       <p className="text-xs font-mono text-slate-500 text-center py-2">Đang tải nội dung giao hàng...</p>
                     )}
                     {d.deliveryContent && (
-                      <div className="space-y-1.5">
-                        <span className="eyebrow text-slate-400">NỘI DUNG ĐÃ GIAO</span>
-                        <pre className="bg-slate-950/90 text-emerald-400 rounded-lg p-3 text-xs overflow-x-auto whitespace-pre-wrap break-all font-mono border border-slate-800">
-                          {d.deliveryContent}
-                        </pre>
-                      </div>
+                      d.apiKeyMeta ? (
+                        <details className="rounded-lg border border-slate-800/80 bg-slate-950/50 p-2.5">
+                          <summary className="text-[11px] font-mono text-slate-400 cursor-pointer select-none hover:text-slate-200">
+                            Xem payload JSON gốc
+                          </summary>
+                          <pre className="mt-2 bg-slate-950/90 text-emerald-400 rounded-lg p-3 text-xs overflow-x-auto whitespace-pre-wrap break-all font-mono border border-slate-800">
+                            {d.deliveryContent}
+                          </pre>
+                        </details>
+                      ) : (
+                        <div className="space-y-1.5">
+                          <span className="eyebrow text-slate-400">NỘI DUNG ĐÃ GIAO</span>
+                          <pre className="bg-slate-950/90 text-emerald-400 rounded-lg p-3 text-xs overflow-x-auto whitespace-pre-wrap break-all font-mono border border-slate-800">
+                            {d.deliveryContent}
+                          </pre>
+                        </div>
+                      )
                     )}
 
                     {d.deliveryRef && (

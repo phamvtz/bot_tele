@@ -59,6 +59,12 @@ import {
     extractProviderProductList,
     detectProviderApiFormat,
 } from "./api-provider.js";
+import {
+    API_KEY_DELIVERY_REFS,
+    buildGpt2apiProfileIndex,
+    buildApiKeyOrderMeta,
+    enrichOrdersWithApiKeyMeta,
+} from "./order-details.js";
 import { deliverInviteGrantsMessages } from "./referral-scheduler.js";
 
 let _bot = null;
@@ -436,26 +442,69 @@ router.get("/orders", async (req, res) => {
         const page = Math.max(1, Number(req.query.page) || 1);
         const limit = Math.min(100, Number(req.query.limit) || 20);
         const where = {};
+        const andClauses = [];
         if (req.query.status) where.status = req.query.status;
         if (req.query.search) {
             const s = req.query.search.trim();
+            const sLower = s.toLowerCase();
             // Find matching users by name/username, then include their telegramIds
-            const matchedUsers = await prisma.user.findMany({
-                where: { OR: [{ firstName: { contains: s, mode: "insensitive" } }, { username: { contains: s, mode: "insensitive" } }] },
-                select: { telegramId: true }, take: 100,
-            });
+            const [matchedUsers, matchedProducts, gptCfg] = await Promise.all([
+                prisma.user.findMany({
+                    where: { OR: [{ firstName: { contains: s, mode: "insensitive" } }, { username: { contains: s, mode: "insensitive" } }] },
+                    select: { telegramId: true }, take: 100,
+                }),
+                prisma.product.findMany({
+                    where: { name: { contains: s, mode: "insensitive" } },
+                    select: { id: true }, take: 50,
+                }),
+                getGpt2apiConfig().catch(() => null),
+            ]);
             const matchedTids = matchedUsers.map((u) => u.telegramId);
-            // Find matching products by name
-            const matchedProducts = await prisma.product.findMany({
-                where: { name: { contains: s, mode: "insensitive" } },
-                select: { id: true }, take: 50,
-            });
             const matchedPids = matchedProducts.map((p) => p.id);
+            const matchedProfileIds = (gptCfg?.profiles || [])
+                .filter((p) => String(p.profileName || "").toLowerCase().includes(sLower)
+                    || (Array.isArray(p.models) && p.models.some((m) => String(m).toLowerCase().includes(sLower))))
+                .map((p) => Number(p.profileId))
+                .filter((id) => Number.isFinite(id) && id > 0);
             const orClauses = [{ odelegramId: { contains: s } }];
+            if (/^[a-f0-9]{24}$/i.test(s.replace(/^#/, ""))) {
+                orClauses.push({ id: s.replace(/^#/, "") });
+            }
             if (matchedTids.length) orClauses.push({ odelegramId: { in: matchedTids } });
             if (matchedPids.length) orClauses.push({ productId: { in: matchedPids } });
-            where.OR = orClauses;
+            if (matchedProfileIds.length) orClauses.push({ apikeyProfile: { in: matchedProfileIds } });
+            andClauses.push({ OR: orClauses });
         }
+        if (req.query.profileId !== undefined && req.query.profileId !== "") {
+            const rawPid = String(req.query.profileId).trim();
+            if (rawPid === "all_apikey") {
+                andClauses.push({
+                    OR: [
+                        { deliveryRef: { in: [...API_KEY_DELIVERY_REFS] } },
+                        { apikeyTokens: { not: null } },
+                        { apikeyRenewKeyId: { not: null } },
+                        { apikeyProfile: { not: null } },
+                    ],
+                });
+            } else {
+                const pid = Number(rawPid);
+                if (Number.isFinite(pid) && pid > 0) {
+                    const matchedKeys = await prisma.issuedApiKey.findMany({
+                        where: { profileId: pid },
+                        select: { orderId: true },
+                        take: 250,
+                    }).catch(() => []);
+                    const keyOrderIds = matchedKeys.map((k) => k.orderId).filter(Boolean);
+                    andClauses.push({
+                        OR: [
+                            { apikeyProfile: pid },
+                            ...(keyOrderIds.length ? [{ id: { in: keyOrderIds } }] : []),
+                        ],
+                    });
+                }
+            }
+        }
+        if (andClauses.length) where.AND = andClauses;
         if (req.query.startDate || req.query.endDate) {
             where.createdAt = {};
             if (req.query.startDate) where.createdAt.gte = new Date(req.query.startDate);
@@ -464,10 +513,24 @@ router.get("/orders", async (req, res) => {
         const SORT_ORDERS = { createdAt: true, finalAmount: true, quantity: true };
         const sortField = SORT_ORDERS[req.query.sort] ? req.query.sort : "createdAt";
         const sortDir = req.query.order === "asc" ? "asc" : "desc";
-        const [orders, total] = await Promise.all([
-            prisma.order.findMany({ where, skip: (page - 1) * limit, take: limit, include: { product: { select: { name: true } }, user: { select: { firstName: true, telegramId: true } } }, orderBy: { [sortField]: sortDir } }),
+        const [rawOrders, total] = await Promise.all([
+            prisma.order.findMany({
+                where,
+                skip: (page - 1) * limit,
+                take: limit,
+                include: {
+                    product: { select: { name: true, code: true, deliveryMode: true } },
+                    user: { select: { firstName: true, telegramId: true, username: true } },
+                },
+                orderBy: { [sortField]: sortDir },
+            }),
             prisma.order.count({ where }),
         ]);
+        const orders = await enrichOrdersWithApiKeyMeta(rawOrders, {
+            prisma,
+            getGpt2apiConfigFn: getGpt2apiConfig,
+            includeFullKey: false,
+        });
         res.json({ orders, total });
     } catch (e) { res.status(500).json({ error: e.message }); }
 });
@@ -475,7 +538,13 @@ router.get("/orders", async (req, res) => {
 router.get("/orders/:id", async (req, res) => {
     try {
         const order = await prisma.order.findUnique({ where: { id: req.params.id }, include: { product: true, user: true } });
-        res.json(order);
+        if (!order) return res.status(404).json({ error: "Không tìm thấy đơn" });
+        const [enriched] = await enrichOrdersWithApiKeyMeta([order], {
+            prisma,
+            getGpt2apiConfigFn: getGpt2apiConfig,
+            includeFullKey: true,
+        });
+        res.json(enriched);
     } catch (e) { res.status(500).json({ error: e.message }); }
 });
 
@@ -1738,7 +1807,7 @@ router.get("/key-orders", async (req, res) => {
         const orderIds = orders.map((o) => o.id);
         const renewKeyIds = orders.map((o) => o.apikeyRenewKeyId).filter(Boolean);
 
-        const [users, issuedKeysByOrder, issuedKeysByRenewId] = await Promise.all([
+        const [users, issuedKeysByOrder, issuedKeysByRenewId, gptCfg] = await Promise.all([
             tgIds.length ? prisma.user.findMany({
                 where: { telegramId: { in: tgIds } },
                 select: { telegramId: true, username: true, firstName: true, lastName: true, vipLevel: true, isBlocked: true },
@@ -1749,35 +1818,25 @@ router.get("/key-orders", async (req, res) => {
             renewKeyIds.length ? prisma.issuedApiKey.findMany({
                 where: { id: { in: renewKeyIds } },
             }) : [],
+            getGpt2apiConfig().catch(() => null),
         ]);
 
         const userByTg = Object.fromEntries(users.map((u) => [String(u.telegramId), u]));
         const keyByOrder = Object.fromEntries(issuedKeysByOrder.map((k) => [k.orderId, k]));
         const keyByRenewId = Object.fromEntries(issuedKeysByRenewId.map((k) => [k.id, k]));
+        const { byId: profileById, defaultProfile } = buildGpt2apiProfileIndex(gptCfg?.profiles || []);
 
         const formattedOrders = orders.map((o) => {
             const u = userByTg[String(o.odelegramId || o.chatId)];
             const fullName = u ? [u.firstName, u.lastName].filter(Boolean).join(" ").trim() : "";
             const issuedKey = keyByOrder[o.id] || (o.apikeyRenewKeyId ? keyByRenewId[o.apikeyRenewKeyId] : null);
-
-            let parsedDelivery = null;
-            if (o.deliveryContent) {
-                try {
-                    parsedDelivery = JSON.parse(o.deliveryContent);
-                } catch {}
-            }
-
-            const rawKey = issuedKey?.key || parsedDelivery?.key || "";
-            const keyMasked = rawKey.length > 12 ? `${rawKey.slice(0, 8)}...${rawKey.slice(-4)}` : rawKey;
-
-            const isRenew = o.deliveryRef === "API_KEY_RENEW" || !!o.apikeyRenewKeyId;
-            const tokenAmount = isRenew
-                ? (o.apikeyAddTokens ?? parsedDelivery?.addTokens ?? 0)
-                : (o.apikeyTokens ?? issuedKey?.quotaTokens ?? parsedDelivery?.quotaTokens ?? 0);
-
-            const daysAmount = isRenew
-                ? (o.apikeyAddDays ?? parsedDelivery?.addDays ?? 0)
-                : (o.apikeyValidDays ?? parsedDelivery?.validDays ?? 0);
+            const meta = buildApiKeyOrderMeta(o, {
+                issuedKey,
+                profilesById: profileById,
+                defaultProfile,
+                includeFullKey: true,
+            });
+            const rawKey = meta?.keyFull || "";
 
             return {
                 id: o.id,
@@ -1789,19 +1848,20 @@ router.get("/key-orders", async (req, res) => {
                 userBlocked: u?.isBlocked === true,
                 status: o.status,
                 deliveryRef: o.deliveryRef,
-                isRenew,
-                kindLabel: isRenew ? "Gia hạn" : "Mua mới",
-                tokenAmount: Number(tokenAmount) || 0,
-                rpm: Number(o.apikeyRpm ?? issuedKey?.rpm ?? parsedDelivery?.rpm ?? 0),
-                validDays: Number(daysAmount) || 0,
-                profileId: o.apikeyProfile ?? issuedKey?.profileId ?? null,
-                profileName: issuedKey?.profileName ?? parsedDelivery?.profileName ?? (o.apikeyProfile ? `Server ${o.apikeyProfile}` : "Mặc định"),
+                isRenew: meta.isRenew,
+                kindLabel: meta.kindLabel,
+                tokenAmount: meta.tokenAmount,
+                rpm: meta.rpm,
+                validDays: meta.validDays ?? 0,
+                profileId: meta.profileId,
+                profileName: meta.profileName,
+                serverFamily: meta.serverFamily,
                 amountVnd: o.finalAmount || o.amount || 0,
                 amountUsd: o.displayFinalUsd != null ? Number(o.displayFinalUsd) : null,
                 paymentMethod: o.paymentMethod || null,
                 paymentRef: o.paymentRef || null,
-                keyId: issuedKey?.id || o.apikeyRenewKeyId || null,
-                keyMasked,
+                keyId: meta.keyId,
+                keyMasked: meta.keyMasked,
                 keyFull: rawKey,
                 deliveryError: o.deliveryError || null,
                 createdAt: o.createdAt,
