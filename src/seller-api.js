@@ -4,6 +4,7 @@ import prisma from "./lib/prisma.js";
 import { logAction } from "./audit.js";
 import { autoEnableOnStock, invalidateStockCache, getStockCount } from "./inventory.js";
 import { getApiCallStockCounts } from "./api-provider-stock.js";
+import { filterProductsByVisibleCategories } from "./catalog-visibility.js";
 import { secretEquals } from "./lib/secret-compare.js";
 import {
     createApiKey, getProfiles, getProfileConfig, getKeyStatus, listKeyStatusesCached,
@@ -627,13 +628,20 @@ export function serializeOrderForSeller(order) {
 /** GET /api/seller/products — list active products */
 router.get("/products", async (req, res) => {
     try {
-        const products = await prisma.product.findMany({
-            where: { isActive: true },
-            select: { id: true, name: true, price: true, currency: true, deliveryMode: true, description: true, payload: true },
-            orderBy: { createdAt: "desc" },
-        });
+        const [rawProducts, hiddenCategories] = await Promise.all([
+            prisma.product.findMany({
+                where: { isActive: true },
+                select: { id: true, name: true, price: true, currency: true, deliveryMode: true, description: true, payload: true, categoryId: true },
+                orderBy: { createdAt: "desc" },
+            }),
+            prisma.category?.findMany
+                ? prisma.category.findMany({ where: { isActive: false }, select: { id: true } }).catch(() => [])
+                : Promise.resolve([]),
+        ]);
+        const hiddenCategoryIds = new Set((hiddenCategories || []).map((c) => String(c.id)));
+        const products = filterProductsByVisibleCategories(rawProducts, hiddenCategoryIds);
         const apiStockById = await getApiCallStockCounts(products).catch(() => new Map());
-        const result = await Promise.all(products.map(async ({ payload: _payload, ...p }) => {
+        const result = await Promise.all(products.map(async ({ payload: _payload, categoryId: _catId, ...p }) => {
             if (p.deliveryMode === "STOCK_LINES") {
                 const stock = await getStockCount(p.id).catch(() => 0);
                 return { ...p, stock };

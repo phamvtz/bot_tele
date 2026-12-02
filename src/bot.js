@@ -53,7 +53,8 @@ import { parseReferralStartParam } from "./referral-math.js";
 import { createReferralBotModule } from "./bot-referral.js";
 import { webLoginStore } from "./web-login.js";
 import { signTmaSessionToken } from "./middleware/tmaAuth.js";
-import { renderCategoryList, renderProductsInCategory, renderAllProducts } from "./category.js";
+import { renderCategoryList, renderProductsInCategory, renderAllProducts, getHiddenCategoryIds } from "./category.js";
+import { filterProductsByVisibleCategories, isProductHiddenByCategory } from "./catalog-visibility.js";
 import {
     applyFlashToProduct, applyFlashToProducts, getActiveFlashOffer, invalidateFlashOfferCache,
     acceptOffer, skipOffer, progressOf, FLASH_STATUS, discountedUsdTotal, getFlashSale,
@@ -1960,7 +1961,7 @@ export function createBot({ paymentProvider }) {
                 await apikeyShowStore(ctx, { edit: false });
                 return;
             }
-            if (product?.isActive) {
+            if (await isProductSellable(product)) {
                 const [stockCount, soldCount, iconSetting2] = await Promise.all([
                     getProductLiveStock(product),
                     getCachedSoldCount(product.id),
@@ -2040,7 +2041,14 @@ export function createBot({ paymentProvider }) {
     const getCachedProductCount = async () => {
         if (Date.now() - _productCountCache.ts < 60000) return _productCountCache.count;
         try {
-            const count = await prisma.product.count({ where: { isActive: true, unlisted: { not: true } } });
+            const [rows, hiddenCategoryIds] = await Promise.all([
+                prisma.product.findMany({
+                    where: { isActive: true, unlisted: { not: true } },
+                    select: { id: true, categoryId: true },
+                }),
+                getHiddenCategoryIds().catch(() => new Set()),
+            ]);
+            const count = filterProductsByVisibleCategories(rows, hiddenCategoryIds).length;
             _productCountCache = { count, ts: Date.now() };
             return count;
         } catch {
@@ -2112,6 +2120,13 @@ export function createBot({ paymentProvider }) {
         return ctx.session.pendingOrder;
     };
 
+    const isProductSellable = async (product, { allowUnlisted = true } = {}) => {
+        if (!product || !product.isActive) return false;
+        if (allowUnlisted && product.unlisted) return true;
+        const hiddenIds = await getHiddenCategoryIds().catch(() => new Set());
+        return !isProductHiddenByCategory(product, hiddenIds);
+    };
+
     const getProductLiveStock = async (product) => {
         if (!product) return null;
         if (product.deliveryMode === "STOCK_LINES") return getStockCount(product.id);
@@ -2121,7 +2136,7 @@ export function createBot({ paymentProvider }) {
 
     const validateStockForQuantity = async (product, quantity, lang = "vi") => {
         const ui = userUi(lang);
-        if (!product || !product.isActive) {
+        if (!(await isProductSellable(product))) {
             return { ok: false, message: ui.productUnavailable };
         }
         const stockCount = await getProductLiveStock(product);
@@ -2391,7 +2406,7 @@ export function createBot({ paymentProvider }) {
                 await apikeyShowStore(ctx, { edit: false });
                 return;
             }
-            if (product?.isActive) {
+            if (await isProductSellable(product)) {
                 const lang = getLang(ctx);
                 const replyKbd = await getUserKeyboard(ctx.from.id, null, lang);
                 await ctx.reply(userUi(lang).quickMenuReady(ctx.from.first_name), { parse_mode: "HTML", ...replyKbd });
@@ -5318,7 +5333,7 @@ ${lines.join("\n\n")}`, {
         const uiText = userUi(lang);
         const product = await getCachedProduct(productId);
 
-        if (!product || !product.isActive) {
+        if (!(await isProductSellable(product))) {
             return editMenu(ctx, uiText.productUnavailableLong, {
                 ...Markup.inlineKeyboard([
                     [Markup.button.callback(uiText.products, "LIST_PRODUCTS")],

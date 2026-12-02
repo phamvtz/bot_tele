@@ -29,6 +29,7 @@ import { createBackup, listBackups, scheduleBackups } from "./backup.js";
 import { checkAllStock, autoEnableOnStock } from "./inventory.js";
 import { getApiCallStockCounts } from "./api-provider-stock.js";
 import { hasTrackedStockCount, isProductInStock } from "./api-provider.js";
+import { splitCategoriesByVisibility, filterProductsByVisibleCategories } from "./catalog-visibility.js";
 import { invalidateCategoryCache } from "./category.js";
 import { initVipLevels, invalidateVipLevelsCache, parseVipLevelUpdate } from "./vip.js";
 import { getProductDisplaySettings, getMenuIcons, getMenuIconIds, warmMenuButtonFlags, iconOf } from "./menu-config.js";
@@ -590,8 +591,8 @@ app.get("/api/shop/catalog", async (req, res) => {
 
   try {
     const [
-      categories,
-      products,
+      allCategories,
+      rawProducts,
       iconOverridesSetting,
       qtyDiscountSetting,
       shopSettings,
@@ -601,7 +602,6 @@ app.get("/api/shop/catalog", async (req, res) => {
       miniAppUrl,
     ] = await Promise.all([
       prisma.category.findMany({
-        where: { isActive: true },
         orderBy: [{ order: "asc" }, { name: "asc" }],
         include: {
           _count: {
@@ -623,6 +623,9 @@ app.get("/api/shop/catalog", async (req, res) => {
       getReferralConfig().catch(() => null),
       getMiniAppUrl().catch(() => null),
     ]);
+
+    const { activeCategories: categories, hiddenCategoryIds } = splitCategoriesByVisibility(allCategories);
+    const products = filterProductsByVisibleCategories(rawProducts, hiddenCategoryIds);
 
     const iconOverrides = iconOverridesSetting ? JSON.parse(iconOverridesSetting.value) : {};
     let qtyMap = {};

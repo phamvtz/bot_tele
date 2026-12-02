@@ -32,6 +32,7 @@ import { deliverOrder, isPaidUpfrontMethod } from "./delivery.js";
 import { getStockCount } from "./inventory.js";
 import { getApiCallStockCount, getApiCallStockCounts } from "./api-provider-stock.js";
 import { hasTrackedStockCount, isProductInStock } from "./api-provider.js";
+import { splitCategoriesByVisibility, filterProductsByVisibleCategories, isProductHiddenByCategory } from "./catalog-visibility.js";
 import {
     validateCoupon,
     validateCouponObject,
@@ -550,9 +551,8 @@ export function createTmaApiRouter(deps = {}) {
     router.get("/catalog", tmaAuth, async (req, res) => {
         try {
             const tgId = req.tmaUser.telegramId;
-            const [categories, rawProducts, iconSetting, qtyDiscountSetting, shop] = await Promise.all([
+            const [allCategories, allActiveProducts, iconSetting, qtyDiscountSetting, shop] = await Promise.all([
                 prisma.category.findMany({
-                    where: { isActive: true },
                     orderBy: [{ order: "asc" }, { name: "asc" }],
                 }),
                 prisma.product.findMany({
@@ -564,6 +564,9 @@ export function createTmaApiRouter(deps = {}) {
                 prisma.setting.findUnique({ where: { key: "quantity_discounts" } }).catch(() => null),
                 readShopPublicMeta(),
             ]);
+
+            const { activeCategories: categories, hiddenCategoryIds } = splitCategoriesByVisibility(allCategories);
+            const rawProducts = filterProductsByVisibleCategories(allActiveProducts, hiddenCategoryIds);
 
             const iconOverrides = iconSetting?.value ? JSON.parse(iconSetting.value) : {};
             let qtyMap = {};
@@ -766,6 +769,12 @@ export function createTmaApiRouter(deps = {}) {
         const qty = Math.max(1, Math.floor(Number(quantity) || 1));
         if (!rawProduct || !rawProduct.isActive || rawProduct.code === "__API_KEY__") {
             return { ok: false, status: 404, error: "Sản phẩm không tồn tại hoặc đã ngừng kinh doanh." };
+        }
+        if (!rawProduct.unlisted && rawProduct.categoryId) {
+            const cat = rawProduct.category || await prisma.category.findUnique({ where: { id: rawProduct.categoryId } }).catch(() => null);
+            if (isProductHiddenByCategory({ ...rawProduct, category: cat })) {
+                return { ok: false, status: 404, error: "Sản phẩm không tồn tại hoặc đã ngừng kinh doanh." };
+            }
         }
         if (rawProduct.deliveryMode === "CONTACT") {
             return {

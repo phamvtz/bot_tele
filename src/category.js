@@ -12,6 +12,7 @@ import { getProductEmojis } from "./emoji-map.js";
 import { getStockCount } from "./inventory.js";
 import { getApiCallStockCounts } from "./api-provider-stock.js";
 import { hasTrackedStockCount } from "./api-provider.js";
+import { splitCategoriesByVisibility, filterProductsByVisibleCategories } from "./catalog-visibility.js";
 import { iconOf } from "./menu-config.js";
 import { applyFlashToProducts, getActiveFlashOffers } from "./flash-sale.js";
 
@@ -42,11 +43,10 @@ function cacheGet(key) {
 function cacheSet(key, value) { _cache.set(key, { value, ts: Date.now() }); }
 export function invalidateCategoryCache() { _cache.clear(); }
 
-export async function getActiveCategories() {
-    const cached = cacheGet("active_categories");
+async function getAllCategories() {
+    const cached = cacheGet("all_categories");
     if (cached) return cached;
     const result = await prisma.category.findMany({
-        where: { isActive: true },
         orderBy: [{ order: "asc" }, { name: "asc" }],
         include: {
             _count: {
@@ -57,8 +57,16 @@ export async function getActiveCategories() {
             },
         },
     });
-    cacheSet("active_categories", result);
+    cacheSet("all_categories", result);
     return result;
+}
+
+export async function getActiveCategories() {
+    return splitCategoriesByVisibility(await getAllCategories()).activeCategories;
+}
+
+export async function getHiddenCategoryIds() {
+    return splitCategoriesByVisibility(await getAllCategories()).hiddenCategoryIds;
 }
 
 export async function getCategoryById(id) {
@@ -74,7 +82,8 @@ export async function getCategoryById(id) {
             },
         },
     });
-    if (result) cacheSet(key, result);
+    if (!result || result.isActive === false) return null;
+    cacheSet(key, result);
     return result;
 }
 
@@ -152,10 +161,14 @@ const ALL_PRODUCTS_PAGE_SIZE = 8;
 async function getAllActiveProducts() {
     const cached = cacheGet("all_active_products");
     if (cached) return cached;
-    const result = await prisma.product.findMany({
-        where: { isActive: true, unlisted: { not: true } },
-        orderBy: [{ createdAt: "desc" }],
-    });
+    const [rawProducts, hiddenCategoryIds] = await Promise.all([
+        prisma.product.findMany({
+            where: { isActive: true, unlisted: { not: true } },
+            orderBy: [{ createdAt: "desc" }],
+        }),
+        getHiddenCategoryIds().catch(() => new Set()),
+    ]);
+    const result = filterProductsByVisibleCategories(rawProducts, hiddenCategoryIds);
     cacheSet("all_active_products", result);
     return result;
 }
