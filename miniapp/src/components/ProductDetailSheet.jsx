@@ -8,12 +8,14 @@ import {
   getProductMonogram,
 } from "../lib/format.js";
 import { hapticImpact, hapticNotify, openTelegramUrl } from "../lib/telegram.js";
+import { tr } from "../lib/i18n.js";
 import { useToast } from "./Toast.jsx";
 
 export default function ProductDetailSheet({
   product,
   shop,
   balanceVnd = 0,
+  lang = "vi",
   onClose,
   onOrderDelivered,
   onPendingPayment,
@@ -73,6 +75,7 @@ export default function ProductDetailSheet({
   if (!product) return null;
 
   const iconUrl = resolveProductIconUrl(product);
+  const soldCount = Math.max(0, Number(product.soldCount) || 0);
   const rate = shop?.usdVndRate || 26500;
   const finalVnd = quote?.finalAmountVnd ?? product.priceVnd * qty;
   const finalUsd = quote?.finalUsd ?? Number((finalVnd / rate).toFixed(2));
@@ -148,17 +151,22 @@ export default function ProductDetailSheet({
               )}
             </div>
             <div className="min-w-0">
-              <div className="flex items-center gap-2 text-[12px] text-zinc-400 mb-0.5">
+              <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[12px] text-zinc-400 mb-0.5">
                 <span>{product.categoryName}</span>
                 <span className="text-zinc-600">·</span>
                 <span className={product.inStock ? "text-emerald-400" : "text-rose-400"}>
                   {!product.inStock
-                    ? "Hết hàng"
+                    ? tr(lang, "outOfStock")
                     : product.stockCount !== null && product.stockCount !== undefined
-                      ? `Còn ${product.stockCount}`
+                      ? `${tr(lang, "inStock")} ${product.stockCount}`
                       : product.deliveryMode === "STOCK_LINES"
-                        ? "Hết hàng"
-                        : "Tự động"}
+                        ? tr(lang, "outOfStock")
+                        : tr(lang, "autoDelivery")}
+                </span>
+                <span className="text-zinc-600">·</span>
+                <span className="text-zinc-400 tabular">
+                  {tr(lang, "sold")}{" "}
+                  <span className="font-mono text-zinc-200">{soldCount.toLocaleString("vi-VN")}</span>
                 </span>
                 {product.flashPct > 0 && (
                   <>

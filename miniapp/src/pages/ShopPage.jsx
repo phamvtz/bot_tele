@@ -270,6 +270,7 @@ export default function ShopPage({
         <div className="grid grid-cols-2 gap-2.5">
           {filteredProducts.map((p) => {
             const iconUrl = resolveProductIconUrl(p);
+            const soldCount = Math.max(0, Number(p.soldCount) || 0);
             const usd = p.priceUsd ?? Number((p.priceVnd / rate).toFixed(2));
             return (
               <button
@@ -325,6 +326,13 @@ export default function ShopPage({
 
                   <div className="text-[13.5px] font-medium text-zinc-100 line-clamp-2 leading-[1.35] min-h-[2.45rem] tracking-[-0.01em]">
                     {p.name}
+                  </div>
+
+                  <div className="mt-1.5 flex items-center gap-1 text-[11px] text-zinc-400 tabular">
+                    <span>{tr(lang, "sold")}</span>
+                    <span className="font-mono text-zinc-300">
+                      {soldCount.toLocaleString("vi-VN")}
+                    </span>
                   </div>
                 </div>
 

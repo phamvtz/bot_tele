@@ -286,6 +286,7 @@ function MiniAppShell() {
         product={selectedProduct}
         shop={shopMeta}
         balanceVnd={balanceVnd}
+        lang={lang}
         onClose={() => setSelectedProduct(null)}
         onOrderDelivered={(payload) => {
           setSelectedProduct(null);

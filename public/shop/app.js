@@ -41,6 +41,7 @@ const DICT = {
     searchPlaceholder: "Tìm tài khoản, phần mềm, gói AI...",
     allCategories: "Tất cả",
     outOfStock: "Hết hàng",
+    sold: "Đã bán",
     languageLabel: "Ngôn ngữ hiển thị",
     supportLabel: "Liên hệ Hỗ trợ",
   },
@@ -58,6 +59,7 @@ const DICT = {
     searchPlaceholder: "Search accounts, software, AI plans...",
     allCategories: "All",
     outOfStock: "Sold out",
+    sold: "Sold",
     languageLabel: "Language",
     supportLabel: "Customer Support",
   },
@@ -75,6 +77,7 @@ const DICT = {
     searchPlaceholder: "搜索账号、软件或 AI 套餐...",
     allCategories: "全部",
     outOfStock: "缺货",
+    sold: "已售",
     languageLabel: "界面语言",
     supportLabel: "联系客服",
   },
@@ -499,6 +502,7 @@ function renderProducts() {
     .map((p) => {
       const iconUrl = resolveProductIconUrl(p);
       const monogram = getProductMonogram(p);
+      const soldCount = Math.max(0, Number(p.soldCount) || 0);
       const priceVnd = productPriceVnd(p);
       const usd = p.priceUsd ?? Number((priceVnd / rate).toFixed(2));
       const isContact = p.deliveryMode === "CONTACT" || priceVnd <= 0;
@@ -540,6 +544,11 @@ function renderProducts() {
 
             <div class="text-[13.5px] font-medium text-zinc-100 line-clamp-2 leading-[1.35] min-h-[2.45rem] tracking-[-0.01em]">
               ${escapeHtml(p.name)}
+            </div>
+
+            <div class="mt-1.5 flex items-center gap-1 text-[11px] text-zinc-400 tabular">
+              <span>${escapeHtml(tr(state.lang, "sold"))}</span>
+              <span class="font-mono text-zinc-300">${escapeHtml(soldCount.toLocaleString("vi-VN"))}</span>
             </div>
           </div>
 
@@ -598,9 +607,11 @@ function openProductModal(productId) {
           ? "Hết hàng"
           : "Tự động"
   }</span>`;
+  const soldCount = Math.max(0, Number(product.soldCount) || 0);
+  const soldSpan = `<span class="text-zinc-400 tabular">${escapeHtml(tr(state.lang, "sold"))} <span class="font-mono text-zinc-200">${escapeHtml(soldCount.toLocaleString("vi-VN"))}</span></span>`;
   setHtml(
     "modal-meta-line",
-    `<span>${escapeHtml(product.categoryName || "Khác")}</span><span class="text-zinc-600">·</span>${stockSpan}`,
+    `<span>${escapeHtml(product.categoryName || "Khác")}</span><span class="text-zinc-600">·</span>${stockSpan}<span class="text-zinc-600">·</span>${soldSpan}`,
   );
   setEl("modal-title", product.name);
 
