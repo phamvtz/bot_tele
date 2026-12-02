@@ -10,6 +10,7 @@ import {
     evaluateProviderStock,
     buildProviderPurchaseRequest,
     extractApiDeliveryContent,
+    isDefinitiveApiCallRejection,
 } from "../src/api-provider.js";
 
 test("buildProviderHeaders hỗ trợ các authMode và không chèn Content-Type undefined cho GET", () => {
@@ -129,4 +130,47 @@ test("extractApiDeliveryContent nối mảng TeleShop bằng xuống dòng và t
         () => extractApiDeliveryContent({ success: true, data: [] }),
         /empty/,
     );
+});
+
+test("isDefinitiveApiCallRejection phân biệt từ chối đồng bộ (nhả WIP) với lỗi mơ hồ (giữ WIP)", () => {
+    // 409 INSUFFICIENT_BALANCE từ TeleShop -> chắc chắn chưa tạo đơn
+    assert.equal(isDefinitiveApiCallRejection({
+        httpStatus: 409,
+        responseJson: { success: false, error: "INSUFFICIENT_BALANCE", message: "Số dư không đủ." },
+    }), true);
+
+    // 409 conflict / không rõ body -> giữ WIP tránh mua trùng
+    assert.equal(isDefinitiveApiCallRejection({
+        httpStatus: 409,
+        responseJson: { success: false, error: "DUPLICATE_IDEMPOTENCY_KEY" },
+    }), false);
+    assert.equal(isDefinitiveApiCallRejection({ httpStatus: 409 }), false);
+
+    // 4xx chuẩn trừ 409 -> chắc chắn từ chối trước khi tạo đơn
+    for (const status of [400, 401, 402, 403, 404, 422, 429]) {
+        assert.equal(isDefinitiveApiCallRejection({ httpStatus: status }), true);
+    }
+
+    // 5xx / timeout / lỗi mạng -> mơ hồ, giữ WIP
+    assert.equal(isDefinitiveApiCallRejection({ httpStatus: 500 }), false);
+    assert.equal(isDefinitiveApiCallRejection({ httpStatus: 502 }), false);
+    assert.equal(isDefinitiveApiCallRejection(new Error("Timeout (30s)")), false);
+
+    // extractApiDeliveryContent ném lỗi khi provider trả success:false (HTTP 200) -> providerRejected
+    let captured = null;
+    try {
+        extractApiDeliveryContent({ success: false, error: "INSUFFICIENT_BALANCE", message: "Số dư không đủ" });
+    } catch (e) {
+        captured = e;
+    }
+    assert.equal(isDefinitiveApiCallRejection(captured), true);
+
+    // Provider trả success:true nhưng mảng rỗng -> vẫn mơ hồ, giữ WIP
+    let emptySuccess = null;
+    try {
+        extractApiDeliveryContent({ success: true, data: [] });
+    } catch (e) {
+        emptySuccess = e;
+    }
+    assert.equal(isDefinitiveApiCallRejection(emptySuccess), false);
 });

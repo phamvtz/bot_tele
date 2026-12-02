@@ -4,6 +4,28 @@
  */
 
 const FAILURE_STATUSES = new Set(["error", "failed", "fail"]);
+const DEFINITIVE_REJECTION_HTTP_STATUSES = new Set([400, 401, 402, 403, 404, 422, 429]);
+const SAFE_409_ERROR_CODES = new Set([
+    "INSUFFICIENT_BALANCE",
+    "OUT_OF_STOCK",
+    "INSUFFICIENT_STOCK",
+    "PRODUCT_NOT_FOUND",
+    "PRODUCT_INACTIVE",
+    "PRODUCT_DISABLED",
+    "INVALID_QUANTITY",
+    "VALIDATION_ERROR",
+    "BAD_REQUEST",
+    "UNAUTHORIZED",
+    "FORBIDDEN",
+    "RATE_LIMITED",
+]);
+const AMBIGUOUS_ERROR_CODES = new Set([
+    "DUPLICATE_ORDER",
+    "DUPLICATE_IDEMPOTENCY_KEY",
+    "IDEMPOTENCY_CONFLICT",
+    "ALREADY_EXISTS",
+    "ORDER_EXISTS",
+]);
 const IDEMPOTENCY_ALLOWED_RE = /[^A-Za-z0-9_.:-]/g;
 
 /**
@@ -225,7 +247,10 @@ export function extractApiDeliveryContent(data) {
         || data.ok === false
         || FAILURE_STATUSES.has(statusLower);
     if (isExplicitFailure) {
-        throw new Error(String(data.message || data.error || "Provider rejected purchase"));
+        const err = new Error(String(data.message || data.error || "Provider rejected purchase"));
+        err.providerRejected = true;
+        err.responseJson = data;
+        throw err;
     }
 
     const candidateKeys = ["content", "accounts", "items", "lines", "key", "account", "serial"];
@@ -243,7 +268,12 @@ export function extractApiDeliveryContent(data) {
     }
 
     if (data.error || sawDeliveryKey) {
-        throw new Error(String(data.message || data.error || "Provider returned empty delivery content"));
+        const err = new Error(String(data.message || data.error || "Provider returned empty delivery content"));
+        if (data.error) {
+            err.providerRejected = true;
+            err.responseJson = data;
+        }
+        throw err;
     }
 
     const fallback = JSON.stringify(data, null, 2);
@@ -251,4 +281,27 @@ export function extractApiDeliveryContent(data) {
         throw new Error("Provider returned empty delivery content");
     }
     return fallback;
+}
+
+/**
+ * Phân biệt lỗi từ chối ĐỒNG BỘ trước khi provider tạo đơn (vd. thiếu số dư,
+ * hết hàng, sai tham số, 4xx trừ 409 trùng lặp) với lỗi mơ hồ (timeout, 5xx,
+ * rớt mạng, 409 conflict). Chỉ lỗi từ chối rõ ràng mới được nhả khóa API_CALL_WIP.
+ */
+export function isDefinitiveApiCallRejection(error) {
+    if (!error || typeof error !== "object") return false;
+    const status = Number(error.httpStatus);
+    const json = error.responseJson && typeof error.responseJson === "object" ? error.responseJson : null;
+    const rawCode = String(json?.error || json?.code || "").trim().toUpperCase();
+
+    if (AMBIGUOUS_ERROR_CODES.has(rawCode)) return false;
+    if (error.providerRejected === true) return true;
+    if (DEFINITIVE_REJECTION_HTTP_STATUSES.has(status)) return true;
+
+    if (status === 409 && json) {
+        const statusLower = String(json.status || "").toLowerCase();
+        const explicitFailure = json.success === false || json.ok === false || FAILURE_STATUSES.has(statusLower);
+        if (explicitFailure && SAFE_409_ERROR_CODES.has(rawCode)) return true;
+    }
+    return false;
 }

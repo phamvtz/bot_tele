@@ -14,6 +14,7 @@ import {
     evaluateProviderStock,
     buildProviderPurchaseRequest,
     extractApiDeliveryContent,
+    isDefinitiveApiCallRejection,
 } from "./api-provider.js";
 
 function httpGet(urlStr, headers = {}) {
@@ -61,8 +62,13 @@ function httpPost(urlStr, body, headers = {}) {
             let data = "";
             res.on("data", (c) => data += c);
             res.on("end", () => {
-                if (res.statusCode >= 400)
-                    return reject(new Error(`HTTP ${res.statusCode} — ${data.slice(0, 200)}`));
+                if (res.statusCode >= 400) {
+                    const err = new Error(`HTTP ${res.statusCode} — ${data.slice(0, 200)}`);
+                    err.httpStatus = res.statusCode;
+                    err.responseText = data.slice(0, 500);
+                    try { err.responseJson = JSON.parse(data); } catch {}
+                    return reject(err);
+                }
                 try { resolve(JSON.parse(data)); }
                 catch { reject(new Error(`Invalid JSON from provider`)); }
             });
@@ -1964,13 +1970,29 @@ async function deliverApiCall({ prisma, telegram, order, product, chatId, lang =
                 data: { status: "PAID", deliveryRetryBlockedAt: null, deliveryError: `api_call_send_failed:${e.message}`.slice(0, 500) },
             }).catch(() => {});
         } else if (fresh?.deliveryRef === API_CALL_WIP_REF) {
-            // Request có thể đã tới provider nhưng chưa lưu response. Không tự POST
-            // lần hai; chặn recovery và yêu cầu admin đối soát.
-            await prisma.order.update({
-                where: { id: order.id },
-                data: { status: "PAID", deliveryRetryBlockedAt: new Date(), deliveryError: `api_call_ambiguous:${e.message}`.slice(0, 500) },
-            }).catch(() => {});
-            sendLog("ERROR", `API_CALL chưa rõ kết quả provider\nĐơn: ${order.id}\nLỗi: ${e.message}`);
+            if (isDefinitiveApiCallRejection(e)) {
+                // Provider từ chối đồng bộ trước khi tạo đơn (vd. INSUFFICIENT_BALANCE, 4xx):
+                // nhả khóa WIP để admin bấm Giao lại được ngay sau khi xử lý,
+                // giữ deliveryRetryBlockedAt để recovery không spam khách hàng.
+                await prisma.order.updateMany({
+                    where: { id: order.id, deliveryRef: API_CALL_WIP_REF },
+                    data: {
+                        status: "PAID",
+                        deliveryRef: null,
+                        deliveryRetryBlockedAt: new Date(),
+                        deliveryError: `api_call_rejected:${e.message}`.slice(0, 500),
+                    },
+                }).catch(() => {});
+                sendLog("ERROR", `API_CALL bị nhà cung cấp từ chối (chưa tạo đơn — bấm Giao lại sau khi xử lý)\nĐơn: ${order.id}\nLỗi: ${e.message}`);
+            } else {
+                // Request có thể đã tới provider nhưng chưa lưu response. Không tự POST
+                // lần hai; chặn recovery và yêu cầu admin đối soát.
+                await prisma.order.update({
+                    where: { id: order.id },
+                    data: { status: "PAID", deliveryRetryBlockedAt: new Date(), deliveryError: `api_call_ambiguous:${e.message}`.slice(0, 500) },
+                }).catch(() => {});
+                sendLog("ERROR", `API_CALL chưa rõ kết quả provider\nĐơn: ${order.id}\nLỗi: ${e.message}`);
+            }
         } else {
             await prisma.order.update({ where: { id: order.id }, data: { status: "PAID" } }).catch(() => {});
         }
