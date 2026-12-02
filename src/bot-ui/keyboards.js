@@ -7,6 +7,7 @@ import { isGpt2apiEnabledSync } from "../gpt2api.js";
 import { getMiniAppUrlSync } from "../shop-config.js";
 import { formatTokens } from "../apikey-pricing.js";
 import { KEY_FILTERS } from "../apikey-renew.js";
+import { hasTrackedStockCount } from "../api-provider.js";
 
 /**
  * Nút USDT dựng theo mạng ĐANG BẬT, không hardcode.
@@ -244,8 +245,9 @@ function compactProductLabel(product, { stockById = new Map(), soldById = new Ma
     const pct = Number(flashPct) > 0 ? Number(flashPct) : 0;
     const prefix = pct ? "⚡ " : "";
     const suffix = pct ? ` −${pct}%` : "";
-    if (product.deliveryMode === "STOCK_LINES") {
-        const count = stockById.get(product.id) ?? 0;
+    const rawCount = stockById.get(product.id);
+    if (hasTrackedStockCount(product, rawCount)) {
+        const count = rawCount ?? 0;
         const name = truncateText(product.name, pct ? 24 : 28).toUpperCase();
         const stockTag = count > 0 ? `[${count}]` : `[${uiLabel(lang, "outOfStock")}]`;
         return `${prefix}${stockTag} ${name}${suffix}`;
@@ -540,7 +542,7 @@ export function buildProductDetailKeyboard({ productId, inStock = true, category
 
     let quickQtys;
     let hasMore = false;
-    if (deliveryMode === "STOCK_LINES" && stockCount !== null && stockCount > 0) {
+    if ((deliveryMode === "STOCK_LINES" || deliveryMode === "API_CALL") && stockCount !== null && stockCount > 0) {
         const max = Math.min(stockCount, 5);
         quickQtys = Array.from({ length: max }, (_, i) => i + 1);
         hasMore = stockCount > 5;

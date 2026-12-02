@@ -11,6 +11,10 @@ import {
     buildProviderPurchaseRequest,
     extractApiDeliveryContent,
     isDefinitiveApiCallRejection,
+    parseApiCallConfig,
+    extractProviderStockCount,
+    hasTrackedStockCount,
+    isProductInStock,
 } from "../src/api-provider.js";
 
 test("buildProviderHeaders hỗ trợ các authMode và không chèn Content-Type undefined cho GET", () => {
@@ -173,4 +177,34 @@ test("isDefinitiveApiCallRejection phân biệt từ chối đồng bộ (nhả 
         emptySuccess = e;
     }
     assert.equal(isDefinitiveApiCallRejection(emptySuccess), false);
+});
+
+test("parseApiCallConfig, extractProviderStockCount và isProductInStock đồng bộ tồn kho API_CALL", () => {
+    const prod = {
+        id: "p-api",
+        deliveryMode: "API_CALL",
+        payload: JSON.stringify({
+            baseUrl: "https://tele-shop.shopmail247.workers.dev/",
+            listEndpoint: "/api/v1/products",
+            purchaseEndpoint: "/api/v1/orders",
+            providerProductCode: "LAYMAIL",
+            apiKey: "sk_test",
+        }),
+    };
+    const cfg = parseApiCallConfig(prod);
+    assert.equal(cfg?.baseUrl, "https://tele-shop.shopmail247.workers.dev");
+    assert.equal(cfg?.apiFormat, "teleshop");
+    assert.equal(cfg?.stockField, "stock");
+
+    assert.equal(extractProviderStockCount({ code: "LAYMAIL", active: 1, stock: 0 }, { stockField: "stock" }), 0);
+    assert.equal(extractProviderStockCount({ code: "LAYMAIL", active: 0, stock: 50 }, { stockField: "stock" }), 0);
+    assert.equal(extractProviderStockCount({ code: "LAYMAIL", active: 1, stock: 7 }, { stockField: "stock" }), 7);
+    assert.equal(extractProviderStockCount({ code: "X", active: 1, stock: true }, { stockField: "stock" }), null);
+
+    assert.equal(hasTrackedStockCount(prod, 0), true);
+    assert.equal(hasTrackedStockCount(prod, null), false);
+    assert.equal(isProductInStock(prod, 0), false);
+    assert.equal(isProductInStock(prod, 7), true);
+    assert.equal(isProductInStock(prod, null), true);
+    assert.equal(isProductInStock({ deliveryMode: "STOCK_LINES" }, 0), false);
 });

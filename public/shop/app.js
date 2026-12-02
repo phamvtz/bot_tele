@@ -509,7 +509,7 @@ function renderProducts() {
 
       const stockLabel = !p.inStock
         ? tr(state.lang, "outOfStock")
-        : p.deliveryMode === "STOCK_LINES"
+        : p.stockCount !== null && p.stockCount !== undefined
           ? String(p.stockCount)
           : "Auto";
 
@@ -590,11 +590,13 @@ function openProductModal(productId) {
   );
 
   const stockSpan = `<span class="${product.inStock ? "text-emerald-400" : "text-rose-400"}">${
-    product.deliveryMode === "STOCK_LINES"
-      ? product.inStock
+    !product.inStock
+      ? "Hết hàng"
+      : product.stockCount !== null && product.stockCount !== undefined
         ? `Còn ${escapeHtml(product.stockCount)}`
-        : "Hết hàng"
-      : "Tự động"
+        : product.deliveryMode === "STOCK_LINES"
+          ? "Hết hàng"
+          : "Tự động"
   }</span>`;
   setHtml(
     "modal-meta-line",
@@ -671,7 +673,7 @@ function renderModalSummary() {
   const p = state.selectedProduct;
   if (!p) return;
 
-  const maxQty = p.deliveryMode === "STOCK_LINES" ? Math.max(1, Number(p.stockCount || 1)) : 99;
+  const maxQty = p.stockCount !== null && p.stockCount !== undefined ? Math.max(1, Number(p.stockCount || 1)) : (p.deliveryMode === "STOCK_LINES" ? 1 : 99);
   state.modalQty = Math.min(Math.max(1, state.modalQty), maxQty);
 
   setEl("modal-qty-val", String(state.modalQty));

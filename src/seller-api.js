@@ -3,6 +3,7 @@ import { createHash, randomBytes } from "node:crypto";
 import prisma from "./lib/prisma.js";
 import { logAction } from "./audit.js";
 import { autoEnableOnStock, invalidateStockCache, getStockCount } from "./inventory.js";
+import { getApiCallStockCounts } from "./api-provider-stock.js";
 import { secretEquals } from "./lib/secret-compare.js";
 import {
     createApiKey, getProfiles, getProfileConfig, getKeyStatus, listKeyStatusesCached,
@@ -628,15 +629,19 @@ router.get("/products", async (req, res) => {
     try {
         const products = await prisma.product.findMany({
             where: { isActive: true },
-            select: { id: true, name: true, price: true, currency: true, deliveryMode: true, description: true },
+            select: { id: true, name: true, price: true, currency: true, deliveryMode: true, description: true, payload: true },
             orderBy: { createdAt: "desc" },
         });
-        // Attach stock count for STOCK_LINES products — dùng getStockCount (cache 30s,
-        // countDocuments) thay vì count trực tiếp mỗi lần để chịu được API bị poll dày.
-        const result = await Promise.all(products.map(async (p) => {
-            if (p.deliveryMode !== "STOCK_LINES") return { ...p, stock: null };
-            const stock = await getStockCount(p.id).catch(() => 0);
-            return { ...p, stock };
+        const apiStockById = await getApiCallStockCounts(products).catch(() => new Map());
+        const result = await Promise.all(products.map(async ({ payload: _payload, ...p }) => {
+            if (p.deliveryMode === "STOCK_LINES") {
+                const stock = await getStockCount(p.id).catch(() => 0);
+                return { ...p, stock };
+            }
+            if (p.deliveryMode === "API_CALL") {
+                return { ...p, stock: apiStockById.get(p.id) ?? null };
+            }
+            return { ...p, stock: null };
         }));
         res.json({ products: result });
     } catch (e) { res.status(500).json({ error: e.message }); }

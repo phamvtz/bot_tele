@@ -5,6 +5,8 @@ import { SETTLED_ORDER_STATUSES } from "./lib/payment-events.js";
 import { getBalance, purchase as walletPurchase, promoteSettledWalletOrder, refund as walletRefund } from "./wallet.js";
 import { deliverOrder } from "./delivery.js";
 import { getStockCount } from "./inventory.js";
+import { getApiCallStockCount, getApiCallStockCounts } from "./api-provider-stock.js";
+import { isProductInStock } from "./api-provider.js";
 import { getUsdVndRate } from "./payment/crypto.js";
 import { isUsdCurrency, toVndAmount } from "./money-display.js";
 import { secretEquals } from "./lib/secret-compare.js";
@@ -732,13 +734,20 @@ router.get("/products", userAuth, async (req, res) => {
     try {
         const products = await prisma.product.findMany({
             where: { isActive: true },
-            select: { id: true, name: true, price: true, currency: true, deliveryMode: true, description: true },
+            select: { id: true, name: true, price: true, currency: true, deliveryMode: true, description: true, payload: true },
             orderBy: { createdAt: "desc" },
         });
-        const result = await Promise.all(products.map(async (p) => {
-            if (p.deliveryMode !== "STOCK_LINES") return { ...p, stock: null };
-            const stock = await getStockCount(p.id).catch(() => 0); // cache 30s, countDocuments
-            return { ...p, inStock: stock > 0, stock };
+        const apiStockById = await getApiCallStockCounts(products).catch(() => new Map());
+        const result = await Promise.all(products.map(async ({ payload: _payload, ...p }) => {
+            if (p.deliveryMode === "STOCK_LINES") {
+                const stock = await getStockCount(p.id).catch(() => 0); // cache 30s, countDocuments
+                return { ...p, inStock: stock > 0, stock };
+            }
+            if (p.deliveryMode === "API_CALL") {
+                const stock = apiStockById.get(p.id) ?? null;
+                return { ...p, inStock: isProductInStock(p, stock), stock };
+            }
+            return { ...p, stock: null };
         }));
         res.json({ products: result });
     } catch (e) { res.status(500).json({ error: e.message }); }
@@ -756,10 +765,13 @@ router.post("/purchase", userAuth, async (req, res) => {
         const product = await prisma.product.findUnique({ where: { id: productId }, include: { category: true } });
         if (!product || !product.isActive) return res.status(404).json({ error: "Sản phẩm không tồn tại hoặc đã tắt" });
 
-        // Check stock for STOCK_LINES
+        // Check stock for STOCK_LINES / live API_CALL
         if (product.deliveryMode === "STOCK_LINES") {
             const stock = await prisma.stockItem.count({ where: { productId, isSold: false } });
             if (stock < qty) return res.status(400).json({ error: `Không đủ hàng. Còn ${stock}, cần ${qty}` });
+        } else if (product.deliveryMode === "API_CALL") {
+            const stock = await getApiCallStockCount(product);
+            if (stock !== null && stock < qty) return res.status(400).json({ error: `Không đủ hàng. Còn ${stock}, cần ${qty}` });
         }
 
         const usdVndRate = getUsdVndRate();

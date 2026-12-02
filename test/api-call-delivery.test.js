@@ -149,7 +149,12 @@ async function withMockProvider(handler, fn) {
 test("deliverApiCall: HTTP 409 INSUFFICIENT_BALANCE nhả khóa API_CALL_WIP để Giao lại chạy ngay sau khi nạp tiền", async () => {
     let attempt = 0;
     await withMockProvider(
-        (_req, res) => {
+        (req, res) => {
+            if (req.method === "GET" && req.url === "/api/v1/products") {
+                res.writeHead(200, { "Content-Type": "application/json" });
+                res.end(JSON.stringify({ data: [{ id: "1", code: "LAYMAIL", active: 1, stock: 10 }] }));
+                return;
+            }
             attempt += 1;
             if (attempt === 1) {
                 res.writeHead(409, { "Content-Type": "application/json" });
@@ -190,7 +195,12 @@ test("deliverApiCall: HTTP 409 INSUFFICIENT_BALANCE nhả khóa API_CALL_WIP đ�
 test("deliverApiCall: HTTP 500 mơ hồ giữ nguyên API_CALL_WIP và chặn tự gọi lại lần hai", async () => {
     let calls = 0;
     await withMockProvider(
-        (_req, res) => {
+        (req, res) => {
+            if (req.method === "GET" && req.url === "/api/v1/products") {
+                res.writeHead(200, { "Content-Type": "application/json" });
+                res.end(JSON.stringify({ data: [{ id: "1", code: "LAYMAIL", active: 1, stock: 10 }] }));
+                return;
+            }
             calls += 1;
             res.writeHead(500, { "Content-Type": "text/plain" });
             res.end("upstream error");
@@ -213,6 +223,33 @@ test("deliverApiCall: HTTP 500 mơ hồ giữ nguyên API_CALL_WIP và chặn t�
             assert.equal(calls, 1, "Không được phép POST lần hai khi còn API_CALL_WIP");
             assert.equal(retry.blocked, true);
             assert.equal(retry.skipped, true);
+        },
+    );
+});
+
+test("deliverApiCall: provider hết hàng khi giao -> hủy đơn, hoàn ví và báo hết hàng", async () => {
+    let postCalls = 0;
+    await withMockProvider(
+        (req, res) => {
+            if (req.method === "GET" && req.url === "/api/v1/products") {
+                res.writeHead(200, { "Content-Type": "application/json" });
+                res.end(JSON.stringify({ data: [{ id: "1", code: "LAYMAIL", active: 1, stock: 0 }] }));
+                return;
+            }
+            postCalls += 1;
+            res.writeHead(200, { "Content-Type": "application/json" });
+            res.end(JSON.stringify({ success: true, data: ["should-not-happen"] }));
+        },
+        async (baseUrl) => {
+            const { order, prisma } = makeDb({ baseUrl });
+            const telegram = makeTelegram();
+
+            const out = await deliverOrder({ prisma, telegram, order: { ...order } });
+            assert.equal(postCalls, 0, "Không gọi POST mua khi catalog báo hết hàng");
+            assert.equal(out.deliveryRef, "OUT_OF_STOCK");
+            assert.equal(order.status, "CANCELED");
+            assert.equal(order.deliveryRef, "OUT_OF_STOCK");
+            assert.ok(telegram.sent.some((m) => String(m.text || "").includes("Hết hàng")));
         },
     );
 });

@@ -13,6 +13,7 @@ import { getWelcomeGreetingSync, DEFAULT_WELCOME_GREETING, DEFAULT_WELCOME_SUBTI
 import { formatRateHint, formatUsdPrimary, liveUsdVndRate, orderDisplayRate } from "../money-display.js";
 import { flashBadge, flashPricePair } from "../flash-sale-text.js";
 import { formatTokens } from "../apikey-pricing.js";
+import { hasTrackedStockCount } from "../api-provider.js";
 
 /**
  * Render icon của 1 key thành HTML (kèm <tg-emoji> nếu admin đã gán custom emoji ID).
@@ -439,9 +440,10 @@ export function productsMessage({ category, products = [], total = 0, page = 1, 
     const title = category
         ? `${renderTelegramEmoji(category.icon, category.iconEmojiId)} <b>${escapeHtml(category.name || msgLabel(lang, "productFallback"))}</b>`
         : `<b>${ic("TITLE_PRODUCTS", "🛍")} ${msgLabel(lang, "productFallback")}</b>`;
-    const hasStock = products.some((product) => product.deliveryMode === "STOCK_LINES");
+    const hasStock = products.some((product) => hasTrackedStockCount(product, stockById.get(product.id)));
     const totalStock = products.reduce((sum, product) => {
-        return sum + (product.deliveryMode === "STOCK_LINES" ? (stockById.get(product.id) || 0) : 0);
+        const rawCount = stockById.get(product.id);
+        return sum + (hasTrackedStockCount(product, rawCount) ? (rawCount || 0) : 0);
     }, 0);
     const pageTag = totalPages > 1 ? `  ·  ${msgLabel(lang, "page")} <b>${page}/${totalPages}</b>` : "";
     const statsLine = hasStock
@@ -505,12 +507,12 @@ export function productDetailMessage({ product, stockCount = null, soldCount = n
 
     if (d.stock) {
         let stockStr;
-        if (product?.deliveryMode !== "STOCK_LINES") {
-            stockStr = msgLabel(lang, "inStock");
-        } else if (stockCount !== null && stockCount <= 0) {
+        if (stockCount !== null && stockCount !== undefined) {
+            stockStr = stockCount <= 0
+                ? `${msgLabel(lang, "outOfStock")} ${ic("STATUS_ERROR", "❌")}`
+                : `${stockCount.toLocaleString("vi-VN")} ${msgLabel(lang, "accounts")}`;
+        } else if (product?.deliveryMode === "STOCK_LINES") {
             stockStr = `${msgLabel(lang, "outOfStock")} ${ic("STATUS_ERROR", "❌")}`;
-        } else if (stockCount !== null) {
-            stockStr = `${stockCount.toLocaleString("vi-VN")} ${msgLabel(lang, "accounts")}`;
         } else {
             stockStr = msgLabel(lang, "inStock");
         }

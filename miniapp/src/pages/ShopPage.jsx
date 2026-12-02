@@ -316,7 +316,7 @@ export default function ShopPage({
                         />
                         {!p.inStock
                           ? tr(lang, "outOfStock")
-                          : p.deliveryMode === "STOCK_LINES"
+                          : p.stockCount !== null && p.stockCount !== undefined
                             ? p.stockCount
                             : "Auto"}
                       </span>

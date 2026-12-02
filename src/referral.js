@@ -16,6 +16,7 @@ import { saveIssuedKey, KeySource } from "./apikey-store.js";
 import { keyLifecycle, toDisplayTokens } from "./apikey-renew.js";
 import { isDuplicateKeyError } from "./lib/duplicate-key.js";
 import { getStockCount } from "./inventory.js";
+import { getApiCallStockCount } from "./api-provider-stock.js";
 import {
     REFERRER_KEY_DAYS_CAP,
     GW_RETRY_MAX,
@@ -1999,6 +2000,9 @@ export async function listAvailableClassicRedeemTiers(cfgOverride = null) {
         if (prod.deliveryMode === "STOCK_LINES" && typeof getStockCount === "function") {
             stockCount = await getStockCount(prod.id).catch(() => 0);
             inStock = (Number(stockCount) || 0) > 0;
+        } else if (prod.deliveryMode === "API_CALL") {
+            stockCount = await getApiCallStockCount(prod).catch(() => null);
+            inStock = stockCount === null || (Number(stockCount) || 0) > 0;
         }
         resolved.push({
             key: t.key,
@@ -2076,6 +2080,11 @@ export async function redeemPointsToClassicProduct(
         if (product.deliveryMode === "STOCK_LINES" && typeof getStockCount === "function") {
             const stock = await getStockCount(product.id).catch(() => 0);
             if ((Number(stock) || 0) < 1) {
+                return { ok: false, error: "OUT_OF_STOCK" };
+            }
+        } else if (product.deliveryMode === "API_CALL") {
+            const stock = await getApiCallStockCount(product).catch(() => null);
+            if (stock !== null && Number(stock) < 1) {
                 return { ok: false, error: "OUT_OF_STOCK" };
             }
         }

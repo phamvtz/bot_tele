@@ -29,9 +29,11 @@ export default function ProductDetailSheet({
   const { showToast } = useToast();
 
   const maxQty =
-    product?.deliveryMode === "STOCK_LINES"
-      ? Math.max(1, Number(product?.stockCount || 1))
-      : 99;
+    product?.stockCount !== null && product?.stockCount !== undefined
+      ? Math.max(1, Number(product.stockCount || 1))
+      : product?.deliveryMode === "STOCK_LINES"
+        ? 1
+        : 99;
 
   useEffect(() => {
     if (!product) return;
@@ -150,11 +152,13 @@ export default function ProductDetailSheet({
                 <span>{product.categoryName}</span>
                 <span className="text-zinc-600">·</span>
                 <span className={product.inStock ? "text-emerald-400" : "text-rose-400"}>
-                  {product.deliveryMode === "STOCK_LINES"
-                    ? product.inStock
+                  {!product.inStock
+                    ? "Hết hàng"
+                    : product.stockCount !== null && product.stockCount !== undefined
                       ? `Còn ${product.stockCount}`
-                      : "Hết hàng"
-                    : "Tự động"}
+                      : product.deliveryMode === "STOCK_LINES"
+                        ? "Hết hàng"
+                        : "Tự động"}
                 </span>
                 {product.flashPct > 0 && (
                   <>

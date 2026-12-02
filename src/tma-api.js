@@ -30,6 +30,8 @@ import {
 } from "./wallet.js";
 import { deliverOrder, isPaidUpfrontMethod } from "./delivery.js";
 import { getStockCount } from "./inventory.js";
+import { getApiCallStockCount, getApiCallStockCounts } from "./api-provider-stock.js";
+import { hasTrackedStockCount, isProductInStock } from "./api-provider.js";
 import {
     validateCoupon,
     validateCouponObject,
@@ -573,7 +575,7 @@ export function createTmaApiRouter(deps = {}) {
                 .filter((p) => p.deliveryMode === "STOCK_LINES")
                 .map((p) => p.id);
 
-            const [stockCounts, soldCountRows, flashedProducts, vipDiscountPercent] = await Promise.all([
+            const [stockCounts, apiStockByProductId, soldCountRows, flashedProducts, vipDiscountPercent] = await Promise.all([
                 stockProductIds.length
                     ? prisma.stockItem.groupBy({
                         by: ["productId"],
@@ -581,6 +583,7 @@ export function createTmaApiRouter(deps = {}) {
                         _count: { _all: true },
                     })
                     : Promise.resolve([]),
+                getApiCallStockCounts(rawProducts).catch(() => new Map()),
                 rawProducts.length
                     ? prisma.order.groupBy({
                         by: ["productId"],
@@ -598,16 +601,19 @@ export function createTmaApiRouter(deps = {}) {
 
             const products = flashedProducts
                 .filter((p) => {
-                    if (p.deliveryMode === "STOCK_LINES" && p.autoHideWhenEmpty) {
-                        return (stockByProductId.get(p.id) || 0) > 0;
+                    const count = p.deliveryMode === "STOCK_LINES"
+                        ? (stockByProductId.get(p.id) || 0)
+                        : (apiStockByProductId.get(p.id) ?? null);
+                    if (p.autoHideWhenEmpty && hasTrackedStockCount(p, count)) {
+                        return (count || 0) > 0;
                     }
                     return true;
                 })
                 .map((p) => {
                     const stockCount = p.deliveryMode === "STOCK_LINES"
                         ? (stockByProductId.get(p.id) || 0)
-                        : null;
-                    const inStock = p.deliveryMode === "STOCK_LINES" ? stockCount > 0 : true;
+                        : (apiStockByProductId.get(p.id) ?? null);
+                    const inStock = isProductInStock(p, stockCount);
                     const priceVnd = toVndAmount(p.price, p.currency, { rate: usdVndRate });
                     const listPriceRaw = p.priceBeforeFlash ?? p.price;
                     const listPriceVnd = toVndAmount(listPriceRaw, p.currency, { rate: usdVndRate });
@@ -770,17 +776,19 @@ export function createTmaApiRouter(deps = {}) {
             };
         }
 
-        if (rawProduct.deliveryMode === "STOCK_LINES") {
-            const stock = await getStockCount(rawProduct.id);
-            if (stock < qty) {
-                return {
-                    ok: false,
-                    status: 400,
-                    code: "OUT_OF_STOCK",
-                    error: stock <= 0 ? "Sản phẩm vừa hết hàng." : `Kho chỉ còn ${stock} sản phẩm (bạn chọn ${qty}).`,
-                    stockCount: stock,
-                };
-            }
+        const liveStock = rawProduct.deliveryMode === "STOCK_LINES"
+            ? await getStockCount(rawProduct.id)
+            : rawProduct.deliveryMode === "API_CALL"
+                ? await getApiCallStockCount(rawProduct)
+                : null;
+        if (liveStock !== null && liveStock < qty) {
+            return {
+                ok: false,
+                status: 400,
+                code: "OUT_OF_STOCK",
+                error: liveStock <= 0 ? "Sản phẩm vừa hết hàng." : `Kho chỉ còn ${liveStock} sản phẩm (bạn chọn ${qty}).`,
+                stockCount: liveStock,
+            };
         }
 
         const product = await applyFlashToProduct(rawProduct, user.telegramId, { fresh: true });

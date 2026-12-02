@@ -10,6 +10,8 @@ import {
 import { truncateText, escapeHtml, DIVIDER } from "./bot-ui/format.js";
 import { getProductEmojis } from "./emoji-map.js";
 import { getStockCount } from "./inventory.js";
+import { getApiCallStockCounts } from "./api-provider-stock.js";
+import { hasTrackedStockCount } from "./api-provider.js";
 import { iconOf } from "./menu-config.js";
 import { applyFlashToProducts, getActiveFlashOffers } from "./flash-sale.js";
 
@@ -82,11 +84,23 @@ export async function getCategoryById(id) {
 // lần khách xem danh sách. Đếm song song, tận dụng cache chung + invalidate khi bán.
 async function getStockCounts(products) {
     const stockProducts = products.filter(p => p.deliveryMode === "STOCK_LINES");
-    if (!stockProducts.length) return new Map();
-    const counts = await Promise.all(
-        stockProducts.map(p => getStockCount(p.id).catch(() => 0))
-    );
-    return new Map(stockProducts.map((p, i) => [p.id, counts[i]]));
+    const apiProducts = products.filter(p => p.deliveryMode === "API_CALL");
+    if (!stockProducts.length && !apiProducts.length) return new Map();
+
+    const [stockCounts, apiCounts] = await Promise.all([
+        stockProducts.length
+            ? Promise.all(stockProducts.map(p => getStockCount(p.id).catch(() => 0)))
+            : Promise.resolve([]),
+        apiProducts.length
+            ? getApiCallStockCounts(apiProducts).catch(() => new Map())
+            : Promise.resolve(new Map()),
+    ]);
+
+    const map = new Map(stockProducts.map((p, i) => [p.id, stockCounts[i]]));
+    for (const [id, count] of apiCounts.entries()) {
+        if (count !== null && count !== undefined) map.set(id, count);
+    }
+    return map;
 }
 
 /**
@@ -172,8 +186,9 @@ export async function renderAllProducts(page = 1, { lang = "vi", telegramId = nu
     const rows = visibleProducts.map((product) => {
         const pct = Number(flashById.get(product.id)?.discountPct) || 0;
         let label;
-        if (product.deliveryMode === "STOCK_LINES") {
-            const count = stockById.get(product.id) ?? 0;
+        const rawCount = stockById.get(product.id);
+        if (hasTrackedStockCount(product, rawCount)) {
+            const count = rawCount ?? 0;
             const stockTag = count > 0 ? `[${count}]` : `[${copy.out}]`;
             label = `${pct ? "⚡ " : ""}${stockTag} ${truncateText(product.name, pct ? 24 : 28).toUpperCase()}${pct ? ` −${pct}%` : ""}`;
         } else {

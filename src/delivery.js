@@ -15,7 +15,9 @@ import {
     buildProviderPurchaseRequest,
     extractApiDeliveryContent,
     isDefinitiveApiCallRejection,
+    parseApiCallConfig,
 } from "./api-provider.js";
+import { invalidateApiCallStockCache } from "./api-provider-stock.js";
 
 function httpGet(urlStr, headers = {}) {
     return new Promise((resolve, reject) => {
@@ -1901,7 +1903,9 @@ async function deliverApiCall({ prisma, telegram, order, product, chatId, lang =
             providerProductId,
             providerProductCode = "",
         } = config;
-        const needsListLookup = Boolean(listEndpoint && (stockField || (purchaseEndpoint.includes("/api/v1/orders") && !providerProductCode)));
+        const normalizedCfg = parseApiCallConfig(config) || {};
+        const effectiveStockField = stockField || normalizedCfg.stockField || "";
+        const needsListLookup = Boolean(listEndpoint && (effectiveStockField || (purchaseEndpoint.includes("/api/v1/orders") && !providerProductCode)));
         let foundProduct = null;
 
         // Kiểm tra tồn kho thực tế từ API provider (hoặc lấy product_code TeleShop) trước khi mua
@@ -1912,8 +1916,9 @@ async function deliverApiCall({ prisma, telegram, order, product, chatId, lang =
             if (listData) {
                 const arr = extractProviderProductList(listData);
                 foundProduct = findMatchingProviderProduct(arr, { providerProductId, providerProductCode, idField });
-                const stockCheck = evaluateProviderStock(foundProduct, { quantity: order.quantity, stockField });
+                const stockCheck = evaluateProviderStock(foundProduct, { quantity: order.quantity, stockField: effectiveStockField });
                 if (stockCheck.outOfStock) {
+                    invalidateApiCallStockCache(config);
                     const refundable = isPaidUpfrontMethod(order.paymentMethod) && order.finalAmount > 0;
                     if (refundable) {
                         const refundResult = await refund(
@@ -1932,6 +1937,7 @@ async function deliverApiCall({ prisma, telegram, order, product, chatId, lang =
                             : `Vui lòng liên hệ admin để được hoàn tiền.`),
                         { parse_mode: "HTML" }
                     ).catch(() => {});
+                    sendLog("ERROR", `API_CALL hết hàng tại nhà cung cấp\nSản phẩm: ${product.name}\nĐơn #${orderId} đã hoàn tiền cho khách`);
                     return { deliveryRef: "OUT_OF_STOCK" };
                 }
             }
@@ -1951,6 +1957,7 @@ async function deliverApiCall({ prisma, telegram, order, product, chatId, lang =
         }
 
         const data = await httpPost(purchaseReq.url, purchaseReq.body, purchaseReq.headers);
+        invalidateApiCallStockCache(config);
         const content = extractApiDeliveryContent(data);
 
         await prisma.order.update({
@@ -1971,6 +1978,7 @@ async function deliverApiCall({ prisma, telegram, order, product, chatId, lang =
             }).catch(() => {});
         } else if (fresh?.deliveryRef === API_CALL_WIP_REF) {
             if (isDefinitiveApiCallRejection(e)) {
+                invalidateApiCallStockCache(config);
                 // Provider từ chối đồng bộ trước khi tạo đơn (vd. INSUFFICIENT_BALANCE, 4xx):
                 // nhả khóa WIP để admin bấm Giao lại được ngay sau khi xử lý,
                 // giữ deliveryRetryBlockedAt để recovery không spam khách hàng.

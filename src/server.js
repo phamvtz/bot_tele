@@ -27,6 +27,8 @@ import { registerAdminCommands } from "./admin.js";
 import { deliverOrder } from "./delivery.js";
 import { createBackup, listBackups, scheduleBackups } from "./backup.js";
 import { checkAllStock, autoEnableOnStock } from "./inventory.js";
+import { getApiCallStockCounts } from "./api-provider-stock.js";
+import { hasTrackedStockCount, isProductInStock } from "./api-provider.js";
 import { invalidateCategoryCache } from "./category.js";
 import { initVipLevels, invalidateVipLevelsCache, parseVipLevelUpdate } from "./vip.js";
 import { getProductDisplaySettings, getMenuIcons, getMenuIconIds, warmMenuButtonFlags, iconOf } from "./menu-config.js";
@@ -633,8 +635,8 @@ app.get("/api/shop/catalog", async (req, res) => {
       .filter((product) => product.deliveryMode === "STOCK_LINES")
       .map((product) => product.id);
 
-    // Run both count queries in parallel
-    const [stockCounts, soldCountRows] = await Promise.all([
+    // Run catalog stock & sold count queries in parallel
+    const [stockCounts, apiStockByProductId, soldCountRows] = await Promise.all([
       stockProductIds.length
         ? prisma.stockItem.groupBy({
             by: ["productId"],
@@ -642,6 +644,7 @@ app.get("/api/shop/catalog", async (req, res) => {
             _count: { _all: true },
           })
         : Promise.resolve([]),
+      getApiCallStockCounts(products).catch(() => new Map()),
       products.length
         ? prisma.order.groupBy({
             by: ["productId"],
@@ -657,15 +660,18 @@ app.get("/api/shop/catalog", async (req, res) => {
 
     const visibleProducts = products
       .filter((product) => {
-        if (product.deliveryMode === "STOCK_LINES" && product.autoHideWhenEmpty) {
-          return (stockByProductId.get(product.id) || 0) > 0;
+        const count = product.deliveryMode === "STOCK_LINES"
+          ? (stockByProductId.get(product.id) || 0)
+          : (apiStockByProductId.get(product.id) ?? null);
+        if (product.autoHideWhenEmpty && hasTrackedStockCount(product, count)) {
+          return (count || 0) > 0;
         }
         return true;
       })
       .map((product) => {
         const stockCount = product.deliveryMode === "STOCK_LINES"
           ? stockByProductId.get(product.id) || 0
-          : null;
+          : (apiStockByProductId.get(product.id) ?? null);
         const isUsd = ["USD", "USDT"].includes(String(product.currency || "VND").toUpperCase());
         const priceVnd = isUsd ? Math.round(Number(product.price || 0) * usdVndRate) : Math.round(Number(product.price || 0));
         const priceUsd = isUsd ? Number(product.price || 0) : Number((priceVnd / usdVndRate).toFixed(2));
@@ -689,7 +695,7 @@ app.get("/api/shop/catalog", async (req, res) => {
           iconSlug: iconOverrides[product.id] || null,
           stockCount,
           soldCount: (soldByProductId.get(product.id) || 0) + (Number(product.soldFake) || 0),
-          inStock: product.deliveryMode === "STOCK_LINES" ? stockCount > 0 : true,
+          inStock: isProductInStock(product, stockCount),
           quantityTiers: Array.isArray(qtyMap[product.id]) ? qtyMap[product.id] : [],
           createdAt: product.createdAt,
         };

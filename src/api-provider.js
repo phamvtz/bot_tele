@@ -130,6 +130,71 @@ export function findMatchingProviderProduct(products, { providerProductId = "", 
 }
 
 /**
+ * Chuẩn hóa cấu hình API_CALL từ `product` hoặc JSON payload để dùng chung cho
+ * kiểm tra tồn kho live (`listEndpoint`) và giao hàng (`purchaseEndpoint`).
+ */
+export function parseApiCallConfig(productOrConfig) {
+    if (!productOrConfig) return null;
+    let raw = productOrConfig;
+    if (typeof raw === "object" && "deliveryMode" in raw) {
+        if (raw.deliveryMode !== "API_CALL") return null;
+        raw = raw.payload;
+    }
+    if (typeof raw === "string") {
+        try { raw = JSON.parse(raw || "{}"); } catch { return null; }
+    }
+    if (!raw || typeof raw !== "object") return null;
+
+    const baseUrl = String(raw.baseUrl || "").trim().replace(/\/$/, "");
+    const listEndpoint = String(raw.listEndpoint || "").trim();
+    const purchaseEndpoint = String(raw.purchaseEndpoint || "").trim();
+    const apiFormat = detectProviderApiFormat({
+        apiFormat: raw.apiFormat,
+        purchaseEndpoint,
+        listEndpoint,
+    });
+    const explicitStockField = String(raw.stockField || "").trim();
+    const stockField = explicitStockField || (apiFormat === "teleshop" ? "stock" : "");
+
+    return {
+        providerId: raw.providerId ? String(raw.providerId).trim() : "",
+        providerProductId: raw.providerProductId !== undefined && raw.providerProductId !== null
+            ? String(raw.providerProductId).trim()
+            : "",
+        providerProductCode: raw.providerProductCode ? String(raw.providerProductCode).trim() : "",
+        idField: String(raw.idField || "").trim(),
+        stockField,
+        baseUrl,
+        listEndpoint,
+        purchaseEndpoint,
+        apiFormat,
+        apiKey: String(raw.apiKey || "").trim(),
+        authMode: String(raw.authMode || "bearer").trim() || "bearer",
+        customHeaders: String(raw.customHeaders || ""),
+    };
+}
+
+/**
+ * Rút ra số lượng tồn kho nguyên (`>= 0`) từ item tìm được trong catalog provider,
+ * hoặc `null` nếu provider không cung cấp số liệu tồn kho (vd. boolean true / không cấu hình stockField).
+ */
+export function extractProviderStockCount(found, { stockField = "" } = {}) {
+    if (!found || typeof found !== "object") return null;
+    if (found.active === 0 || found.active === false) return 0;
+
+    const key = String(stockField || "").trim();
+    if (!key || !(key in found)) return null;
+
+    const sv = found[key];
+    if (sv === null || sv === false || sv === "false") return 0;
+    if (typeof sv === "boolean") return sv ? null : 0;
+
+    const text = String(sv).trim();
+    if (text === "" || Number.isNaN(Number(text))) return null;
+    return Math.max(0, Math.floor(Number(text)));
+}
+
+/**
  * Kiểm tra tồn kho thực tế của item tìm được từ provider trước khi gọi mua.
  */
 export function evaluateProviderStock(found, { quantity = 1, stockField = "" } = {}) {
@@ -147,13 +212,32 @@ export function evaluateProviderStock(found, { quantity = 1, stockField = "" } =
     if (typeof sv === "boolean") {
         return { outOfStock: !sv, reason: sv ? undefined : "empty" };
     }
+    const num = extractProviderStockCount(found, { stockField: key });
     const qty = Math.max(1, Math.floor(Number(quantity) || 1));
-    const text = String(sv).trim();
-    if (text !== "" && !Number.isNaN(Number(text))) {
-        const num = Number(text);
-        if (num < qty) return { outOfStock: true, available: num, reason: "insufficient" };
+    if (num !== null && num < qty) {
+        return { outOfStock: true, available: num, reason: "insufficient" };
     }
     return { outOfStock: false };
+}
+
+/**
+ * Sản phẩm có số lượng tồn kho hữu hạn cần hiển thị `[N]` / `[Hết]` và chặn theo số lượng hay không.
+ */
+export function hasTrackedStockCount(product, stockCount = null) {
+    return product?.deliveryMode === "STOCK_LINES" || (stockCount !== null && stockCount !== undefined);
+}
+
+/**
+ * Trạng thái còn hàng hợp nhất cho mọi chế độ giao (`STOCK_LINES`, `API_CALL`, `TEXT`, `FILE`, ...).
+ */
+export function isProductInStock(product, stockCount = null) {
+    if (product?.deliveryMode === "STOCK_LINES") {
+        return Number(stockCount) > 0;
+    }
+    if (stockCount !== null && stockCount !== undefined) {
+        return Number(stockCount) > 0;
+    }
+    return true;
 }
 
 function hasHeaderCaseInsensitive(headers, name) {

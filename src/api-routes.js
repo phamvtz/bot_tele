@@ -59,6 +59,7 @@ import {
     extractProviderProductList,
     detectProviderApiFormat,
 } from "./api-provider.js";
+import { invalidateApiCallStockCache } from "./api-provider-stock.js";
 import {
     API_KEY_DELIVERY_REFS,
     buildGpt2apiProfileIndex,
@@ -383,6 +384,7 @@ router.put("/products/:id", async (req, res) => {
         const product = await prisma.product.update({ where: { id: req.params.id }, data: { name, description, price: Number(price) || 0, costPrice: toNum(costPrice), currency, deliveryMode, payload, note, categoryId: categoryId || null, minQty: toNum(minQty) ?? 1, maxQty: toNum(maxQty), ...(unlisted === undefined ? {} : { unlisted: unlisted === true || unlisted === "true" }), ...iconFields } });
         invalidateCategoryCache();
         invalidateEmojiCache();
+        invalidateApiCallStockCache();
         logAction("web-admin", "UPDATE_PRODUCT", req.params.id, { name: product.name });
         res.json(product);
     } catch (e) { res.status(/Custom Emoji ID/.test(e.message) ? 400 : 500).json({ error: e.message }); }

@@ -8,6 +8,8 @@ import { prisma } from "./db.js";
 import { t, getLanguages } from "./i18n/index.js";
 import { rateLimitMiddleware } from "./ratelimit.js";
 import { getStockCount } from "./inventory.js";
+import { getApiCallStockCount } from "./api-provider-stock.js";
+import { isProductInStock } from "./api-provider.js";
 import { validateCoupon, validateCouponObject, calculateDiscount, reserveCouponForOrder, releaseOrderCoupon } from "./coupon.js";
 import { redeemGiftCode, GiftCodeError, GiftRewardType } from "./giftcode.js";
 import { broadcastGiftRedeem } from "./broadcast.js";
@@ -1960,7 +1962,7 @@ export function createBot({ paymentProvider }) {
             }
             if (product?.isActive) {
                 const [stockCount, soldCount, iconSetting2] = await Promise.all([
-                    product.deliveryMode === "STOCK_LINES" ? getStockCount(product.id) : Promise.resolve(null),
+                    getProductLiveStock(product),
                     getCachedSoldCount(product.id),
                     getCachedIconOverrides(),
                 ]);
@@ -1973,7 +1975,7 @@ export function createBot({ paymentProvider }) {
                     ctx,
                 );
                 const lang = getLang(ctx);
-                const inStock = product.deliveryMode !== "STOCK_LINES" || stockCount > 0;
+                const inStock = isProductInStock(product, stockCount);
                 return ctx.reply(
                     productDetailMessage({ product: productDisplay, stockCount, soldCount, lang, flash: flashViewOf(productDisplay) }),
                     {
@@ -2110,15 +2112,25 @@ export function createBot({ paymentProvider }) {
         return ctx.session.pendingOrder;
     };
 
+    const getProductLiveStock = async (product) => {
+        if (!product) return null;
+        if (product.deliveryMode === "STOCK_LINES") return getStockCount(product.id);
+        if (product.deliveryMode === "API_CALL") return getApiCallStockCount(product);
+        return null;
+    };
+
     const validateStockForQuantity = async (product, quantity, lang = "vi") => {
         const ui = userUi(lang);
         if (!product || !product.isActive) {
             return { ok: false, message: ui.productUnavailable };
         }
-        if (product.deliveryMode !== "STOCK_LINES") {
+        const stockCount = await getProductLiveStock(product);
+        if (stockCount === null || stockCount === undefined) {
             return { ok: true };
         }
-        const stockCount = await getStockCount(product.id);
+        if (stockCount <= 0) {
+            return { ok: false, message: t("productOutOfStock", lang) };
+        }
         if (stockCount < quantity) {
             return { ok: false, message: ui.notEnoughStock(stockCount) };
         }
@@ -2384,11 +2396,11 @@ export function createBot({ paymentProvider }) {
                 const replyKbd = await getUserKeyboard(ctx.from.id, null, lang);
                 await ctx.reply(userUi(lang).quickMenuReady(ctx.from.first_name), { parse_mode: "HTML", ...replyKbd });
                 const [stockCount, soldCount, iconSetting2] = await Promise.all([
-                    product.deliveryMode === "STOCK_LINES" ? getStockCount(product.id) : Promise.resolve(null),
+                    getProductLiveStock(product),
                     getCachedSoldCount(product.id),
                     getCachedIconOverrides(),
                 ]);
-                const inStock = product.deliveryMode !== "STOCK_LINES" || stockCount > 0;
+                const inStock = isProductInStock(product, stockCount);
                 let productDisplay2 = product;
                 try {
                     const iconOvs = iconSetting2 ? JSON.parse(iconSetting2.value) : {};
@@ -5323,11 +5335,11 @@ ${lines.join("\n\n")}`, {
         }
 
         const [stockCount, soldCount, iconSetting] = await Promise.all([
-            product.deliveryMode === "STOCK_LINES" ? getStockCount(product.id) : Promise.resolve(null),
+            getProductLiveStock(product),
             getCachedSoldCount(product.id),
             getCachedIconOverrides(),
         ]);
-        const inStock = product.deliveryMode !== "STOCK_LINES" || stockCount > 0;
+        const inStock = isProductInStock(product, stockCount);
 
         // Inject tg: icon from icon_overrides if product has no iconEmojiId set
         let productDisplay = product;
@@ -5406,7 +5418,7 @@ ${lines.join("\n\n")}`, {
         // Gửi prompt nhập số lượng ngay sau khi hiện sản phẩm
         if (usePrompt) {
             ctx.session.customQuantityProduct = product.id;
-            const maxStock = product.deliveryMode === "STOCK_LINES" && stockCount > 0 ? stockCount : null;
+            const maxStock = stockCount !== null && stockCount !== undefined && stockCount > 0 ? stockCount : null;
             const rangeText = maxStock ? ` (1-${maxStock})` : "";
             const promptMsg = await ctx.reply(
                 uiText.quantityPrompt(rangeText)
@@ -5516,11 +5528,15 @@ ${lines.join("\n\n")}`, {
             return ctx.reply(uiText.productUnavailable);
         }
 
+        const liveStock = await getProductLiveStock(product);
+        if (liveStock !== null && liveStock <= 0) {
+            return ctx.reply(t("productOutOfStock", lang));
+        }
+
         ctx.session.customQuantityProduct = productId;
 
         const priced = await flashProduct(product, ctx);
-        const stockInfo = priced.deliveryMode === "STOCK_LINES"
-            ? ` (${uiText.stockLeft(await getStockCount(priced.id))})` : "";
+        const stockInfo = liveStock !== null ? ` (${uiText.stockLeft(liveStock)})` : "";
         await editMenu(ctx,
             `<b>${escapeHtml(priced.name)}</b>\n${DIVIDER}\n` +
             `${uiText.price}: <b>${flashPriceHtml(priced, lang, flashViewOf(priced))}</b>/${uiText.each}${stockInfo}\n\n` +
@@ -5555,6 +5571,11 @@ ${lines.join("\n\n")}`, {
             return ctx.reply(uiText.productUnavailable);
         }
 
+        const liveStock = await getProductLiveStock(product);
+        if (liveStock !== null && liveStock <= 0) {
+            return ctx.reply(t("productOutOfStock", lang));
+        }
+
         ctx.session.customQuantityProduct = productId;
 
         const priced2 = await flashProduct(product, ctx);
@@ -5579,11 +5600,9 @@ ${lines.join("\n\n")}`, {
             return ctx.reply(t("productOutOfStock", lang));
         }
 
-        if (product.deliveryMode === "STOCK_LINES") {
-            const stockCount = await getStockCount(product.id);
-            if (stockCount < quantity) {
-                return ctx.reply(userUi(lang).notEnoughStock(stockCount));
-            }
+        const stockCheck = await validateStockForQuantity(product, quantity, lang);
+        if (!stockCheck.ok) {
+            return ctx.reply(stockCheck.message);
         }
 
         await createPendingOrder(ctx, product, quantity);
@@ -5674,14 +5693,12 @@ ${lines.join("\n\n")}`, {
                 return ctx.reply(uiText.productUnavailable);
             }
 
-            if (product.deliveryMode === "STOCK_LINES") {
-                const stockCount = await getStockCount(product.id);
-                if (stockCount < quantity) {
-                    return ctx.reply(
-                        uiText.stockShortageDetail(stockCount, quantity),
-                        Markup.inlineKeyboard([[Markup.button.callback(uiText.backProduct, `PRODUCT:${productId}`)]])
-                    );
-                }
+            const stockCount = await getProductLiveStock(product);
+            if (stockCount !== null && stockCount < quantity) {
+                return ctx.reply(
+                    uiText.stockShortageDetail(stockCount, quantity),
+                    Markup.inlineKeyboard([[Markup.button.callback(uiText.backProduct, `PRODUCT:${productId}`)]])
+                );
             }
 
             // Create pending order
