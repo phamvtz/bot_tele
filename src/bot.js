@@ -1978,7 +1978,7 @@ export function createBot({ paymentProvider }) {
                 const lang = getLang(ctx);
                 const inStock = isProductInStock(product, stockCount);
                 return ctx.reply(
-                    productDetailMessage({ product: productDisplay, stockCount, soldCount, lang, flash: flashViewOf(productDisplay) }),
+                    productDetailMessage({ product: productDisplay, stockCount, soldCount: soldCount + (product.soldFake || 0), lang, flash: flashViewOf(productDisplay) }),
                     {
                         parse_mode: "HTML",
                         ...buildProductDetailKeyboard({
@@ -2076,12 +2076,17 @@ export function createBot({ paymentProvider }) {
         return setting;
     };
 
-    // Cache sold count per product 60s
+    // Cache sold quantity sum per product 60s
     const _soldCountCache = new Map();
     const getCachedSoldCount = async (productId) => {
         const entry = _soldCountCache.get(productId);
         if (entry && Date.now() - entry.ts < 60000) return entry.value;
-        const count = await prisma.order.count({ where: { productId, status: { in: ['PAID', 'DELIVERED'] } } });
+        const count = prisma.order.aggregate
+            ? Number((await prisma.order.aggregate({
+                where: { productId, status: { in: ["PAID", "DELIVERED"] } },
+                _sum: { quantity: true },
+            }))?._sum?.quantity) || 0
+            : await prisma.order.count({ where: { productId, status: { in: ["PAID", "DELIVERED"] } } });
         _soldCountCache.set(productId, { value: count, ts: Date.now() });
         return count;
     };

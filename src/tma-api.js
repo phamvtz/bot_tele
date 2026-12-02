@@ -590,8 +590,8 @@ export function createTmaApiRouter(deps = {}) {
                 rawProducts.length
                     ? prisma.order.groupBy({
                         by: ["productId"],
-                        where: { productId: { in: rawProducts.map((p) => p.id) }, status: "DELIVERED" },
-                        _count: { _all: true },
+                        where: { productId: { in: rawProducts.map((p) => p.id) }, status: { in: ["PAID", "DELIVERED"] } },
+                        _sum: { quantity: true },
                     })
                     : Promise.resolve([]),
                 applyFlashToProducts(rawProducts, tgId),
@@ -599,7 +599,7 @@ export function createTmaApiRouter(deps = {}) {
             ]);
 
             const stockByProductId = new Map(stockCounts.map((r) => [r.productId, r._count._all]));
-            const soldByProductId = new Map(soldCountRows.map((r) => [r.productId, r._count._all]));
+            const soldByProductId = new Map(soldCountRows.map((r) => [r.productId, Number(r._sum?.quantity ?? r._count?._all) || 0]));
             const usdVndRate = shop.usdVndRate;
 
             const products = flashedProducts

@@ -651,14 +651,14 @@ app.get("/api/shop/catalog", async (req, res) => {
       products.length
         ? prisma.order.groupBy({
             by: ["productId"],
-            where: { productId: { in: products.map(p => p.id) }, status: "DELIVERED" },
-            _count: { _all: true },
+            where: { productId: { in: products.map(p => p.id) }, status: { in: ["PAID", "DELIVERED"] } },
+            _sum: { quantity: true },
           })
         : Promise.resolve([]),
     ]);
 
     const stockByProductId = new Map(stockCounts.map(r => [r.productId, r._count._all]));
-    const soldByProductId = new Map(soldCountRows.map(r => [r.productId, r._count._all]));
+    const soldByProductId = new Map(soldCountRows.map(r => [r.productId, Number(r._sum?.quantity ?? r._count?._all) || 0]));
     const usdVndRate = getUsdVndRate();
 
     const visibleProducts = products
@@ -2033,14 +2033,14 @@ app.get("/api/admin/products", async (req, res) => {
         _count: { select: { stockItems: { where: { isSold: false } } } },
       },
     });
-    // Đếm số đã bán cho TẤT CẢ product trong 1 groupBy (thay vì N lần order.count).
+    // Cộng tổng số lượng đã bán cho TẤT CẢ product trong 1 groupBy (thay vì đếm số đơn).
     const ids = products.map(p => p.id);
     const soldRows = ids.length ? await prisma.order.groupBy({
       by: ["productId"],
       where: { productId: { in: ids }, status: { in: ["PAID", "DELIVERED"] } },
-      _count: { _all: true },
+      _sum: { quantity: true },
     }) : [];
-    const soldById = new Map(soldRows.map(r => [r.productId, r._count._all]));
+    const soldById = new Map(soldRows.map(r => [r.productId, Number(r._sum?.quantity ?? r._count?._all) || 0]));
     const result = products.map(p => ({ ...p, soldCount: soldById.get(p.id) || 0 }));
     res.json({ products: result });
   } catch(e) { res.status(500).json({ error: e.message }); }
