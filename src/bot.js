@@ -156,7 +156,7 @@ import {
     navBtn,
 } from "./bot-ui/keyboards.js";
 import { answerCallback, safeEditOrReply, sendChatAction } from "./bot-ui/safe.js";
-import { getVipLevels, getVipEmoji, getVipDiscount } from "./vip.js";
+import { getVipLevels, getVipEmoji, getVipDiscount, getVipLevelsVersion } from "./vip.js";
 import { formatRateHint, formatUsdPrimary, isUsdCurrency, liveUsdVndRate, orderDisplayRate, toVndAmount } from "./money-display.js";
 import { getOrderNotificationMutedUntil } from "./order-notifications.js";
 
@@ -2143,8 +2143,9 @@ export function createBot({ paymentProvider }) {
     // Cache VIP display data per-user 30s — tránh query user mỗi lần mở/điều hướng menu.
     const _vipDisplayCache = new Map();
     const getCachedVipDisplay = async (telegramId) => {
+        const vipVer = getVipLevelsVersion();
         const entry = _vipDisplayCache.get(String(telegramId));
-        if (entry && Date.now() - entry.ts < 30000) return entry.value;
+        if (entry && entry.ver === vipVer && Date.now() - entry.ts < 30000) return entry.value;
         const [user, levels] = await Promise.all([
             prisma.user.findUnique({ where: { telegramId: String(telegramId) }, select: { vipLevel: true, totalSpent: true } }),
             getVipLevels(),
@@ -2161,7 +2162,7 @@ export function createBot({ paymentProvider }) {
                 nextLevelMinSpent: nextLevel?.minSpent || 0,
             };
         }
-        _vipDisplayCache.set(String(telegramId), { value, ts: Date.now() });
+        _vipDisplayCache.set(String(telegramId), { value, ts: Date.now(), ver: vipVer });
         return value;
     };
 

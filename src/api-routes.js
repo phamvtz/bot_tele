@@ -66,6 +66,7 @@ import {
     enrichOrdersWithApiKeyMeta,
 } from "./order-details.js";
 import { deliverInviteGrantsMessages } from "./referral-scheduler.js";
+import { parseVipLevelUpdate, updateVipLevelByIdOrLevel, invalidateVipLevelsCache } from "./vip.js";
 
 let _bot = null;
 export function setBotInstance(b) { _bot = b; }
@@ -2844,8 +2845,12 @@ router.get("/vip-levels", async (req, res) => {
 
 router.put("/vip-levels/:id", async (req, res) => {
     try {
-        const level = await prisma.vipLevel.update({ where: { id: req.params.id }, data: req.body });
-        logAction("web-admin", "UPDATE_VIP_LEVEL", req.params.id, { name: level.name, level: level.level });
+        const parsed = parseVipLevelUpdate(req.body);
+        if (!parsed.ok) return res.status(400).json({ error: parsed.error });
+        const level = await updateVipLevelByIdOrLevel(prisma, req.params.id, parsed.data);
+        if (!level) return res.status(404).json({ error: "Không tìm thấy cấp VIP cần sửa" });
+        invalidateVipLevelsCache();
+        logAction("web-admin", "UPDATE_VIP_LEVEL", level.id || req.params.id, { level: level.level, ...parsed.data });
         res.json(level);
     } catch (e) { res.status(500).json({ error: e.message }); }
 });

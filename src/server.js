@@ -28,7 +28,7 @@ import { deliverOrder } from "./delivery.js";
 import { createBackup, listBackups, scheduleBackups } from "./backup.js";
 import { checkAllStock, autoEnableOnStock } from "./inventory.js";
 import { invalidateCategoryCache } from "./category.js";
-import { initVipLevels } from "./vip.js";
+import { initVipLevels, invalidateVipLevelsCache, parseVipLevelUpdate } from "./vip.js";
 import { getProductDisplaySettings, getMenuIcons, getMenuIconIds, warmMenuButtonFlags, iconOf } from "./menu-config.js";
 import { warmShopConfig, getSepayApiKey, getMiniAppUrl } from "./shop-config.js";
 import adminApiRouter, { setBotInstance } from "./api-routes.js";
@@ -345,15 +345,21 @@ app.get("/app", serveMiniAppIndex);
 app.get("/app/*", serveMiniAppIndex);
 
 const reactAdminDist = path.join(process.cwd(), "admin-react", "dist");
-app.use("/admin-new", express.static(reactAdminDist));
-app.get("/admin-new/*", (_req, res) => {
+app.use("/admin-new", express.static(reactAdminDist, {
+    index: false,
+    redirect: false,
+}));
+const serveReactAdminIndex = (_req, res) => {
     const indexPath = path.join(reactAdminDist, "index.html");
     if (existsSync(indexPath)) {
+        res.setHeader("Cache-Control", "no-cache, no-store, must-revalidate");
         res.sendFile(indexPath);
     } else {
         res.status(404).send("Admin dashboard not built. Run: cd admin-react && npm run build");
     }
-});
+};
+app.get("/admin-new", serveReactAdminIndex);
+app.get("/admin-new/*", serveReactAdminIndex);
 
 function configuredAdminSecret() {
   return String(process.env.ADMIN_SECRET || "").trim();
@@ -2620,15 +2626,15 @@ app.put("/api/admin/vip-levels/:level", express.json(), async (req, res) => {
   if (!checkAdminSecret(req, res)) return;
   try {
     const level = Number(req.params.level);
-    const { name, minSpent, discountPercent, referralBonus, benefits } = req.body;
-    const data = {};
-    if (name !== undefined) data.name = name;
-    if (minSpent !== undefined) data.minSpent = Number(minSpent) || 0;
-    if (discountPercent !== undefined) data.discountPercent = Number(discountPercent) || 0;
-    if (referralBonus !== undefined) data.referralBonus = Number(referralBonus) || 0;
-    if (benefits !== undefined) data.benefits = String(benefits);
-    const vip = await prisma.vipLevel.update({ where: { level }, data });
-    await logAction("WEB_ADMIN", "UPDATE_VIP", String(level), data);
+    if (!Number.isInteger(level) || level < 0) {
+      return res.status(400).json({ error: "Cấp VIP không hợp lệ" });
+    }
+    const parsed = parseVipLevelUpdate(req.body);
+    if (!parsed.ok) return res.status(400).json({ error: parsed.error });
+    const vip = await prisma.vipLevel.update({ where: { level }, data: parsed.data });
+    if (!vip) return res.status(404).json({ error: "Không tìm thấy cấp VIP cần sửa" });
+    invalidateVipLevelsCache();
+    await logAction("WEB_ADMIN", "UPDATE_VIP", String(level), parsed.data);
     res.json({ success: true, vip });
   } catch(e) { res.status(400).json({ error: e.message }); }
 });

@@ -19,18 +19,129 @@ const DEFAULT_VIP_LEVELS = [
  * Initialize VIP levels in database
  */
 export async function initVipLevels() {
+    let createdAny = false;
     for (const level of DEFAULT_VIP_LEVELS) {
         const existing = await prisma.vipLevel.findUnique({ where: { level: level.level } });
         if (!existing) {
             await prisma.vipLevel.create({ data: level });
+            createdAny = true;
         }
     }
+    if (createdAny) invalidateVipLevelsCache();
     console.log("✅ VIP levels initialized");
 }
 
 let _vipLevelsCache = null;
 let _vipLevelsCacheTs = 0;
+let _vipLevelsVersion = 0;
 const VIP_LEVELS_TTL = 300000; // 5 minutes
+
+export function invalidateVipLevelsCache() {
+    _vipLevelsCache = null;
+    _vipLevelsCacheTs = 0;
+    _vipLevelsVersion += 1;
+}
+
+export function getVipLevelsVersion() {
+    return _vipLevelsVersion;
+}
+
+function parseNonNegativeInt(raw, label, { max = Number.MAX_SAFE_INTEGER } = {}) {
+    if (raw === null || raw === undefined || raw === "" || typeof raw === "boolean") {
+        return { ok: false, error: `${label} không hợp lệ` };
+    }
+    let normalized = raw;
+    if (typeof raw === "string") {
+        const trimmed = raw.trim().replace(/[\s,]+/g, "");
+        if (!trimmed) return { ok: false, error: `${label} không hợp lệ` };
+        // Chấp nhận dạng phân cách hàng nghìn bằng dấu chấm (vd 500.000 hoặc 2.000.000)
+        normalized = /^\d{1,3}(\.\d{3})+$/.test(trimmed) ? trimmed.replace(/\./g, "") : trimmed;
+    }
+    const num = Number(normalized);
+    if (!Number.isFinite(num) || !Number.isInteger(num)) {
+        return { ok: false, error: `${label} phải là số nguyên hợp lệ` };
+    }
+    if (num < 0 || num > max) {
+        return { ok: false, error: `${label} phải nằm trong khoảng 0 đến ${max}` };
+    }
+    return { ok: true, value: num };
+}
+
+export function parseVipLevelUpdate(body = {}) {
+    if (!body || typeof body !== "object" || Array.isArray(body)) {
+        return { ok: false, error: "Dữ liệu cập nhật không hợp lệ" };
+    }
+    const data = {};
+
+    if (body.name !== undefined) {
+        const name = typeof body.name === "string" ? body.name.trim() : "";
+        if (!name) return { ok: false, error: "Tên hạng VIP không được để trống" };
+        if (name.length > 80) return { ok: false, error: "Tên hạng VIP tối đa 80 ký tự" };
+        data.name = name;
+    }
+
+    if (body.minSpent !== undefined) {
+        const parsed = parseNonNegativeInt(body.minSpent, "Chi tối thiểu");
+        if (!parsed.ok) return parsed;
+        data.minSpent = parsed.value;
+    }
+
+    if (body.discountPercent !== undefined) {
+        const parsed = parseNonNegativeInt(body.discountPercent, "Giảm giá đơn (%)", { max: 100 });
+        if (!parsed.ok) return parsed;
+        data.discountPercent = parsed.value;
+    }
+
+    if (body.referralBonus !== undefined) {
+        const parsed = parseNonNegativeInt(body.referralBonus, "Hoa hồng ref (%)", { max: 100 });
+        if (!parsed.ok) return parsed;
+        data.referralBonus = parsed.value;
+    }
+
+    if (body.benefits !== undefined) {
+        data.benefits = body.benefits === null ? null : String(body.benefits);
+    }
+
+    if (!Object.keys(data).length) {
+        return { ok: false, error: "Không có dữ liệu hợp lệ để cập nhật" };
+    }
+
+    return { ok: true, data };
+}
+
+export async function updateVipLevelByIdOrLevel(dbPrisma, idOrLevel, data) {
+    const raw = String(idOrLevel ?? "").trim();
+    if (!raw || !dbPrisma?.vipLevel) return null;
+
+    let updated = null;
+    const isShortNumericLevel = !/^[a-f0-9]{24}$/i.test(raw) && /^\d{1,4}$/.test(raw);
+    if (isShortNumericLevel) {
+        updated = await dbPrisma.vipLevel.update({ where: { level: Number(raw) }, data });
+        if (!updated) {
+            updated = await dbPrisma.vipLevel.update({ where: { id: raw }, data });
+        }
+    } else {
+        updated = await dbPrisma.vipLevel.update({ where: { id: raw }, data });
+        if (!updated && /^[a-f0-9]{24}$/i.test(raw) && typeof dbPrisma.vipLevel.collection === "function") {
+            const col = await dbPrisma.vipLevel.collection();
+            const rawDoc = await col.findOneAndUpdate(
+                { _id: raw },
+                { $set: data },
+                { returnDocument: "after" },
+            );
+            if (rawDoc) {
+                const out = { ...rawDoc, id: String(rawDoc._id) };
+                delete out._id;
+                updated = out;
+            }
+        }
+    }
+
+    if (updated) {
+        invalidateVipLevelsCache();
+    }
+    return updated;
+}
 
 export async function getVipLevels() {
     if (_vipLevelsCache && Date.now() - _vipLevelsCacheTs < VIP_LEVELS_TTL) return _vipLevelsCache;
@@ -199,6 +310,10 @@ export function formatVipInfo(vipInfo, lang = "vi") {
 export default {
     initVipLevels,
     getVipLevels,
+    invalidateVipLevelsCache,
+    getVipLevelsVersion,
+    parseVipLevelUpdate,
+    updateVipLevelByIdOrLevel,
     getUserVipInfo,
     checkAndUpgradeVip,
     getVipDiscount,
