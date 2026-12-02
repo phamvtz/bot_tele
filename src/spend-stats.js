@@ -247,12 +247,73 @@ function round6(n) {
     return Math.round((Number(n) || 0) * 1e6) / 1e6;
 }
 
+/**
+ * Mốc bắt đầu theo GIỜ ĐỊA PHƯƠNG (mặc định UTC+7) quy về UTC cho Dashboard:
+ * hôm nay, tuần này (từ Thứ Hai 00:00), tháng này (từ mùng 1 00:00), 7 ngày qua và 30 ngày qua.
+ */
+export function periodRevenueBounds(now = Date.now(), tzOffsetMinutes = DEFAULT_TZ_OFFSET_MINUTES) {
+    const offsetMs = clampInt(tzOffsetMinutes, -14 * 60, 14 * 60, DEFAULT_TZ_OFFSET_MINUTES) * 60_000;
+    const nowMs = new Date(now).getTime();
+    const shifted = new Date(nowMs + offsetMs);
+    const y = shifted.getUTCFullYear();
+    const m = shifted.getUTCMonth();
+    const d = shifted.getUTCDate();
+    const diffToMonday = (shifted.getUTCDay() + 6) % 7;
+
+    const todayStart = new Date(Date.UTC(y, m, d) - offsetMs);
+    const weekStart = new Date(Date.UTC(y, m, d - diffToMonday) - offsetMs);
+    const monthStart = new Date(Date.UTC(y, m, 1) - offsetMs);
+    const rolling7Start = new Date(todayStart.getTime() - 6 * DAY_MS);
+    const rolling30Start = new Date(todayStart.getTime() - 29 * DAY_MS);
+    const earliestStart = new Date(
+        Math.min(weekStart.getTime(), monthStart.getTime(), rolling30Start.getTime()),
+    );
+
+    return { todayStart, weekStart, monthStart, rolling7Start, rolling30Start, earliestStart };
+}
+
+/**
+ * Cộng doanh thu và số đơn cho từng khung thời gian chỉ qua một lượt duyệt mảng.
+ */
+export function summarizePeriodOrders(rows = [], bounds = periodRevenueBounds()) {
+    const periods = {
+        today: { revenue: 0, orders: 0, cutoff: bounds.todayStart.getTime() },
+        week: { revenue: 0, orders: 0, cutoff: bounds.weekStart.getTime() },
+        rolling7: { revenue: 0, orders: 0, cutoff: bounds.rolling7Start.getTime() },
+        monthCalendar: { revenue: 0, orders: 0, cutoff: bounds.monthStart.getTime() },
+        rolling30: { revenue: 0, orders: 0, cutoff: bounds.rolling30Start.getTime() },
+    };
+
+    for (const row of rows || []) {
+        if (!row) continue;
+        const ts = row.createdAt ? new Date(row.createdAt).getTime() : NaN;
+        if (!Number.isFinite(ts)) continue;
+        const amount = Number(row.finalAmount) || 0;
+        for (const p of Object.values(periods)) {
+            if (ts >= p.cutoff) {
+                p.revenue += amount;
+                p.orders += 1;
+            }
+        }
+    }
+
+    return {
+        today: { revenue: periods.today.revenue, orders: periods.today.orders },
+        week: { revenue: periods.week.revenue, orders: periods.week.orders },
+        rolling7: { revenue: periods.rolling7.revenue, orders: periods.rolling7.orders },
+        monthCalendar: { revenue: periods.monthCalendar.revenue, orders: periods.monthCalendar.orders },
+        rolling30: { revenue: periods.rolling30.revenue, orders: periods.rolling30.orders },
+    };
+}
+
 export default {
     SPEND_STATUSES,
     DEFAULT_TZ_OFFSET_MINUTES,
     dayKey,
     dayStartUtc,
     dayRange,
+    periodRevenueBounds,
+    summarizePeriodOrders,
     summarizeDailySpend,
     summarizeUserDailySpend,
 };

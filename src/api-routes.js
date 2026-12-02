@@ -14,7 +14,7 @@ import { exportOrdersCSV, exportRevenueCSV, exportUsersCSV } from "./export.js";
 import { fetchBankHistory, getBankHistoryConfig } from "./bank-history.js";
 import { logAction } from "./audit.js";
 import { getRevenueByDay } from "./stats.js";
-import { summarizeDailySpend, summarizeUserDailySpend } from "./spend-stats.js";
+import { summarizeDailySpend, summarizeUserDailySpend, periodRevenueBounds, summarizePeriodOrders } from "./spend-stats.js";
 import { fetchSpendRows } from "./spend-store.js";
 import { SETTLED_ORDER_STATUSES } from "./lib/payment-events.js";
 import { invalidateMenuCache, ICON_GROUPS, iconOf } from "./menu-config.js";
@@ -230,20 +230,21 @@ router.get("/spend/daily", async (req, res) => {
 
 router.get("/stats", async (req, res) => {
     try {
-        const today = new Date();
-        today.setHours(0, 0, 0, 0);
-
-        const since30 = new Date(Date.now() - 30 * 86400000);
-        const [todayOrders, newUsers, activeProducts, recentOrders, totalUsers, allTimeAgg, pendingOrders, monthAgg] = await Promise.all([
-            prisma.order.aggregate({ where: { createdAt: { gte: today }, status: { in: ["PAID", "DELIVERED"] } }, _sum: { finalAmount: true }, _count: true }),
-            prisma.user.count({ where: { createdAt: { gte: today } } }),
+        const bounds = periodRevenueBounds();
+        const since30 = bounds.rolling30Start;
+        const [periodOrderRows, newUsers, activeProducts, recentOrders, totalUsers, allTimeAgg, pendingOrders] = await Promise.all([
+            prisma.order.findMany({
+                where: { createdAt: { gte: bounds.earliestStart }, status: { in: ["PAID", "DELIVERED"] } },
+                select: { finalAmount: true, createdAt: true },
+            }),
+            prisma.user.count({ where: { createdAt: { gte: bounds.todayStart } } }),
             prisma.product.count({ where: { isActive: true } }),
             prisma.order.findMany({ take: 10, orderBy: { createdAt: "desc" }, include: { product: { select: { name: true } } } }),
             prisma.user.count(),
             prisma.order.aggregate({ where: { status: { in: ["PAID", "DELIVERED"] } }, _sum: { finalAmount: true }, _count: true }),
             prisma.order.count({ where: { status: "PENDING" } }),
-            prisma.order.aggregate({ where: { createdAt: { gte: since30 }, status: { in: ["PAID", "DELIVERED"] } }, _sum: { finalAmount: true }, _count: true }),
         ]);
+        const periodSummary = summarizePeriodOrders(periodOrderRows, bounds);
 
         // revenueChart, topRaw, allStockProducts độc lập → chạy SONG SONG (trước đây
         // await tuần tự). topProductRows phụ thuộc topRaw nên fetch sau.
@@ -277,16 +278,22 @@ router.get("/stats", async (req, res) => {
 
         res.json({
             stats: {
-                todayRevenue: todayOrders._sum.finalAmount || 0,
-                todayOrders: todayOrders._count,
+                todayRevenue: periodSummary.today.revenue,
+                todayOrders: periodSummary.today.orders,
+                weekRevenue: periodSummary.week.revenue,
+                weekOrders: periodSummary.week.orders,
+                weekRollingRevenue: periodSummary.rolling7.revenue,
+                weekRollingOrders: periodSummary.rolling7.orders,
+                calendarMonthRevenue: periodSummary.monthCalendar.revenue,
+                calendarMonthOrders: periodSummary.monthCalendar.orders,
                 newUsers,
                 activeProducts,
                 totalUsers,
                 allTimeRevenue: allTimeAgg._sum.finalAmount || 0,
                 allTimeOrders: allTimeAgg._count,
                 pendingOrders,
-                monthRevenue: monthAgg._sum.finalAmount || 0,
-                monthOrders: monthAgg._count,
+                monthRevenue: periodSummary.rolling30.revenue,
+                monthOrders: periodSummary.rolling30.orders,
             },
             recentOrders,
             revenueChart,

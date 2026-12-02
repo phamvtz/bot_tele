@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "react-router-dom";
-import { ShoppingCart, Users, TrendingUp, DollarSign, Package, AlertTriangle, Zap, CheckCircle2, RefreshCw, ChevronRight, Layers, ArrowRight } from "lucide-react";
+import { ShoppingCart, Users, TrendingUp, DollarSign, Package, AlertTriangle, Zap, CheckCircle2, RefreshCw, ChevronRight, Layers, ArrowRight, Calendar } from "lucide-react";
 import { LineChart, Line, XAxis, YAxis, Tooltip, ResponsiveContainer, CartesianGrid } from "recharts";
 import { api } from "../api/endpoints";
 import Badge from "../components/Badge";
@@ -19,6 +19,7 @@ export default function Dashboard() {
   const chartData = data?.revenueChart || [];
   const topProducts = data?.topProducts || [];
   const lowStock = data?.lowStock || [];
+  const chartTotalRevenue = chartData.reduce((sum, item) => sum + (Number(item?.revenue) || 0), 0);
 
   return (
     <div className="space-y-4 pb-10">
@@ -58,13 +59,12 @@ export default function Dashboard() {
         </div>
       </div>
 
-      {/* ── BENTO GRID ROW 1: ASYMMETRIC METRICS ── */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-12 gap-3.5">
-        {/* Cell 1: Doanh thu hôm nay vs Tháng (Col 4) */}
-        <div className="lg:col-span-4 bento-card p-4 flex flex-col justify-between relative overflow-hidden group">
+      {/* ── BENTO GRID ROW 1A: REVENUE PERIODS (TODAY / WEEK / MONTH / ALL-TIME) ── */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
+        <div className="bento-card p-4 flex flex-col justify-between relative overflow-hidden">
           <div>
             <div className="flex items-center justify-between mb-2">
-              <span className="eyebrow text-slate-400">FINANCIALS // REVENUE</span>
+              <span className="eyebrow text-slate-400">FINANCIALS // TODAY</span>
               <div className="w-7 h-7 rounded-lg bg-emerald-500/10 border border-emerald-500/20 text-emerald-400 flex items-center justify-center">
                 <DollarSign size={14} />
               </div>
@@ -74,21 +74,74 @@ export default function Dashboard() {
               {formatCurrency(stats.todayRevenue)}
             </p>
           </div>
-
-          <div className="mt-3 pt-2.5 border-t border-slate-800/70 flex items-center justify-between text-xs font-mono">
-            <div>
-              <span className="text-[10px] text-slate-500 block uppercase">30 ngày qua</span>
-              <span className="text-emerald-400 font-semibold">{formatCurrency(stats.monthRevenue)}</span>
-            </div>
-            <div className="text-right">
-              <span className="text-[10px] text-slate-500 block uppercase">Toàn thời gian</span>
-              <span className="text-slate-300 font-semibold">{formatCurrency(stats.allTimeRevenue)}</span>
-            </div>
+          <div className="mt-3 pt-2.5 border-t border-slate-800/70 flex items-center justify-between text-[11px] font-mono">
+            <span className="text-slate-400">{stats.todayOrders ?? 0} đơn hôm nay</span>
+            <span className="text-slate-500">00:00 → nay</span>
           </div>
         </div>
 
-        {/* Cell 2: Đơn hàng & Tỷ lệ chốt (Col 3) */}
-        <div className="lg:col-span-3 bento-card p-4 flex flex-col justify-between">
+        <div className="bento-card p-4 flex flex-col justify-between relative overflow-hidden">
+          <div>
+            <div className="flex items-center justify-between mb-2">
+              <span className="eyebrow text-slate-400">FINANCIALS // WEEK</span>
+              <div className="w-7 h-7 rounded-lg bg-cyan-500/10 border border-cyan-500/20 text-cyan-400 flex items-center justify-center">
+                <Calendar size={14} />
+              </div>
+            </div>
+            <p className="text-[11px] text-slate-400 font-medium">Tổng doanh thu tuần này</p>
+            <p className="text-2xl font-bold text-emerald-400 tracking-tight mt-0.5">
+              {formatCurrency(stats.weekRevenue)}
+            </p>
+          </div>
+          <div className="mt-3 pt-2.5 border-t border-slate-800/70 flex items-center justify-between text-[11px] font-mono">
+            <span className="text-slate-400">{stats.weekOrders ?? 0} đơn (T2 → nay)</span>
+            <span className="text-slate-400">7D: <span className="text-slate-200">{formatCurrency(stats.weekRollingRevenue)}</span></span>
+          </div>
+        </div>
+
+        <div className="bento-card p-4 flex flex-col justify-between relative overflow-hidden">
+          <div>
+            <div className="flex items-center justify-between mb-2">
+              <span className="eyebrow text-slate-400">FINANCIALS // MONTH</span>
+              <div className="w-7 h-7 rounded-lg bg-indigo-500/10 border border-indigo-500/20 text-indigo-400 flex items-center justify-center">
+                <TrendingUp size={14} />
+              </div>
+            </div>
+            <p className="text-[11px] text-slate-400 font-medium">Tổng doanh thu tháng này</p>
+            <p className="text-2xl font-bold text-indigo-300 tracking-tight mt-0.5">
+              {formatCurrency(stats.calendarMonthRevenue ?? stats.monthRevenue)}
+            </p>
+          </div>
+          <div className="mt-3 pt-2.5 border-t border-slate-800/70 flex items-center justify-between text-[11px] font-mono">
+            <span className="text-slate-400">{stats.calendarMonthOrders ?? stats.monthOrders ?? 0} đơn tháng</span>
+            <span className="text-slate-400">30D: <span className="text-slate-200">{formatCurrency(stats.monthRevenue)}</span></span>
+          </div>
+        </div>
+
+        <div className="bento-card p-4 flex flex-col justify-between relative overflow-hidden">
+          <div>
+            <div className="flex items-center justify-between mb-2">
+              <span className="eyebrow text-slate-400">FINANCIALS // ALL TIME</span>
+              <div className="w-7 h-7 rounded-lg bg-slate-500/10 border border-slate-500/20 text-slate-300 flex items-center justify-center">
+                <DollarSign size={14} />
+              </div>
+            </div>
+            <p className="text-[11px] text-slate-400 font-medium">Tổng toàn thời gian</p>
+            <p className="text-2xl font-bold text-slate-100 tracking-tight mt-0.5">
+              {formatCurrency(stats.allTimeRevenue)}
+            </p>
+          </div>
+          <div className="mt-3 pt-2.5 border-t border-slate-800/70 flex items-center justify-between text-[11px] font-mono">
+            <span className="text-slate-400">{stats.allTimeOrders ?? 0} đơn thành công</span>
+            <span className="text-slate-500">Tất cả</span>
+          </div>
+        </div>
+      </div>
+
+      {/* ── BENTO GRID ROW 1B: ORDERS / USERS / STOCK ── */}
+      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
+        {/* Cell 1: Đơn hàng & Tỷ lệ chốt */}
+        <div className="bento-card p-4 flex flex-col justify-between">
           <div>
             <div className="flex items-center justify-between mb-2">
               <span className="eyebrow text-slate-400">ORDERS // VELOCITY</span>
@@ -96,12 +149,14 @@ export default function Dashboard() {
                 <ShoppingCart size={14} />
               </div>
             </div>
-            <p className="text-[11px] text-slate-400 font-medium">Đơn thành công (Hôm nay)</p>
+            <p className="text-[11px] text-slate-400 font-medium">Đơn thành công (Hôm nay / Tuần / Tháng)</p>
             <div className="flex items-baseline gap-2 mt-0.5">
               <span className="text-2xl font-bold text-slate-100 tracking-tight">
                 {stats.todayOrders ?? "0"}
               </span>
-              <span className="text-xs font-mono text-slate-500">/ {stats.monthOrders ?? "0"} tháng</span>
+              <span className="text-xs font-mono text-slate-500">
+                / {stats.weekOrders ?? "0"} tuần · {stats.calendarMonthOrders ?? stats.monthOrders ?? "0"} tháng
+              </span>
             </div>
           </div>
 
@@ -117,8 +172,8 @@ export default function Dashboard() {
           </div>
         </div>
 
-        {/* Cell 3: Khách hàng mới (Col 3) */}
-        <div className="lg:col-span-3 bento-card p-4 flex flex-col justify-between">
+        {/* Cell 2: Khách hàng mới */}
+        <div className="bento-card p-4 flex flex-col justify-between">
           <div>
             <div className="flex items-center justify-between mb-2">
               <span className="eyebrow text-slate-400">USERS // GROWTH</span>
@@ -127,9 +182,12 @@ export default function Dashboard() {
               </div>
             </div>
             <p className="text-[11px] text-slate-400 font-medium">Người dùng mới (Hôm nay)</p>
-            <p className="text-2xl font-bold text-slate-100 tracking-tight mt-0.5">
-              +{stats.newUsers ?? "0"}
-            </p>
+            <div className="flex items-baseline gap-2 mt-0.5">
+              <span className="text-2xl font-bold text-slate-100 tracking-tight">
+                +{stats.newUsers ?? "0"}
+              </span>
+              <span className="text-xs font-mono text-slate-500">/ {stats.totalUsers ?? "0"} tổng khách</span>
+            </div>
           </div>
 
           <div className="mt-3 pt-2.5 border-t border-slate-800/70 flex items-center justify-between text-xs">
@@ -140,8 +198,8 @@ export default function Dashboard() {
           </div>
         </div>
 
-        {/* Cell 4: Kho & Danh mục (Col 2) */}
-        <div className="lg:col-span-2 bento-card p-4 flex flex-col justify-between">
+        {/* Cell 3: Kho & Danh mục */}
+        <div className="bento-card p-4 flex flex-col justify-between">
           <div>
             <div className="flex items-center justify-between mb-2">
               <span className="eyebrow text-slate-400">CATALOG // STOCK</span>
@@ -181,20 +239,25 @@ export default function Dashboard() {
               </h2>
             </div>
 
-            {/* Segmented control timeframe switcher */}
-            <div className="inline-flex items-center gap-1 p-0.5 rounded-lg bg-slate-950 border border-slate-800">
-              {[7, 30].map((d) => (
-                <button
-                  key={d}
-                  onClick={() => setChartDays(d)}
-                  className={`text-xs font-mono px-2.5 py-1 rounded transition-colors cursor-pointer ${
-                    chartDays === d
-                      ? "bg-slate-800 text-slate-100 border border-slate-700/80 font-semibold"
-                      : "text-slate-400 hover:text-slate-200"
-                  }`}>
-                  {d}D
-                </button>
-              ))}
+            {/* Segmented control timeframe switcher + total */}
+            <div className="flex items-center gap-3 flex-wrap">
+              <span className="text-xs font-mono text-slate-400">
+                Tổng {chartDays}D: <span className="text-emerald-400 font-semibold">{formatCurrency(chartTotalRevenue)}</span>
+              </span>
+              <div className="inline-flex items-center gap-1 p-0.5 rounded-lg bg-slate-950 border border-slate-800">
+                {[7, 30].map((d) => (
+                  <button
+                    key={d}
+                    onClick={() => setChartDays(d)}
+                    className={`text-xs font-mono px-2.5 py-1 rounded transition-colors cursor-pointer ${
+                      chartDays === d
+                        ? "bg-slate-800 text-slate-100 border border-slate-700/80 font-semibold"
+                        : "text-slate-400 hover:text-slate-200"
+                    }`}>
+                    {d}D
+                  </button>
+                ))}
+              </div>
             </div>
           </div>
 
