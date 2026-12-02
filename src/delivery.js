@@ -1453,17 +1453,19 @@ async function deliverApiKeyRenewal({ prisma, telegram, order, chatId, lang, ren
         }
     };
 
-    const fail = async (reason) => {
-        // Chỉ hoàn tiền khi CHẮC CHẮN chưa đụng gì tới key bên provider. Các mã
-        // phát sinh SAU khi PATCH đã gửi đi (quota_not_applied / expiry_not_applied
-        // / mất mạng giữa chừng) có thể đã cộng một phần — hoàn tiền ở đó là khách
-        // vừa giữ token vừa được trả lại tiền. Những ca đó giữ nguyên tiền, chặn
-        // retry và đẩy cho admin soát tay.
+    const fail = async (reason, { providerMutationPossible = true } = {}) => {
+        // Chỉ hoàn tiền khi CHẮC CHẮN chưa đụng gì tới key bên provider VÀ lỗi
+        // không phải lỗi tạm thời (vd: 42900 / network khi preflight GET chưa PATCH).
         const refundable = isSafeRefundRenewCode(reason);
+        // Nếu chắc chắn CHƯA gửi PATCH (providerMutationPossible === false) và là
+        // lỗi tạm (như 42900 rate limit khi GET key trước PATCH), nhả cả khoá key lẫn
+        // cờ WIP của đơn để recovery hoặc admin giao lại chạy tiếp mà KHÔNG hoàn tiền
+        // oan và KHÔNG treo WIP giả.
+        const retryablePrePatch = providerMutationPossible === false && !refundable;
         // Các lỗi chắc chắn xảy ra trước PATCH (key không tồn tại, key vô hạn,
         // lượt khác đang giữ khoá) phải nhả khoá trước khi hoàn tiền. Lỗi network /
         // provider sau khi request đã bay đi giữ khoá để admin đối soát.
-        if (refundable) await releaseKeyRenew();
+        if (refundable || retryablePrePatch) await releaseKeyRenew();
         // Cùng danh sách với đường mua key: gia hạn hiện chỉ trừ ví, nhưng gác bằng
         // đúng một chuỗi "wallet" thì ngày thêm QR/USDT cho gia hạn sẽ âm thầm bỏ
         // qua bước hoàn tiền — lỗi kiểu đó không ai phát hiện cho tới khi khách kêu.
@@ -1509,6 +1511,23 @@ async function deliverApiKeyRenewal({ prisma, telegram, order, chatId, lang, ren
                 + `${iconOf("STATUS_SUCCESS")} Đã hoàn <b>${(order.finalAmount || 0).toLocaleString("vi-VN")}đ</b> vào ví của bạn.`,
                 { parse_mode: "HTML" },
             ).catch(() => {});
+        } else if (retryablePrePatch) {
+            await prisma.order.updateMany({
+                where: { id: order.id, deliveryRef: RENEW_WIP_REF },
+                data: {
+                    status: "PAID",
+                    deliveryRef: null,
+                    deliveryRetryBlockedAt: null,
+                    deliveryError: `apikey_renew_retryable:${reason}`.slice(0, 500),
+                },
+            }).catch(() => {});
+            await notifyApiKeyFailure(
+                telegram,
+                chatId,
+                order,
+                orderId,
+                `Gia hạn tạm lỗi trước khi gửi PATCH (${reason}) — đã nhả khoá để tự thử lại`,
+            ).catch(() => {});
         } else {
             // Không hoàn tự động → cũng đừng để recovery quay lại PATCH lần nữa.
             await prisma.order.update({
@@ -1530,7 +1549,7 @@ async function deliverApiKeyRenewal({ prisma, telegram, order, chatId, lang, ren
     const res = await renewApiKey({
         externalId: row.externalId, addTokens, addDays, newRpm, profileId: row.profileId ?? null,
     });
-    if (!res.ok) return fail(res.code || "unknown");
+    if (!res.ok) return fail(res.code || "unknown", { providerMutationPossible: res.providerMutationPossible });
 
     const cfg = await getProfileConfig(row.profileId ?? null).catch(() => ({}));
     const newTokens = toDisplayTokens(res.after.quotaLimit, cfg.quotaRefPrice ?? 0);

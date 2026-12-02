@@ -954,13 +954,22 @@ export function startKeyStatusWarmer({ intervalMs = 60_000, refreshAfterMs = 150
 }
 
 /** Số liệu MỘT key. `externalId` là public_id (UUID) lưu ở IssuedApiKey. */
-export async function getKeyStatus(externalId, profileId = null) {
+export async function getKeyStatus(externalId, profileId = null, { retryRateLimit = false, sleep = defaultSleep } = {}) {
     const cfg = await getProfileConfig(profileId);
     if (!cfg.configured) return { ok: false, code: "not_configured" };
     const id = String(externalId || "").trim();
     if (!id) return { ok: false, code: "no_external_id" };
     try {
-        const { status, json } = await httpJson("GET", `${cfg.base}/keys/${encodeURIComponent(id)}`, { token: cfg.adminToken });
+        const url = `${cfg.base}/keys/${encodeURIComponent(id)}`;
+        const maxRetries = retryRateLimit ? RATE_LIMIT_BACKOFF_MS.length : 0;
+        let res;
+        for (let attempt = 0; ; attempt++) {
+            res = await httpJson("GET", url, { token: cfg.adminToken });
+            const limited = res.status === 429 || isRateLimited(res.json?.code);
+            if (!limited || attempt >= maxRetries) break;
+            await sleep(RATE_LIMIT_BACKOFF_MS[attempt]);
+        }
+        const { status, json } = res;
         if (json?.code === 0 && json?.data) return { ok: true, ...normalizeKeyRow(json.data) };
         // 40400 = key đã bị xoá bên provider. Caller phân biệt được với lỗi mạng.
         return { ok: false, code: json?.code ?? status, message: json?.message || `HTTP ${status}` };
@@ -1074,7 +1083,7 @@ export async function renewApiKey({ externalId, addTokens = 0, addDays = 0, newR
     const cfg = await getProfileConfig(profileId);
     if (!cfg.configured) return { ok: false, code: "not_configured", message: "Chưa cấu hình GPT2API", providerMutationPossible: false };
 
-    const before = await getKeyStatus(externalId, profileId);
+    const before = await getKeyStatus(externalId, profileId, { retryRateLimit: true });
     if (!before.ok) {
         return {
             ok: false,
@@ -1115,7 +1124,7 @@ export async function renewApiKey({ externalId, addTokens = 0, addDays = 0, newR
             };
         }
         // XÁC NHẬN BẰNG CÁCH ĐỌC LẠI: provider trả code 0 cả khi nó bỏ qua field.
-        const after = await getKeyStatus(externalId, profileId);
+        const after = await getKeyStatus(externalId, profileId, { retryRateLimit: true });
         if (!after.ok) return { ok: false, code: after.code, message: "Đã gửi lệnh gia hạn nhưng không đọc lại được key", providerMutationPossible: true };
         if (patch.quota_limit !== undefined && after.quotaLimit !== patch.quota_limit) {
             return { ok: false, code: "quota_not_applied", message: "Nhà cung cấp không nhận thêm quota", providerMutationPossible: true };

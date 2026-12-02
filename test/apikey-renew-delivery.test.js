@@ -444,3 +444,32 @@ test("provider không áp RPM (rpm_not_applied) → KHÔNG hoàn tiền tự đ�
     assert.equal(state.refunds.length, 0, "PATCH đã gửi đi — có thể đã đổi một phần, hoàn tiền là khách vừa giữ vừa lấy lại");
     assert.ok(db.order.deliveryRetryBlockedAt, "phải chặn recovery chạy lại");
 });
+
+test("lỗi 42900 TRƯỚC khi gửi PATCH (providerMutationPossible:false) → nhả WIP và renewWipAt để thử lại được", async () => {
+    reset({ ok: false, code: 42900, message: "too many requests, slow down", providerMutationPossible: false });
+    const db = makeDb();
+
+    await assert.rejects(
+        () => deliverOrder({ prisma: db.prisma, telegram, order: { ...db.order } }),
+        /42900/,
+    );
+
+    assert.equal(state.refunds.length, 0, "lỗi tạm thời trước PATCH không được hoàn tiền huỷ đơn");
+    assert.equal(db.order.status, "PAID");
+    assert.equal(db.order.deliveryRef, null, "phải nhả cờ API_KEY_RENEW_WIP để recovery / admin giao lại chạy được");
+    assert.equal(db.order.deliveryRetryBlockedAt, null, "lỗi pre-PATCH tạm thời không được chặn retry vĩnh viễn");
+    assert.match(db.order.deliveryError, /^apikey_renew_retryable:42900/);
+    assert.equal(db.keyRow.renewWipAt, null, "phải nhả khoá key khi chưa gửi PATCH");
+
+    // Lần thử lại tiếp theo thành công hoàn toàn
+    state.renewResult = {
+        ok: true,
+        before: { quotaLimit: 15_000_000, expiresAt: "2026-09-10T00:00:00Z" },
+        after: { quotaLimit: 22_500_000, expiresAt: "2026-10-10T00:00:00Z" },
+        quotaRefPrice: 15, profileId: 2, profileName: "Server 2",
+    };
+    await deliverOrder({ prisma: db.prisma, telegram, order: { ...db.order } });
+    assert.equal(db.order.status, "DELIVERED");
+    assert.equal(db.order.deliveryRef, "API_KEY_RENEW");
+    assert.equal(db.keyRow.quotaTokens, 150_000_000);
+});

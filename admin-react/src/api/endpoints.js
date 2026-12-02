@@ -26,6 +26,7 @@ export const api = {
   updateOrderStatus: (id, status) => client.put(`/orders/${id}/status`, { status }).then((r) => r.data),
   refundOrder: (id, note) => client.post(`/orders/${id}/refund`, { note }).then((r) => r.data),
   redeliverOrder: (id) => client.post(`/orders/${id}/redeliver`).then((r) => r.data),
+  clearOrderWip: (id) => client.post(`/orders/${id}/clear-wip`).then((r) => r.data),
 
   // Users / Customers
   users: (params) => client.get("/users", { params }).then((r) => r.data),

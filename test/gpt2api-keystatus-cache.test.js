@@ -254,3 +254,15 @@ test("getKeyStatusesFor: gặp 42900 thì DỪNG hẳn, không dồn thêm reque
     assert.equal(r.byId.size, 0);
     assert.ok(calls.length <= 3, `chỉ được bắn tối đa một đợt đầu (${calls.length} request)`);
 });
+
+test("getKeyStatus với retryRateLimit:true thử lại sau 42900 thoáng qua (dùng trong renewApiKey)", async () => {
+    reset({ total: 10, limitNext: 1 });
+    const slept = [];
+    const r = await gpt2api.getKeyStatus("pub-1", null, {
+        retryRateLimit: true,
+        sleep: async (ms) => { slept.push(ms); },
+    });
+    assert.equal(r.ok, true);
+    assert.equal(slept.length, 1);
+    assert.equal(calls.length, 2);
+});

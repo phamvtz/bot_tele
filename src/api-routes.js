@@ -624,11 +624,74 @@ router.post("/orders/:id/redeliver", async (req, res) => {
             },
         });
         const { deliverOrder } = await import("./delivery.js");
-        await deliverOrder({ prisma, telegram: _bot?.telegram || null, order: { ...order, status: "PAID" } });
+        const result = await deliverOrder({ prisma, telegram: _bot?.telegram || null, order: { ...order, status: "PAID" } });
         const updated = await prisma.order.findUnique({ where: { id: order.id } });
-        logAction("web-admin", "MANUAL_REDELIVER", order.id, { status: updated?.status });
-        res.json({ ok: true, status: updated?.status });
+        logAction("web-admin", "MANUAL_REDELIVER", order.id, {
+            status: updated?.status,
+            blocked: Boolean(result?.blocked),
+            skipped: Boolean(result?.skipped),
+        });
+        if (result?.blocked) {
+            return res.status(409).json({
+                ok: false,
+                blocked: true,
+                status: updated?.status || "PAID",
+                deliveryRef: updated?.deliveryRef || null,
+                error: updated?.deliveryError
+                    || "Đơn đang có cờ WIP (có thể đã gửi sang nhà cung cấp). Hãy kiểm tra bên nhà cung cấp trước khi gỡ khóa WIP.",
+            });
+        }
+        if (updated?.status !== "DELIVERED") {
+            return res.status(409).json({
+                ok: false,
+                status: updated?.status || order.status,
+                deliveryRef: updated?.deliveryRef || null,
+                error: updated?.deliveryError || `Đơn chưa thể chuyển sang Đã giao (trạng thái hiện tại: ${updated?.status})`,
+            });
+        }
+        res.json({ ok: true, status: updated.status });
     } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
+// Gỡ cờ *_WIP sau khi admin ĐÃ kiểm tra thủ công bên nhà cung cấp và xác nhận chưa cấp/chưa gia hạn
+router.post("/orders/:id/clear-wip", async (req, res) => {
+    try {
+        const order = await prisma.order.findUnique({ where: { id: req.params.id } });
+        if (!order) return res.status(404).json({ error: "Không tìm thấy đơn" });
+        if (order.status === "DELIVERED" || order.status === "CANCELED") {
+            return res.status(400).json({ error: `Không thể gỡ khóa WIP khi đơn đang ở trạng thái ${order.status}` });
+        }
+        if (order.deliveryContent && String(order.deliveryContent).trim()) {
+            return res.status(400).json({ error: "Đơn đã có nội dung giao hàng, hãy dùng Giao lại để gửi lại cho khách" });
+        }
+        if (!String(order.deliveryRef || "").endsWith("_WIP")) {
+            return res.status(400).json({ error: `Đơn không ở trạng thái WIP (${order.deliveryRef || "trống"})` });
+        }
+
+        const previousRef = order.deliveryRef;
+        await prisma.order.update({
+            where: { id: order.id },
+            data: {
+                status: "PAID",
+                deliveryRef: null,
+                deliveryRetryBlockedAt: null,
+                deliveryError: null,
+            },
+        });
+        if (order.apikeyRenewKeyId) {
+            await prisma.issuedApiKey.updateMany({
+                where: { id: order.apikeyRenewKeyId, renewWipAt: { not: null } },
+                data: { renewWipAt: null },
+            }).catch(() => {});
+        }
+        await logAction("web-admin", "CLEAR_DELIVERY_WIP", order.id, {
+            previousRef,
+            renewKeyId: order.apikeyRenewKeyId || null,
+        });
+        res.json({ ok: true, cleared: previousRef });
+    } catch (e) {
+        res.status(500).json({ error: e.message });
+    }
 });
 
 router.put("/orders/:id/status", async (req, res) => {
@@ -1904,10 +1967,21 @@ router.post("/key-orders/:id/retry", async (req, res) => {
             },
         });
         const { deliverOrder } = await import("./delivery.js");
-        await deliverOrder({ prisma, telegram: _bot?.telegram || null, orderId: order.id });
+        const result = await deliverOrder({ prisma, telegram: _bot?.telegram || null, order: { ...order, status: "PAID" } });
         const updated = await prisma.order.findUnique({ where: { id: order.id } });
-        await logAction("web-admin", "RETRY_KEY_DELIVERY", order.id, { status: updated?.status });
-        res.json({ ok: true, status: updated?.status });
+        await logAction("web-admin", "RETRY_KEY_DELIVERY", order.id, {
+            status: updated?.status,
+            blocked: Boolean(result?.blocked),
+        });
+        if (result?.blocked || updated?.status !== "DELIVERED") {
+            return res.status(409).json({
+                ok: false,
+                blocked: Boolean(result?.blocked),
+                status: updated?.status || order.status,
+                error: updated?.deliveryError || "Không thể tự giao lại vì đơn đang có cờ WIP hoặc chưa hoàn tất.",
+            });
+        }
+        res.json({ ok: true, status: updated.status });
     } catch (e) {
         res.status(500).json({ error: e.message });
     }

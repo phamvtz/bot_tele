@@ -633,6 +633,44 @@ export default function Orders() {
                       </div>
                     )}
 
+                    {(d.deliveryError || String(d.deliveryRef || "").endsWith("_WIP")) && d.status !== "DELIVERED" && (
+                      <div className="p-3 rounded-lg bg-rose-950/40 border border-rose-800/50 text-xs space-y-2">
+                        {d.deliveryError && (
+                          <div className="text-rose-300 font-mono break-all">
+                            <span className="font-semibold text-rose-200">Lý do lỗi:</span> {d.deliveryError}
+                          </div>
+                        )}
+                        {String(d.deliveryRef || "").endsWith("_WIP") && !d.deliveryContent && d.status === "PAID" && (
+                          <div className="space-y-2 pt-1">
+                            <p className="text-amber-300/90 text-[11px] leading-relaxed">
+                              Đơn đang bị khóa <code className="text-amber-200">{d.deliveryRef}</code> để chống cộng/cấp trùng. Hãy kiểm tra bên nhà cung cấp trước: nếu chắc chắn chưa giao/chưa cộng quota, bấm gỡ khóa WIP rồi mới bấm Giao lại.
+                            </p>
+                            <button
+                              disabled={actionLoading === "clear-wip"}
+                              onClick={async () => {
+                                if (!confirm(`Bạn ĐÃ kiểm tra bên nhà cung cấp và chắc chắn đơn #${formatOrderCode(d.id)} chưa được giao/gia hạn? Gỡ khóa WIP xong hãy bấm GIAO LẠI.`)) return;
+                                setActionLoading("clear-wip");
+                                try {
+                                  await api.clearOrderWip(d.id);
+                                  alert("✅ Đã gỡ khóa WIP. Giờ bạn có thể bấm 🔁 GIAO LẠI.");
+                                  qc.invalidateQueries(["orders"]);
+                                  qc.invalidateQueries(["order-detail", d.id]);
+                                  setDetail((prev) => prev ? { ...prev, deliveryRef: null, deliveryError: null } : null);
+                                } catch (e) {
+                                  alert("❌ Lỗi gỡ WIP: " + (e.response?.data?.error || e.message));
+                                } finally {
+                                  setActionLoading("");
+                                }
+                              }}
+                              className="px-3 py-1.5 border rounded-lg text-[11px] font-mono font-medium border-amber-700/60 text-amber-300 hover:bg-amber-950/50 transition-colors disabled:opacity-50 cursor-pointer"
+                            >
+                              {actionLoading === "clear-wip" ? "ĐANG GỠ WIP..." : "🔓 ĐÃ SOÁT — GỠ KHÓA WIP"}
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    )}
+
                     {/* Action buttons */}
                     {(STATUS_ACTIONS[d.status] || []).length > 0 && (
                       <div className="flex gap-2 pt-2 border-t border-slate-800/80">
@@ -670,7 +708,10 @@ export default function Orders() {
                               alert(`✅ Giao lại xong — trạng thái: ${r.status}`);
                               qc.invalidateQueries(["orders"]); qc.invalidateQueries(["order-detail", d.id]);
                               setDetail(prev => prev ? { ...prev, status: r.status } : null);
-                            } catch (e) { alert("❌ Lỗi: " + (e.response?.data?.error || e.message)); }
+                            } catch (e) {
+                              qc.invalidateQueries(["orders"]); qc.invalidateQueries(["order-detail", d.id]);
+                              alert("❌ Giao lại thất bại: " + (e.response?.data?.error || e.message));
+                            }
                             finally { setActionLoading(""); }
                           }}
                           className="flex-1 py-2 border rounded-lg text-xs font-mono font-medium border-indigo-800/50 text-indigo-400 hover:bg-indigo-950/40 transition-colors disabled:opacity-50 cursor-pointer"
