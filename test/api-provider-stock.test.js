@@ -152,3 +152,61 @@ test("UI bot (danh sách, chi tiết, bàn phím) báo hết hàng cho API_CALL 
         `buy_now:${product.id}:2`,
     ]);
 });
+
+test("getApiCallStockCount hỗ trợ mrdev Shop API (/api/v1/shop/products, X-Api-Key, available_quantity & in_stock)", async () => {
+    invalidateApiCallStockCache();
+    let sawApiKey = "";
+    let inStockFlag = true;
+    let availQty = 69;
+
+    const server = http.createServer((req, res) => {
+        if (req.url === "/api/v1/shop/products") {
+            sawApiKey = String(req.headers["x-api-key"] || "");
+            res.writeHead(200, { "Content-Type": "application/json" });
+            res.end(JSON.stringify({
+                ok: true,
+                products: [
+                    { product: "gemini_12m", in_stock: false, available_quantity: 0 },
+                    { product: "gemini_3m_g3m", in_stock: inStockFlag, available_quantity: availQty },
+                ],
+            }));
+            return;
+        }
+        res.writeHead(404);
+        res.end();
+    });
+
+    await new Promise((r) => server.listen(0, "127.0.0.1", r));
+    const baseUrl = `http://127.0.0.1:${server.address().port}`;
+    const prod = {
+        id: "p-mrdev-g3m",
+        name: "CDK Gemini Pro 3 Tháng (Site Riêng)",
+        deliveryMode: "API_CALL",
+        price: 45000,
+        payload: JSON.stringify({
+            baseUrl,
+            listEndpoint: "/api/v1/shop/products",
+            purchaseEndpoint: "/api/v1/shop/buy",
+            providerProductId: "gemini_3m_g3m",
+            providerProductCode: "gemini_3m_g3m",
+            apiFormat: "mrdev",
+            authMode: "x-api-key",
+            apiKey: "ggone_mock_key",
+        }),
+    };
+
+    try {
+        const count = await getApiCallStockCount(prod);
+        assert.equal(sawApiKey, "ggone_mock_key");
+        assert.equal(count, 69);
+
+        inStockFlag = false;
+        availQty = 5;
+        invalidateApiCallStockCache(prod);
+        const outCount = await getApiCallStockCount(prod);
+        assert.equal(outCount, 0);
+    } finally {
+        invalidateApiCallStockCache();
+        await new Promise((r) => server.close(r));
+    }
+});

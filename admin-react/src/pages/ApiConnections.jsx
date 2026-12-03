@@ -15,10 +15,10 @@ function pick(obj, candidates) {
   for (const k of candidates) if (obj[k] !== undefined && obj[k] !== null) return obj[k];
   return "";
 }
-function guessId(p)    { return String(pick(p, ["id","ID","productId","service_id","code","slug"]) || ""); }
+function guessId(p)    { return String(pick(p, ["id","ID","productId","service_id","code","product","slug"]) || ""); }
 function guessName(p)  { return String(pick(p, ["name","title","Name","product_name","service_name","label","description"]) || ""); }
-function guessPrice(p) { return Number(pick(p, ["price","Price","cost","amount","original_price","sell_price"]) || 0); }
-function guessStock(p) { const v = pick(p, ["stock","quantity","available","inStock","in_stock","available_quantity","qty"]); return v !== "" ? v : undefined; }
+function guessPrice(p) { return Number(pick(p, ["price_vnd","price","Price","cost","amount","original_price","sell_price"]) || 0); }
+function guessStock(p) { const v = pick(p, ["available_quantity","stock","quantity","available","qty","inStock","in_stock"]); return v !== "" ? v : undefined; }
 function guessDesc(p)  { return String(pick(p, ["description","desc","detail","content","note","info","remark","product_description","short_description"]) || ""); }
 
 export default function ApiConnections() {
@@ -99,10 +99,10 @@ export default function ApiConnections() {
       if (data.products?.length) {
         const first = data.products[0];
         const keys = Object.keys(first);
-        const autoId = keys.find((k) => /id|ID/i.test(k)) || keys[0];
+        const autoId = keys.find((k) => /^(id|product|code|productId|service_id)$/i.test(k)) || keys.find((k) => /id|ID/i.test(k)) || keys[0];
         const autoName = keys.find((k) => /name|title|service/i.test(k)) || keys[1] || "";
-        const autoPrice = keys.find((k) => /price|cost|amount/i.test(k)) || "";
-        const autoStock = keys.find((k) => /stock|quantity|available|qty/i.test(k)) || "";
+        const autoPrice = keys.find((k) => /^price_vnd$/i.test(k)) || keys.find((k) => /price|cost|amount/i.test(k)) || "";
+        const autoStock = keys.find((k) => /^(available_quantity|stock|quantity|available|qty)$/i.test(k)) || keys.find((k) => /stock|quantity|available|qty/i.test(k)) || "";
         const autoDesc = keys.find((k) => /desc|description|detail|content/i.test(k)) || "";
         setIdField(autoId || ""); setNameField(autoName); setPriceField(autoPrice); setStockField(autoStock); setDescField(autoDesc);
       }
@@ -116,7 +116,7 @@ export default function ApiConnections() {
           const oid = p.originalId ?? p.origId;
           return {
             originalId: oid,
-            productCode: p.origCode || p.raw?.code || "",
+            productCode: p.origCode || p.raw?.code || p.raw?.product || "",
             name: userNames[oid] ?? p.name ?? p.origName,
             price: userPrices[oid] !== undefined ? userPrices[oid] : (p.price ?? p.origPrice ?? 0),
             description: p.origDesc || "",
@@ -146,7 +146,7 @@ export default function ApiConnections() {
       origId: item.origId, origCode: item.origCode, origName: userNames[item.origId] ?? item.origName,
       origPrice: userPrices[item.origId] !== undefined ? userPrices[item.origId] : item.origPrice,
       origDesc: item.origDesc,
-      originalId: item.origId, productCode: item.origCode || item.raw?.code || "", name: userNames[item.origId] ?? item.origName,
+      originalId: item.origId, productCode: item.origCode || item.raw?.code || item.raw?.product || "", name: userNames[item.origId] ?? item.origName,
       price: userPrices[item.origId] !== undefined ? userPrices[item.origId] : item.origPrice,
       description: item.origDesc || "",
     }));
@@ -173,20 +173,41 @@ export default function ApiConnections() {
   function handleFormatChange(e) {
     const nextFmt = e.target.value;
     setForm((prev) => {
+      if (nextFmt === "mrdev") {
+        return {
+          ...prev,
+          apiFormat: nextFmt,
+          authMode: "x-api-key",
+          listEndpoint: !prev.listEndpoint || prev.listEndpoint === "/products" || prev.listEndpoint === "/api/v1/products"
+            ? "/api/v1/shop/products"
+            : prev.listEndpoint,
+          purchaseEndpoint: !prev.purchaseEndpoint || prev.purchaseEndpoint === "/orders" || prev.purchaseEndpoint === "/api/v1/orders"
+            ? "/api/v1/shop/buy"
+            : prev.purchaseEndpoint,
+        };
+      }
       if (nextFmt === "teleshop") {
         return {
           ...prev,
           apiFormat: nextFmt,
           authMode: "bearer",
-          listEndpoint: !prev.listEndpoint || prev.listEndpoint === "/products" ? "/api/v1/products" : prev.listEndpoint,
-          purchaseEndpoint: !prev.purchaseEndpoint || prev.purchaseEndpoint === "/orders" ? "/api/v1/orders" : prev.purchaseEndpoint,
+          listEndpoint: !prev.listEndpoint || prev.listEndpoint === "/products" || prev.listEndpoint === "/api/v1/shop/products"
+            ? "/api/v1/products"
+            : prev.listEndpoint,
+          purchaseEndpoint: !prev.purchaseEndpoint || prev.purchaseEndpoint === "/orders" || prev.purchaseEndpoint === "/api/v1/shop/buy"
+            ? "/api/v1/orders"
+            : prev.purchaseEndpoint,
         };
       }
       return {
         ...prev,
         apiFormat: nextFmt,
-        listEndpoint: prev.listEndpoint === "/api/v1/products" ? "/products" : prev.listEndpoint,
-        purchaseEndpoint: prev.purchaseEndpoint === "/api/v1/orders" ? "/orders" : prev.purchaseEndpoint,
+        listEndpoint: prev.listEndpoint === "/api/v1/products" || prev.listEndpoint === "/api/v1/shop/products"
+          ? "/products"
+          : prev.listEndpoint,
+        purchaseEndpoint: prev.purchaseEndpoint === "/api/v1/orders" || prev.purchaseEndpoint === "/api/v1/shop/buy"
+          ? "/orders"
+          : prev.purchaseEndpoint,
       };
     });
   }
@@ -426,9 +447,13 @@ export default function ApiConnections() {
               className="w-full glass-input rounded-lg px-3 py-2 text-sm">
               <option value="standard">Mặc định (POST productId / quantity / orderId)</option>
               <option value="teleshop">TeleShop / ShopMail API v1 (/api/v1/products & /api/v1/orders)</option>
+              <option value="mrdev">Gemini Shop / mrdev API v1 (/api/v1/shop/products & /api/v1/shop/buy)</option>
             </select>
             {form.apiFormat === "teleshop" && (
               <p className="text-[11px] text-cyan-400 mt-1">Tự gửi <code>product_code</code> + header <code>Idempotency-Key</code> và tách mỗi dòng tài khoản.</p>
+            )}
+            {form.apiFormat === "mrdev" && (
+              <p className="text-[11px] text-cyan-400 mt-1">Tự gửi header <code>X-Api-Key</code>, body <code>{"{ product, quantity }"}</code>, đọc tồn kho <code>available_quantity</code> và trích mã CDK / link.</p>
             )}
           </div>
           <div className="grid grid-cols-2 gap-3">

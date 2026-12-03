@@ -208,3 +208,78 @@ test("parseApiCallConfig, extractProviderStockCount và isProductInStock đồng
     assert.equal(isProductInStock(prod, null), true);
     assert.equal(isProductInStock({ deliveryMode: "STOCK_LINES" }, 0), false);
 });
+
+test("mrdev Shop API v1 (gemini.mrdev.cyou): detect format, stock available_quantity/in_stock, buy body { product, quantity } và trích cdks", () => {
+    assert.equal(detectProviderApiFormat({ apiFormat: "mrdev", purchaseEndpoint: "/buy" }), "mrdev");
+    assert.equal(detectProviderApiFormat({ purchaseEndpoint: "/api/v1/shop/buy" }), "mrdev");
+    assert.equal(detectProviderApiFormat({ listEndpoint: "/api/v1/shop/products", purchaseEndpoint: "/buy" }), "mrdev");
+
+    const prod = {
+        id: "prod-g3m",
+        deliveryMode: "API_CALL",
+        payload: JSON.stringify({
+            baseUrl: "https://gemini.mrdev.cyou/",
+            listEndpoint: "/api/v1/shop/products",
+            purchaseEndpoint: "/api/v1/shop/buy",
+            providerProductId: "gemini_3m_g3m",
+            providerProductCode: "gemini_3m_g3m",
+            authMode: "x-api-key",
+            apiKey: "ggone_dummy_test",
+        }),
+    };
+    const cfg = parseApiCallConfig(prod);
+    assert.equal(cfg?.baseUrl, "https://gemini.mrdev.cyou");
+    assert.equal(cfg?.apiFormat, "mrdev");
+    assert.equal(cfg?.idField, "product");
+    assert.equal(cfg?.stockField, "available_quantity");
+
+    const upstreamCatalog = [
+        { product: "gemini_12m", in_stock: false, available_quantity: 0 },
+        { product: "gemini_3m_g3m", in_stock: true, available_quantity: 69 },
+    ];
+    const foundG3m = findMatchingProviderProduct(upstreamCatalog, {
+        providerProductId: cfg.providerProductId,
+        providerProductCode: cfg.providerProductCode,
+        idField: cfg.idField,
+    });
+    assert.equal(foundG3m?.product, "gemini_3m_g3m");
+    assert.equal(extractProviderStockCount(foundG3m, { stockField: cfg.stockField }), 69);
+    assert.equal(evaluateProviderStock(foundG3m, { quantity: 2, stockField: cfg.stockField }).outOfStock, false);
+    assert.equal(evaluateProviderStock(foundG3m, { quantity: 70, stockField: cfg.stockField }).outOfStock, true);
+
+    const outItem = { product: "gemini_3m_g3m", in_stock: false, available_quantity: 5 };
+    assert.equal(extractProviderStockCount(outItem, { stockField: cfg.stockField }), 0);
+    assert.equal(evaluateProviderStock(outItem, { quantity: 1, stockField: cfg.stockField }).outOfStock, true);
+
+    const buyReq = buildProviderPurchaseRequest({
+        config: cfg,
+        order: { id: "ord-g3m-1", quantity: 2 },
+        orderCode: "ORDG3M1",
+        foundProduct: foundG3m,
+    });
+    assert.equal(buyReq.format, "mrdev");
+    assert.equal(buyReq.url, "https://gemini.mrdev.cyou/api/v1/shop/buy");
+    assert.equal(buyReq.headers["X-Api-Key"], "ggone_dummy_test");
+    assert.equal(buyReq.headers["Content-Type"], "application/json");
+    assert.deepEqual(buyReq.body, { product: "gemini_3m_g3m", quantity: 2 });
+
+    const cdksContent = extractApiDeliveryContent({
+        ok: true,
+        order_id: "CDK3M-12345-AB12",
+        product: "gemini_3m_g3m",
+        quantity: 2,
+        data: {
+            cdks: ["G3M-AAAA-BBBB", "G3M-CCCC-DDDD"],
+            redeem_url: "https://gemini.mrdev.cyou/cdk",
+        },
+    });
+    assert.equal(cdksContent, "G3M-AAAA-BBBB\nG3M-CCCC-DDDD");
+
+    assert.throws(
+        () => extractApiDeliveryContent({
+            ok: true,
+            data: { cdks: [], redeem_url: "https://gemini.mrdev.cyou/cdk" },
+        }),
+        /empty/,
+    );
+});

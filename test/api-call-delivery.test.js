@@ -253,3 +253,93 @@ test("deliverApiCall: provider hết hàng khi giao -> hủy đơn, hoàn ví v�
         },
     );
 });
+
+test("deliverApiCall (mrdev): HTTP 402 insufficient_donate_credits nhả khóa WIP, retry thành công và giao mã G3M CDK", async () => {
+    let attempt = 0;
+    let sawBuyBody = null;
+    let sawApiKey = "";
+
+    await withMockProvider(
+        (req, res) => {
+            if (req.method === "GET" && req.url === "/api/v1/shop/products") {
+                res.writeHead(200, { "Content-Type": "application/json" });
+                res.end(JSON.stringify({
+                    ok: true,
+                    products: [{ product: "gemini_3m_g3m", in_stock: true, available_quantity: 69 }],
+                }));
+                return;
+            }
+            sawApiKey = String(req.headers["x-api-key"] || "");
+            let raw = "";
+            req.on("data", (c) => { raw += c; });
+            req.on("end", () => {
+                sawBuyBody = JSON.parse(raw || "{}");
+                attempt += 1;
+                if (attempt === 1) {
+                    res.writeHead(402, { "Content-Type": "application/json" });
+                    res.end(JSON.stringify({
+                        ok: false,
+                        error: "insufficient_donate_credits",
+                        message: "Không đủ Credit Donate",
+                    }));
+                    return;
+                }
+                res.writeHead(200, { "Content-Type": "application/json" });
+                res.end(JSON.stringify({
+                    ok: true,
+                    order_id: "CDK3M-1",
+                    data: {
+                        cdks: ["G3M-1111-2222"],
+                        redeem_url: "https://gemini.mrdev.cyou/cdk",
+                    },
+                }));
+            });
+        },
+        async (baseUrl) => {
+            const { order, prisma } = makeDb({ baseUrl });
+            const origFindProduct = prisma.product.findUnique;
+            const mrdevProduct = {
+                ...(await origFindProduct()),
+                id: "prod-mrdev-1",
+                name: "CDK Gemini Pro 3 Tháng (Site Riêng)",
+                price: 45000,
+                payload: JSON.stringify({
+                    baseUrl,
+                    listEndpoint: "/api/v1/shop/products",
+                    purchaseEndpoint: "/api/v1/shop/buy",
+                    providerProductId: "gemini_3m_g3m",
+                    providerProductCode: "gemini_3m_g3m",
+                    apiFormat: "mrdev",
+                    authMode: "x-api-key",
+                    apiKey: "ggone_mock_secret",
+                }),
+            };
+            prisma.product.findUnique = async () => mrdevProduct;
+            order.productId = mrdevProduct.id;
+            order.quantity = 1;
+            order.finalAmount = 45000;
+            const telegram = makeTelegram();
+
+            await assert.rejects(
+                () => deliverOrder({ prisma, telegram, order: { ...order } }),
+                /HTTP 402/,
+            );
+
+            assert.equal(sawApiKey, "ggone_mock_secret");
+            assert.deepEqual(sawBuyBody, { product: "gemini_3m_g3m", quantity: 1 });
+            assert.equal(order.status, "PAID");
+            assert.equal(order.deliveryRef, null, "402 insufficient_donate_credits phải nhả API_CALL_WIP");
+            assert.ok(order.deliveryError?.startsWith("api_call_rejected:"), order.deliveryError);
+            assert.ok(order.deliveryRetryBlockedAt instanceof Date);
+
+            order.deliveryRetryBlockedAt = null;
+            order.deliveryError = null;
+            const res = await deliverOrder({ prisma, telegram, order: { ...order } });
+
+            assert.equal(res.deliveryRef, "API_CALL");
+            assert.equal(attempt, 2);
+            assert.equal(order.status, "DELIVERED");
+            assert.equal(order.deliveryContent, "G3M-1111-2222");
+        },
+    );
+});

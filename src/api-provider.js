@@ -7,6 +7,7 @@ const FAILURE_STATUSES = new Set(["error", "failed", "fail"]);
 const DEFINITIVE_REJECTION_HTTP_STATUSES = new Set([400, 401, 402, 403, 404, 422, 429]);
 const SAFE_409_ERROR_CODES = new Set([
     "INSUFFICIENT_BALANCE",
+    "INSUFFICIENT_DONATE_CREDITS",
     "OUT_OF_STOCK",
     "INSUFFICIENT_STOCK",
     "PRODUCT_NOT_FOUND",
@@ -86,15 +87,18 @@ export function extractProviderProductList(data) {
 }
 
 /**
- * Xác định giao thức API của provider ("standard" | "teleshop").
+ * Xác định giao thức API của provider ("standard" | "teleshop" | "mrdev").
  */
 export function detectProviderApiFormat({ apiFormat = "", purchaseEndpoint = "", listEndpoint = "" } = {}) {
     const explicit = String(apiFormat || "").trim().toLowerCase();
+    if (explicit === "mrdev") return "mrdev";
     if (explicit === "teleshop") return "teleshop";
     if (explicit === "standard") return "standard";
 
     const purchase = String(purchaseEndpoint || "");
     const list = String(listEndpoint || "");
+    if (/\/api\/v1\/shop\/buy\b/i.test(purchase)) return "mrdev";
+    if (/\/api\/v1\/shop\/products\b/i.test(list) && /\/buy\b/i.test(purchase)) return "mrdev";
     if (/\/api\/v1\/orders\b/i.test(purchase)) return "teleshop";
     if (/\/api\/v1\/products\b/i.test(list) && /\/orders\b/i.test(purchase)) return "teleshop";
     return "standard";
@@ -124,7 +128,7 @@ export function findMatchingProviderProduct(products, { providerProductId = "", 
 
     return products.find((p) => {
         if (!p || typeof p !== "object") return false;
-        const candidates = [idField ? p[idField] : undefined, p.code, p._id, p.id];
+        const candidates = [idField ? p[idField] : undefined, p.code, p.product, p._id, p.id];
         return candidates.some((c) => c !== undefined && c !== null && targets.has(String(c).trim()));
     }) || null;
 }
@@ -153,8 +157,16 @@ export function parseApiCallConfig(productOrConfig) {
         purchaseEndpoint,
         listEndpoint,
     });
+    const explicitIdField = String(raw.idField || "").trim();
+    const idField = explicitIdField || (apiFormat === "mrdev" ? "product" : "");
     const explicitStockField = String(raw.stockField || "").trim();
-    const stockField = explicitStockField || (apiFormat === "teleshop" ? "stock" : "");
+    const stockField = explicitStockField || (
+        apiFormat === "teleshop"
+            ? "stock"
+            : apiFormat === "mrdev"
+                ? "available_quantity"
+                : ""
+    );
 
     return {
         providerId: raw.providerId ? String(raw.providerId).trim() : "",
@@ -162,7 +174,7 @@ export function parseApiCallConfig(productOrConfig) {
             ? String(raw.providerProductId).trim()
             : "",
         providerProductCode: raw.providerProductCode ? String(raw.providerProductCode).trim() : "",
-        idField: String(raw.idField || "").trim(),
+        idField,
         stockField,
         baseUrl,
         listEndpoint,
@@ -181,6 +193,7 @@ export function parseApiCallConfig(productOrConfig) {
 export function extractProviderStockCount(found, { stockField = "" } = {}) {
     if (!found || typeof found !== "object") return null;
     if (found.active === 0 || found.active === false) return 0;
+    if (found.in_stock === false || found.in_stock === 0) return 0;
 
     const key = String(stockField || "").trim();
     if (!key || !(key in found)) return null;
@@ -201,6 +214,9 @@ export function evaluateProviderStock(found, { quantity = 1, stockField = "" } =
     if (!found || typeof found !== "object") return { outOfStock: false };
     if (found.active === 0 || found.active === false) {
         return { outOfStock: true, reason: "inactive" };
+    }
+    if (found.in_stock === false || found.in_stock === 0) {
+        return { outOfStock: true, reason: "empty" };
     }
     const key = String(stockField || "").trim();
     if (!key || !(key in found)) return { outOfStock: false };
@@ -256,6 +272,21 @@ export function buildProviderPurchaseRequest({ config = {}, order = {}, orderCod
     const format = detectProviderApiFormat(config);
     const quantity = Math.max(1, Math.floor(Number(order?.quantity) || 1));
 
+    if (format === "mrdev") {
+        const productKey = String(
+            config.providerProductCode || foundProduct?.product || config.providerProductId || "",
+        ).trim();
+        if (!productKey) {
+            throw new Error("Thiếu mã product để gọi mrdev Shop API");
+        }
+        return {
+            format,
+            url,
+            headers,
+            body: { product: productKey, quantity },
+        };
+    }
+
     if (format === "teleshop") {
         if (!hasHeaderCaseInsensitive(headers, "idempotency-key")) {
             headers["Idempotency-Key"] = buildTeleShopIdempotencyKey(order?.id || orderCode);
@@ -300,13 +331,16 @@ function formatDeliveryValue(value) {
         return lines.length ? lines.join("\n") : null;
     }
     if (typeof value === "object") {
-        const nestedKeys = ["content", "accounts", "items", "lines", "key", "account", "serial", "text", "data"];
+        const nestedKeys = ["content", "accounts", "items", "lines", "cdks", "cdk", "links", "link", "api_keys", "keys", "key", "account", "serial", "text", "data"];
+        let sawNestedKey = false;
         for (const k of nestedKeys) {
             if (k in value) {
+                sawNestedKey = true;
                 const formatted = formatDeliveryValue(value[k]);
                 if (formatted) return formatted;
             }
         }
+        if (sawNestedKey) return null;
         return Object.keys(value).length ? JSON.stringify(value, null, 2) : null;
     }
     const str = String(value);
@@ -337,7 +371,7 @@ export function extractApiDeliveryContent(data) {
         throw err;
     }
 
-    const candidateKeys = ["content", "accounts", "items", "lines", "key", "account", "serial"];
+    const candidateKeys = ["content", "accounts", "items", "lines", "cdks", "cdk", "links", "link", "api_keys", "keys", "key", "account", "serial"];
     if (!data.error && typeof data.code !== "number") {
         candidateKeys.push("code");
     }
