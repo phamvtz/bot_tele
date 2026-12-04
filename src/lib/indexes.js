@@ -56,6 +56,7 @@ const INDEXES = [
     { collection: "orders", spec: { status: 1, createdAt: -1 } },
     { collection: "orders", spec: { status: 1, paymentMethod: 1 } },
     { collection: "orders", spec: { productId: 1, status: 1 } },
+    { collection: "orders", spec: { status: 1, deliveryWaitReason: 1, createdAt: 1 } },
     { collection: "orders", spec: { paymentRef: 1 }, options: { sparse: true } },
 
     // coupons

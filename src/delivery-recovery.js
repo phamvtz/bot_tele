@@ -1,11 +1,15 @@
 import { deliverOrder } from "./delivery.js";
 import { promoteSettledWalletOrder } from "./wallet.js";
+import { recoverWaitingBalanceOrdersOnce } from "./api-provider-balance.js";
 
 const DEFAULT_INTERVAL_MS = 60_000;
+const DEFAULT_BALANCE_WATCH_INTERVAL_MS = 20_000;
 const DEFAULT_BATCH_SIZE = 10;
 const DEFAULT_MAX_AGE_HOURS = 7 * 24;
 const MAX_RETRY_DELAY_MS = 30 * 60_000;
 const STALE_DELIVERING_MS = 10 * 60_000;
+
+export { recoverWaitingBalanceOrdersOnce };
 
 function retryDelayMs(attempt) {
     return Math.min(MAX_RETRY_DELAY_MS, DEFAULT_INTERVAL_MS * (2 ** Math.max(0, attempt - 1)));
@@ -149,5 +153,43 @@ export function startPaidDeliveryRecovery({ prisma, telegram } = {}) {
     tick().catch(() => {});
     console.log(`Delivery recovery started (${intervalMs}ms, batch ${batchSize}, max age ${maxAgeHours}h)`);
 
-    return { stop() { clearInterval(timer); } };
+    let balanceWatchTimer = null;
+    if (String(process.env.PROVIDER_BALANCE_WATCH_ENABLED || "true").toLowerCase() !== "false") {
+        const balanceIntervalMs = Math.max(
+            10_000,
+            Number(process.env.PROVIDER_BALANCE_POLL_INTERVAL_MS || DEFAULT_BALANCE_WATCH_INTERVAL_MS),
+        );
+        const balanceRetryState = new Map();
+        let balanceRunning = false;
+
+        const balanceTick = async () => {
+            if (balanceRunning) return;
+            balanceRunning = true;
+            try {
+                await recoverWaitingBalanceOrdersOnce({
+                    prisma,
+                    telegram,
+                    deliver: deliverOrder,
+                    retryState: balanceRetryState,
+                    batchSize: Math.max(batchSize, 20),
+                    maxAgeHours,
+                });
+            } catch (error) {
+                console.error("[provider-balance:watch] scan failed:", error.message);
+            } finally {
+                balanceRunning = false;
+            }
+        };
+
+        balanceWatchTimer = setInterval(balanceTick, balanceIntervalMs);
+        balanceTick().catch(() => {});
+        console.log(`Provider balance auto-delivery watcher started (${balanceIntervalMs}ms)`);
+    }
+
+    return {
+        stop() {
+            clearInterval(timer);
+            if (balanceWatchTimer) clearInterval(balanceWatchTimer);
+        },
+    };
 }

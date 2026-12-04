@@ -24,6 +24,14 @@ import { invalidateEmojiCache } from "./emoji-map.js";
 import { createCache } from "./lib/cache.js";
 import { registerFlashSaleAdmin, handleFlashSaleWizardText, showFlashSaleList } from "./flash-sale-admin.js";
 import { adminAdjustReferralPoints } from "./referral.js";
+import { formatOrderCode } from "./order-code.js";
+import { parseApiCallConfig } from "./api-provider.js";
+import {
+    fetchProviderBalance,
+    fetchProviderOrderCost,
+    formatProviderAmount,
+    recoverWaitingBalanceOrdersOnce,
+} from "./api-provider-balance.js";
 
 /**
  * Admin Module v3 - Full Featured
@@ -1399,6 +1407,86 @@ export function registerAdminCommands(bot) {
             `${iconOf("STATUS_SUCCESS")} Đã xác nhận và giao hàng: ${orderId.slice(-8).toUpperCase()}`,
             Markup.inlineKeyboard([[Markup.button.callback(`${iconOf("NAV_BACK")} Quay lại`, "ADMIN:ORDERS:PENDING")]])
         );
+    });
+
+    bot.action(/^ADMIN:API_RETRY_BAL:(.+)$/, adminOnly, async (ctx) => {
+        await ctx.answerCbQuery("Đang kiểm tra số dư nguồn...").catch(() => {});
+        const orderId = ctx.match[1];
+        const order = await prisma.order.findUnique({ where: { id: orderId }, include: { product: true } });
+        if (!order) {
+            return ctx.reply(`${iconOf("STATUS_ERROR")} Không tìm thấy đơn hàng.`);
+        }
+        const shortId = formatOrderCode(order.id);
+        if (order.status === "DELIVERED") {
+            return ctx.reply(`${iconOf("STATUS_SUCCESS")} Đơn <code>${escapeHtml(shortId)}</code> đã được giao trước đó rồi.`, { parse_mode: "HTML" });
+        }
+        if (order.status !== "PAID") {
+            return ctx.reply(`${iconOf("STATUS_WARNING")} Đơn <code>${escapeHtml(shortId)}</code> đang ở trạng thái <b>${escapeHtml(order.status)}</b>, không thể giao lại.`, { parse_mode: "HTML" });
+        }
+        if (order.deliveryRef && String(order.deliveryRef).trim()) {
+            return ctx.reply(
+                `${iconOf("STATUS_WARNING")} Đơn <code>${escapeHtml(shortId)}</code> đang có cờ <code>${escapeHtml(order.deliveryRef)}</code> — vui lòng đối soát bên nhà cung cấp trước khi gỡ WIP.`,
+                { parse_mode: "HTML" }
+            );
+        }
+
+        if (order.product?.deliveryMode === "API_CALL") {
+            const cfg = parseApiCallConfig(order.product);
+            if (cfg?.balanceEndpoint) {
+                const [bal, cost] = await Promise.all([
+                    fetchProviderBalance(order.product).catch(() => null),
+                    fetchProviderOrderCost(order.product, order.quantity).catch(() => null),
+                ]);
+                if (bal && bal.acceptingOrders === false) {
+                    return ctx.reply(
+                        `${iconOf("STATUS_WARNING")} Nhà cung cấp cho đơn <code>${escapeHtml(shortId)}</code> hiện đang bảo trì/tạm ngưng nhận đơn.`,
+                        { parse_mode: "HTML" }
+                    );
+                }
+                const sameUnit = !bal?.unit || !cost?.unit || bal.unit === cost.unit;
+                if (bal && cost && sameUnit && bal.balance < cost.totalCost) {
+                    return ctx.reply(
+                        `${iconOf("STATUS_WARNING")} Nguồn cho đơn <code>${escapeHtml(shortId)}</code> vẫn chưa đủ số dư.\n`
+                        + `• Hiện có: <b>${escapeHtml(formatProviderAmount(bal.balance, bal.unit, bal.creditPriceVnd))}</b>\n`
+                        + `• Cần tối thiểu: <b>${escapeHtml(formatProviderAmount(cost.totalCost, cost.unit, bal.creditPriceVnd))}</b>`,
+                        { parse_mode: "HTML" }
+                    );
+                }
+            }
+        }
+
+        try {
+            const { deliverOrder } = await import("./delivery.js");
+            const result = await deliverOrder({
+                prisma,
+                telegram: bot.telegram,
+                order,
+                silentCustomerFailure: true,
+                skipAdminLowBalanceAlert: true,
+            });
+            const updated = await prisma.order.findUnique({ where: { id: order.id } });
+            await logAction(ctx.from.id, Actions.RETRY_API_ORDER, order.id, {
+                status: updated?.status,
+                deliveryRef: result?.deliveryRef || updated?.deliveryRef || null,
+            });
+            if (updated?.status === "DELIVERED") {
+                await ctx.reply(
+                    `${iconOf("STATUS_SUCCESS")} Đã giao thành công đơn <code>${escapeHtml(shortId)}</code> cho khách!`,
+                    { parse_mode: "HTML" }
+                );
+                recoverWaitingBalanceOrdersOnce({ prisma, telegram: bot.telegram }).catch(() => {});
+            } else {
+                await ctx.reply(
+                    `${iconOf("STATUS_WARNING")} Đơn <code>${escapeHtml(shortId)}</code> hiện ở trạng thái <b>${escapeHtml(updated?.status || order.status)}</b> (${escapeHtml(updated?.deliveryRef || "chưa giao")}).`,
+                    { parse_mode: "HTML" }
+                );
+            }
+        } catch (err) {
+            await ctx.reply(
+                `${iconOf("STATUS_ERROR")} Chưa giao được đơn <code>${escapeHtml(shortId)}</code>: <code>${escapeHtml(err.message)}</code>`,
+                { parse_mode: "HTML" }
+            );
+        }
     });
 
     // === STATS ===

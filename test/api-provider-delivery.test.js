@@ -11,6 +11,9 @@ import {
     buildProviderPurchaseRequest,
     extractApiDeliveryContent,
     isDefinitiveApiCallRejection,
+    isApiCallInsufficientBalanceError,
+    extractProviderBalance,
+    extractProviderUnitCost,
     parseApiCallConfig,
     extractProviderStockCount,
     hasTrackedStockCount,
@@ -282,4 +285,116 @@ test("mrdev Shop API v1 (gemini.mrdev.cyou): detect format, stock available_quan
         }),
         /empty/,
     );
+});
+
+test("isApiCallInsufficientBalanceError nhận diện đúng lỗi hết số dư nguồn và bỏ qua lỗi khác", () => {
+    assert.equal(isApiCallInsufficientBalanceError({
+        httpStatus: 409,
+        responseJson: { success: false, error: "INSUFFICIENT_BALANCE", message: "Số dư không đủ." },
+    }), true);
+
+    assert.equal(isApiCallInsufficientBalanceError({
+        httpStatus: 402,
+        responseJson: { ok: false, error: "insufficient_donate_credits", message: "Không đủ Credit Donate" },
+    }), true);
+
+    let http200Rejected = null;
+    try {
+        extractApiDeliveryContent({ success: false, message: "Số dư không đủ" });
+    } catch (e) {
+        http200Rejected = e;
+    }
+    assert.equal(isApiCallInsufficientBalanceError(http200Rejected), true);
+
+    // 409 hết hàng (OUT_OF_STOCK) KHÔNG phải hết số dư
+    assert.equal(isApiCallInsufficientBalanceError({
+        httpStatus: 409,
+        responseJson: { success: false, error: "OUT_OF_STOCK", message: "Hết hàng" },
+    }), false);
+
+    // 409 trùng idempotency hoặc 500/timeout KHÔNG phải từ chối thiếu số dư
+    assert.equal(isApiCallInsufficientBalanceError({
+        httpStatus: 409,
+        responseJson: { success: false, error: "DUPLICATE_IDEMPOTENCY_KEY" },
+    }), false);
+    assert.equal(isApiCallInsufficientBalanceError({
+        httpStatus: 500,
+        message: "INSUFFICIENT_BALANCE",
+    }), false);
+    assert.equal(isApiCallInsufficientBalanceError(new Error("Timeout (30s)")), false);
+});
+
+test("parseApiCallConfig, extractProviderBalance và extractProviderUnitCost hỗ trợ teleshop, mrdev và standard", () => {
+    const teleCfg = parseApiCallConfig({
+        baseUrl: "https://tele-shop.shopmail247.workers.dev/",
+        listEndpoint: "/api/v1/products",
+        purchaseEndpoint: "/api/v1/orders",
+    });
+    assert.equal(teleCfg?.balanceEndpoint, "/api/v1/balance");
+
+    const mrCfg = parseApiCallConfig({
+        baseUrl: "https://gemini.mrdev.cyou/",
+        listEndpoint: "/api/v1/shop/products",
+        purchaseEndpoint: "/api/v1/shop/buy",
+    });
+    assert.equal(mrCfg?.balanceEndpoint, "/api/v1/me");
+
+    const customCfg = parseApiCallConfig({
+        baseUrl: "https://custom.example",
+        listEndpoint: "/items",
+        purchaseEndpoint: "/buy",
+        balanceEndpoint: "/my-wallet",
+    });
+    assert.equal(customCfg?.apiFormat, "standard");
+    assert.equal(customCfg?.balanceEndpoint, "/my-wallet");
+
+    const teleBal = extractProviderBalance({
+        user: { nap_name: "HOTROVPLUS", balance: 152500 },
+        balance: 152500,
+    }, { apiFormat: "teleshop" });
+    assert.deepEqual(teleBal, {
+        balance: 152500,
+        unit: "VND",
+        acceptingOrders: true,
+        accountLabel: "HOTROVPLUS",
+        topupUrl: "",
+        creditPriceVnd: null,
+    });
+
+    const mrBal = extractProviderBalance({
+        ok: true,
+        username: "@mortal_vic",
+        usable_credits: 1829,
+        donate_credits: 882,
+        credit_price_vnd: 5000,
+        topup_url: "https://gemini.mrdev.cyou/?uid=1",
+        accepting_orders: true,
+        maintenance: false,
+    }, { apiFormat: "mrdev" });
+    assert.deepEqual(mrBal, {
+        balance: 1829,
+        unit: "credits",
+        acceptingOrders: true,
+        accountLabel: "@mortal_vic",
+        topupUrl: "https://gemini.mrdev.cyou/?uid=1",
+        creditPriceVnd: 5000,
+    });
+
+    const mrPaused = extractProviderBalance({
+        ok: true,
+        usable_credits: 500,
+        accepting_orders: false,
+    }, { apiFormat: "mrdev" });
+    assert.equal(mrPaused?.acceptingOrders, false);
+
+    assert.equal(extractProviderBalance({ ok: false, error: "unauthorized" }, { apiFormat: "mrdev" }), null);
+
+    const stdBal = extractProviderBalance({ data: { balance: 42000 } }, { apiFormat: "standard" });
+    assert.equal(stdBal?.balance, 42000);
+    assert.equal(stdBal?.unit, "");
+
+    assert.deepEqual(extractProviderUnitCost({ price: 4500, custom_price: 4000 }, { apiFormat: "teleshop" }), { unitCost: 4000, unit: "VND" });
+    assert.deepEqual(extractProviderUnitCost({ price: 4500, custom_price: null }, { apiFormat: "teleshop" }), { unitCost: 4500, unit: "VND" });
+    assert.deepEqual(extractProviderUnitCost({ price_credits: 9, price_vnd: 45000 }, { apiFormat: "mrdev" }), { unitCost: 9, unit: "credits" });
+    assert.deepEqual(extractProviderUnitCost({ cost: 120 }, { apiFormat: "standard" }), { unitCost: 120, unit: "" });
 });

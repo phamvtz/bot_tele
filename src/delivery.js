@@ -15,9 +15,17 @@ import {
     buildProviderPurchaseRequest,
     extractApiDeliveryContent,
     isDefinitiveApiCallRejection,
+    isApiCallInsufficientBalanceError,
+    extractProviderUnitCost,
     parseApiCallConfig,
 } from "./api-provider.js";
 import { invalidateApiCallStockCache } from "./api-provider-stock.js";
+import {
+    PROVIDER_WAIT_BALANCE_REASON,
+    getAdminIds,
+    fetchProviderBalance,
+    notifyAdminProviderInsufficientBalance,
+} from "./api-provider-balance.js";
 
 function httpGet(urlStr, headers = {}) {
     return new Promise((resolve, reject) => {
@@ -103,8 +111,6 @@ import { formatTokens, DEFAULT_KEY_TPM } from "./apikey-pricing.js";
 import { apiKeyMessage } from "./bot-ui/apikey-messages.js";
 import { buildApiKeyDeliveredKeyboard } from "./bot-ui/keyboards.js";
 import { prisma as defaultPrisma } from "./db.js";
-
-const ADMIN_IDS = (process.env.ADMIN_IDS || "").split(",").map((id) => id.trim()).filter(Boolean);
 
 /** Cờ tạm đánh dấu "đơn gia hạn này đã bắt đầu gọi provider" (xem deliverApiKeyRenewal). */
 /**
@@ -514,10 +520,11 @@ export async function buildAdminOrderNotification({ order, product, user = null,
 }
 
 async function notifyAdmins({ telegram, order, product, user = null, result = null, prisma: customPrisma = null }) {
-    if (!ADMIN_IDS.length) return;
+    const adminIds = getAdminIds();
+    if (!adminIds.length) return;
     try {
         const { text, replyMarkup } = await buildAdminOrderNotification({ order, product, user, result, prisma: customPrisma });
-        for (const adminId of ADMIN_IDS) {
+        for (const adminId of adminIds) {
             try {
                 await telegram.sendMessage(adminId, text, {
                     parse_mode: "HTML",
@@ -536,7 +543,7 @@ async function notifyAdmins({ telegram, order, product, user = null, result = nu
             + `${notifIcon("ADMIN_NOTIF_CUSTOMER")} User: <code>${escapeHtml(String(order?.odelegramId || ""))}</code>\n`
             + `${notifIcon("ADMIN_NOTIF_PAYMENT")} ${(order?.finalAmount ?? 0).toLocaleString()}đ\n`
             + `${notifIcon("ADMIN_NOTIF_ORDER_ID")} <code>${orderId}</code>`;
-        for (const adminId of ADMIN_IDS) {
+        for (const adminId of adminIds) {
             try {
                 await telegram.sendMessage(adminId, fallbackMsg, { parse_mode: "HTML" });
             } catch {}
@@ -691,7 +698,13 @@ function wrapTelegramWithRetry(baseTg) {
     });
 }
 
-export async function deliverOrder({ prisma, telegram, order }) {
+export async function deliverOrder({
+    prisma,
+    telegram,
+    order,
+    silentCustomerFailure = false,
+    skipAdminLowBalanceAlert = false,
+}) {
     // Allow telegram=null (e.g. API purchases) — wrap to silently skip message sends
     if (!telegram) {
         telegram = { sendMessage: () => Promise.resolve(), sendDocument: () => Promise.resolve(), sendPhoto: () => Promise.resolve() };
@@ -745,7 +758,16 @@ export async function deliverOrder({ prisma, telegram, order }) {
                 result = await deliverContact({ prisma, telegram, order, product, chatId, lang });
                 break;
             case "API_CALL":
-                result = await deliverApiCall({ prisma, telegram, order, product, chatId, lang });
+                result = await deliverApiCall({
+                    prisma,
+                    telegram,
+                    order,
+                    product,
+                    chatId,
+                    lang,
+                    silentCustomerFailure,
+                    skipAdminLowBalanceAlert,
+                });
                 break;
             case "API_KEY":
                 result = await deliverApiKey({ prisma, telegram, order, product, chatId, lang });
@@ -857,7 +879,7 @@ async function deliverContact({ prisma, telegram, order, product, chatId, lang =
         data: { deliveryRef: "CONTACT", deliveryContent },
     });
 
-    const adminIds = (process.env.ADMIN_IDS || "").split(",").map(id => id.trim()).filter(Boolean);
+    const adminIds = getAdminIds();
     const deliveries = [
         ...adminIds.map((adminId) => telegram.sendMessage(
             adminId,
@@ -1682,7 +1704,7 @@ async function notifyApiKeyFailure(telegram, chatId, order, orderId, reason) {
         { parse_mode: "HTML" },
     ).catch(() => {});
 
-    for (const adminId of ADMIN_IDS) {
+    for (const adminId of getAdminIds()) {
         await telegram.sendMessage(
             adminId,
             `${iconOf("STATUS_ERROR")} <b>API_KEY giao lỗi — cần xử lý tay</b>\n\n`
@@ -1835,7 +1857,16 @@ async function deliverFile({ prisma, telegram, order, product, chatId, lang = "v
     return { deliveryRef };
 }
 
-async function deliverApiCall({ prisma, telegram, order, product, chatId, lang = "vi" }) {
+async function deliverApiCall({
+    prisma,
+    telegram,
+    order,
+    product,
+    chatId,
+    lang = "vi",
+    silentCustomerFailure = false,
+    skipAdminLowBalanceAlert = false,
+}) {
     const copy = deliveryCopy(lang);
     const orderId = formatOrderCode(order.id);
     let config = {};
@@ -1878,7 +1909,16 @@ async function deliverApiCall({ prisma, telegram, order, product, chatId, lang =
     const persistedOrder = await prisma.order.findUnique({ where: { id: order.id } }).catch(() => null);
     if (persistedOrder?.deliveryRef === "API_CALL" && persistedOrder.deliveryContent) {
         await sendApiContent(persistedOrder.deliveryContent);
-        await prisma.order.update({ where: { id: order.id }, data: { status: "DELIVERED", deliveryRetryBlockedAt: null, deliveryError: null } });
+        await prisma.order.update({
+            where: { id: order.id },
+            data: {
+                status: "DELIVERED",
+                deliveryRetryBlockedAt: null,
+                deliveryError: null,
+                deliveryWaitReason: null,
+                providerBalanceAtFailure: null,
+            },
+        });
         return { deliveryRef: "API_CALL", reused: true };
     }
     if (persistedOrder?.deliveryRef === API_CALL_WIP_REF) {
@@ -1888,10 +1928,15 @@ async function deliverApiCall({ prisma, telegram, order, product, chatId, lang =
                 status: "PAID",
                 deliveryRetryBlockedAt: new Date(),
                 deliveryError: "api_call_ambiguous:wip_exists",
+                deliveryWaitReason: null,
+                providerBalanceAtFailure: null,
             },
         }).catch(() => {});
         return { deliveryRef: API_CALL_WIP_REF, skipped: true, blocked: true };
     }
+
+    const normalizedCfg = parseApiCallConfig(config) || {};
+    let foundProduct = null;
 
     try {
         const {
@@ -1903,10 +1948,8 @@ async function deliverApiCall({ prisma, telegram, order, product, chatId, lang =
             providerProductId,
             providerProductCode = "",
         } = config;
-        const normalizedCfg = parseApiCallConfig(config) || {};
         const effectiveStockField = stockField || normalizedCfg.stockField || "";
         const needsListLookup = Boolean(listEndpoint && (effectiveStockField || (purchaseEndpoint.includes("/api/v1/orders") && !providerProductCode)));
-        let foundProduct = null;
 
         // Kiểm tra tồn kho thực tế từ API provider (hoặc lấy product_code TeleShop) trước khi mua
         if (needsListLookup && (providerProductId || providerProductCode)) {
@@ -1929,7 +1972,17 @@ async function deliverApiCall({ prisma, telegram, order, product, chatId, lang =
                         );
                         if (!refundResult?.success) throw new Error(refundResult?.error || "Refund failed");
                     }
-                    await prisma.order.update({ where: { id: order.id }, data: { status: "CANCELED", deliveryRef: "OUT_OF_STOCK" } });
+                    await prisma.order.update({
+                        where: { id: order.id },
+                        data: {
+                            status: "CANCELED",
+                            deliveryRef: "OUT_OF_STOCK",
+                            deliveryRetryBlockedAt: null,
+                            deliveryError: null,
+                            deliveryWaitReason: null,
+                            providerBalanceAtFailure: null,
+                        },
+                    });
                     await telegram.sendMessage(chatId,
                         `${iconOf("OUT_OF_STOCK_SAD")} <b>Hết hàng</b>\n\nSản phẩm <b>${escapeHtml(product.name)}</b> hiện đã hết hàng tại nhà cung cấp.\n\n` +
                         (refundable
@@ -1951,7 +2004,13 @@ async function deliverApiCall({ prisma, telegram, order, product, chatId, lang =
         if (!providerClaim.count) {
             await prisma.order.update({
                 where: { id: order.id },
-                data: { status: "PAID", deliveryRetryBlockedAt: new Date(), deliveryError: "api_call_ambiguous:wip_claim_failed" },
+                data: {
+                    status: "PAID",
+                    deliveryRetryBlockedAt: new Date(),
+                    deliveryError: "api_call_ambiguous:wip_claim_failed",
+                    deliveryWaitReason: null,
+                    providerBalanceAtFailure: null,
+                },
             }).catch(() => {});
             return { deliveryRef: API_CALL_WIP_REF, skipped: true, blocked: true };
         }
@@ -1962,63 +2021,152 @@ async function deliverApiCall({ prisma, telegram, order, product, chatId, lang =
 
         await prisma.order.update({
             where: { id: order.id },
-            data: { status: "DELIVERED", deliveryRef: "API_CALL", deliveryContent: String(content) },
+            data: {
+                status: "DELIVERED",
+                deliveryRef: "API_CALL",
+                deliveryContent: String(content),
+                deliveryRetryBlockedAt: null,
+                deliveryError: null,
+                deliveryWaitReason: null,
+                providerBalanceAtFailure: null,
+            },
         });
 
         await sendApiContent(content);
         return { deliveryRef: "API_CALL" };
     } catch (e) {
+        let insufficientBalance = false;
         const fresh = await prisma.order.findUnique({ where: { id: order.id } }).catch(() => null);
         if (fresh?.deliveryRef === "API_CALL" && fresh.deliveryContent) {
             // Provider + local payload đã chốt; chỉ còn gửi Telegram lỗi. Mở retry
             // bình thường vì nhánh persisted ở đầu sẽ không POST provider lần nữa.
             await prisma.order.update({
                 where: { id: order.id },
-                data: { status: "PAID", deliveryRetryBlockedAt: null, deliveryError: `api_call_send_failed:${e.message}`.slice(0, 500) },
+                data: {
+                    status: "PAID",
+                    deliveryRetryBlockedAt: null,
+                    deliveryError: `api_call_send_failed:${e.message}`.slice(0, 500),
+                    deliveryWaitReason: null,
+                    providerBalanceAtFailure: null,
+                },
             }).catch(() => {});
         } else if (fresh?.deliveryRef === API_CALL_WIP_REF) {
             if (isDefinitiveApiCallRejection(e)) {
                 invalidateApiCallStockCache(config);
-                // Provider từ chối đồng bộ trước khi tạo đơn (vd. INSUFFICIENT_BALANCE, 4xx):
-                // nhả khóa WIP để admin bấm Giao lại được ngay sau khi xử lý,
-                // giữ deliveryRetryBlockedAt để recovery không spam khách hàng.
-                await prisma.order.updateMany({
-                    where: { id: order.id, deliveryRef: API_CALL_WIP_REF },
-                    data: {
-                        status: "PAID",
-                        deliveryRef: null,
-                        deliveryRetryBlockedAt: new Date(),
-                        deliveryError: `api_call_rejected:${e.message}`.slice(0, 500),
-                    },
-                }).catch(() => {});
-                sendLog("ERROR", `API_CALL bị nhà cung cấp từ chối (chưa tạo đơn — bấm Giao lại sau khi xử lý)\nĐơn: ${order.id}\nLỗi: ${e.message}`);
+                insufficientBalance = isApiCallInsufficientBalanceError(e);
+                if (insufficientBalance) {
+                    const unitInfo = foundProduct
+                        ? extractProviderUnitCost(foundProduct, { apiFormat: normalizedCfg.apiFormat })
+                        : null;
+                    const qty = Math.max(1, Math.floor(Number(order.quantity) || 1));
+                    const costInfo = unitInfo
+                        ? { unitCost: unitInfo.unitCost, totalCost: unitInfo.unitCost * qty, unit: unitInfo.unit, foundProduct }
+                        : null;
+                    const shouldAlertAdmins = !skipAdminLowBalanceAlert && getAdminIds().length > 0;
+                    const balanceInfo = shouldAlertAdmins
+                        ? await fetchProviderBalance(config).catch(() => null)
+                        : null;
+
+                    await prisma.order.updateMany({
+                        where: { id: order.id, deliveryRef: API_CALL_WIP_REF },
+                        data: {
+                            status: "PAID",
+                            deliveryRef: null,
+                            deliveryRetryBlockedAt: new Date(),
+                            deliveryError: `api_call_rejected:${e.message}`.slice(0, 500),
+                            deliveryWaitReason: PROVIDER_WAIT_BALANCE_REASON,
+                            providerBalanceAtFailure: balanceInfo ? balanceInfo.balance : null,
+                        },
+                    }).catch(() => {});
+
+                    if (shouldAlertAdmins) {
+                        await notifyAdminProviderInsufficientBalance({
+                            prisma,
+                            telegram,
+                            order,
+                            product,
+                            config,
+                            errorMessage: e.message,
+                            balanceInfo,
+                            costInfo,
+                        }).catch((alertErr) => {
+                            console.error("[deliverApiCall] notifyAdminProviderInsufficientBalance failed:", alertErr.message);
+                        });
+                    }
+                    sendLog("ERROR", `API_CALL hết số dư nguồn (chờ nạp để tự giao)\nĐơn: ${order.id}\nLỗi: ${e.message}`);
+                } else {
+                    // Provider từ chối đồng bộ trước khi tạo đơn (vd. 4xx khác):
+                    // nhả khóa WIP để admin bấm Giao lại được ngay sau khi xử lý,
+                    // giữ deliveryRetryBlockedAt để recovery không spam khách hàng.
+                    await prisma.order.updateMany({
+                        where: { id: order.id, deliveryRef: API_CALL_WIP_REF },
+                        data: {
+                            status: "PAID",
+                            deliveryRef: null,
+                            deliveryRetryBlockedAt: new Date(),
+                            deliveryError: `api_call_rejected:${e.message}`.slice(0, 500),
+                            deliveryWaitReason: null,
+                            providerBalanceAtFailure: null,
+                        },
+                    }).catch(() => {});
+                    sendLog("ERROR", `API_CALL bị nhà cung cấp từ chối (chưa tạo đơn — bấm Giao lại sau khi xử lý)\nĐơn: ${order.id}\nLỗi: ${e.message}`);
+                }
             } else {
                 // Request có thể đã tới provider nhưng chưa lưu response. Không tự POST
                 // lần hai; chặn recovery và yêu cầu admin đối soát.
                 await prisma.order.update({
                     where: { id: order.id },
-                    data: { status: "PAID", deliveryRetryBlockedAt: new Date(), deliveryError: `api_call_ambiguous:${e.message}`.slice(0, 500) },
+                    data: {
+                        status: "PAID",
+                        deliveryRetryBlockedAt: new Date(),
+                        deliveryError: `api_call_ambiguous:${e.message}`.slice(0, 500),
+                        deliveryWaitReason: null,
+                        providerBalanceAtFailure: null,
+                    },
                 }).catch(() => {});
                 sendLog("ERROR", `API_CALL chưa rõ kết quả provider\nĐơn: ${order.id}\nLỗi: ${e.message}`);
             }
         } else {
-            await prisma.order.update({ where: { id: order.id }, data: { status: "PAID" } }).catch(() => {});
+            await prisma.order.update({
+                where: { id: order.id },
+                data: {
+                    status: "PAID",
+                    deliveryWaitReason: null,
+                    providerBalanceAtFailure: null,
+                },
+            }).catch(() => {});
         }
-        try {
-            const supportSetting = await prisma.setting.findFirst({ where: { key: "SHOP_SUPPORT_USERNAME" } }).catch(() => null);
-            const supportUsername = supportSetting?.value || process.env.ADMIN_TELEGRAM || null;
-            const contactLine = supportUsername
-                ? `\n\n${iconOf("CONTACT_ADMIN")} Liên hệ admin để nhận hàng hoặc được hỗ trợ: <a href="https://t.me/${supportUsername.replace("@", "")}">@${supportUsername.replace("@", "")}</a>`
-                : "\n\nVui lòng liên hệ admin để nhận hàng hoặc được hoàn tiền.";
-            const kb = supportUsername
-                ? { inline_keyboard: [[{ text: `${iconOf("CONTACT_ADMIN")} Liên hệ Admin`, url: `https://t.me/${supportUsername.replace("@", "")}` }]] }
-                : null;
-            await telegram.sendMessage(
-                chatId,
-                `${iconOf("STATUS_WARNING")} <b>Đơn hàng #${orderId} chưa được giao tự động</b>\n\nMã đơn: <code>${orderId}</code>\nSản phẩm: <b>${escapeHtml(product.name)}</b>${contactLine}`,
-                { parse_mode: "HTML", ...(kb ? { reply_markup: kb } : {}) }
-            );
-        } catch {}
+        if (!silentCustomerFailure) {
+            try {
+                const supportSetting = await prisma.setting.findFirst({ where: { key: "SHOP_SUPPORT_USERNAME" } }).catch(() => null);
+                const supportUsername = supportSetting?.value || process.env.ADMIN_TELEGRAM || null;
+                const kb = supportUsername
+                    ? { inline_keyboard: [[{ text: `${iconOf("CONTACT_ADMIN")} Liên hệ Admin`, url: `https://t.me/${supportUsername.replace("@", "")}` }]] }
+                    : null;
+                if (insufficientBalance) {
+                    const contactLine = supportUsername
+                        ? `\n\n${iconOf("CONTACT_ADMIN")} Nếu cần hỗ trợ gấp, liên hệ: <a href="https://t.me/${supportUsername.replace("@", "")}">@${supportUsername.replace("@", "")}</a>`
+                        : "";
+                    await telegram.sendMessage(
+                        chatId,
+                        `${iconOf("STATUS_PENDING")} <b>Đơn hàng #${orderId} đang chờ xử lý tự động</b>\n\n`
+                        + `Mã đơn: <code>${orderId}</code>\n`
+                        + `Sản phẩm: <b>${escapeHtml(product.name)}</b> × ${Number(order.quantity || 1)}\n\n`
+                        + `Hệ thống đã báo admin xử lý nguồn hàng. Ngay khi hoàn tất, bot sẽ <b>tự động giao đơn</b> cho bạn mà không cần đặt lại.${contactLine}`,
+                        { parse_mode: "HTML", ...(kb ? { reply_markup: kb } : {}) }
+                    );
+                } else {
+                    const contactLine = supportUsername
+                        ? `\n\n${iconOf("CONTACT_ADMIN")} Liên hệ admin để nhận hàng hoặc được hỗ trợ: <a href="https://t.me/${supportUsername.replace("@", "")}">@${supportUsername.replace("@", "")}</a>`
+                        : "\n\nVui lòng liên hệ admin để nhận hàng hoặc được hoàn tiền.";
+                    await telegram.sendMessage(
+                        chatId,
+                        `${iconOf("STATUS_WARNING")} <b>Đơn hàng #${orderId} chưa được giao tự động</b>\n\nMã đơn: <code>${orderId}</code>\nSản phẩm: <b>${escapeHtml(product.name)}</b>${contactLine}`,
+                        { parse_mode: "HTML", ...(kb ? { reply_markup: kb } : {}) }
+                    );
+                }
+            } catch {}
+        }
         throw e;
     }
 }

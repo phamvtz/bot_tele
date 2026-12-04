@@ -5,9 +5,18 @@
 
 const FAILURE_STATUSES = new Set(["error", "failed", "fail"]);
 const DEFINITIVE_REJECTION_HTTP_STATUSES = new Set([400, 401, 402, 403, 404, 422, 429]);
-const SAFE_409_ERROR_CODES = new Set([
+const INSUFFICIENT_BALANCE_ERROR_CODES = new Set([
     "INSUFFICIENT_BALANCE",
     "INSUFFICIENT_DONATE_CREDITS",
+    "INSUFFICIENT_CREDITS",
+    "INSUFFICIENT_FUNDS",
+    "LOW_BALANCE",
+    "NOT_ENOUGH_BALANCE",
+    "NOT_ENOUGH_CREDITS",
+    "BALANCE_INSUFFICIENT",
+]);
+const SAFE_409_ERROR_CODES = new Set([
+    ...INSUFFICIENT_BALANCE_ERROR_CODES,
     "OUT_OF_STOCK",
     "INSUFFICIENT_STOCK",
     "PRODUCT_NOT_FOUND",
@@ -20,6 +29,7 @@ const SAFE_409_ERROR_CODES = new Set([
     "FORBIDDEN",
     "RATE_LIMITED",
 ]);
+const INSUFFICIENT_BALANCE_MSG_RE = /insufficient[_\s-]?(balance|funds|donate[_\s-]?credits?|credits?)|not[_\s-]?enough[_\s-]?(balance|funds|credits?)|low[_\s-]?balance|balance[_\s-]?insufficient|số\s*dư\s*không\s*đủ|không\s*đủ\s*(số\s*dư|tiền|credit)/i;
 const AMBIGUOUS_ERROR_CODES = new Set([
     "DUPLICATE_ORDER",
     "DUPLICATE_IDEMPOTENCY_KEY",
@@ -167,6 +177,14 @@ export function parseApiCallConfig(productOrConfig) {
                 ? "available_quantity"
                 : ""
     );
+    const explicitBalanceEndpoint = String(raw.balanceEndpoint || "").trim();
+    const balanceEndpoint = explicitBalanceEndpoint || (
+        apiFormat === "teleshop"
+            ? "/api/v1/balance"
+            : apiFormat === "mrdev"
+                ? "/api/v1/me"
+                : ""
+    );
 
     return {
         providerId: raw.providerId ? String(raw.providerId).trim() : "",
@@ -179,6 +197,7 @@ export function parseApiCallConfig(productOrConfig) {
         baseUrl,
         listEndpoint,
         purchaseEndpoint,
+        balanceEndpoint,
         apiFormat,
         apiKey: String(raw.apiKey || "").trim(),
         authMode: String(raw.authMode || "bearer").trim() || "bearer",
@@ -422,4 +441,103 @@ export function isDefinitiveApiCallRejection(error) {
         if (explicitFailure && SAFE_409_ERROR_CODES.has(rawCode)) return true;
     }
     return false;
+}
+
+/**
+ * Kiểm tra lỗi từ chối đồng bộ có phải do hết/thiếu số dư tài khoản tại nhà cung cấp nguồn hay không.
+ * Chỉ nhận lỗi đã qua `isDefinitiveApiCallRejection` để không đánh nhầm lỗi 5xx/timeout.
+ */
+export function isApiCallInsufficientBalanceError(error) {
+    if (!isDefinitiveApiCallRejection(error)) return false;
+    if (Number(error.httpStatus) === 402) return true;
+
+    const json = error.responseJson && typeof error.responseJson === "object" ? error.responseJson : null;
+    const rawCode = String(json?.error || json?.code || "").trim().toUpperCase();
+    if (INSUFFICIENT_BALANCE_ERROR_CODES.has(rawCode)) return true;
+
+    const combined = [json?.error, json?.message, error.message, error.responseText]
+        .filter(Boolean)
+        .join(" ");
+    return INSUFFICIENT_BALANCE_MSG_RE.test(combined);
+}
+
+function toFiniteNumber(value) {
+    if (value === null || value === undefined || value === "" || typeof value === "boolean") return null;
+    const num = Number(value);
+    return Number.isFinite(num) ? num : null;
+}
+
+/**
+ * Chuẩn hoá dữ liệu số dư tài khoản trả về từ upstream provider (`teleshop`, `mrdev`, `standard`).
+ */
+export function extractProviderBalance(data, { apiFormat = "standard" } = {}) {
+    if (!data || typeof data !== "object" || data.ok === false || data.success === false) {
+        return null;
+    }
+
+    if (apiFormat === "mrdev" || "usable_credits" in data || "donate_credits" in data) {
+        const bal = toFiniteNumber(data.usable_credits)
+            ?? (data.exempt_from_donate_only ? toFiniteNumber(data.total_credits) : null)
+            ?? toFiniteNumber(data.donate_credits);
+        if (bal === null) return null;
+        const acceptingOrders = data.maintenance !== true
+            && data.accepting_orders !== false
+            && data.worker_api_online !== false
+            && data.shop_api_online !== false;
+        return {
+            balance: bal,
+            unit: "credits",
+            acceptingOrders,
+            accountLabel: String(data.username || data.full_name || data.user_id || "").trim(),
+            topupUrl: String(data.topup_url || "").trim(),
+            creditPriceVnd: toFiniteNumber(data.credit_price_vnd),
+        };
+    }
+
+    const candidates = [
+        data.balance,
+        data.user?.balance,
+        data.data?.balance,
+        data.wallet?.balance,
+        data.account?.balance,
+        data.credits,
+        data.data?.credits,
+    ];
+    let bal = null;
+    for (const c of candidates) {
+        const num = toFiniteNumber(c);
+        if (num !== null) {
+            bal = num;
+            break;
+        }
+    }
+    if (bal === null) return null;
+
+    return {
+        balance: bal,
+        unit: apiFormat === "teleshop" ? "VND" : "",
+        acceptingOrders: true,
+        accountLabel: String(
+            data.user?.nap_name || data.user?.telegram_username || data.user?.display_name || data.username || "",
+        ).trim(),
+        topupUrl: String(data.topup_url || data.user?.topup_url || "").trim(),
+        creditPriceVnd: null,
+    };
+}
+
+/**
+ * Trích đơn giá gốc bên nhà cung cấp nguồn để ước lượng chi phí cần nạp.
+ */
+export function extractProviderUnitCost(foundProduct, { apiFormat = "standard" } = {}) {
+    if (!foundProduct || typeof foundProduct !== "object") return null;
+    if (apiFormat === "mrdev") {
+        const n = Number(foundProduct.price_credits);
+        return Number.isFinite(n) && n > 0 ? { unitCost: n, unit: "credits" } : null;
+    }
+    if (apiFormat === "teleshop") {
+        const n = Number(foundProduct.custom_price ?? foundProduct.price);
+        return Number.isFinite(n) && n > 0 ? { unitCost: n, unit: "VND" } : null;
+    }
+    const n = Number(foundProduct.price ?? foundProduct.cost ?? foundProduct.unit_price);
+    return Number.isFinite(n) && n > 0 ? { unitCost: n, unit: "" } : null;
 }

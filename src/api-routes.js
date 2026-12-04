@@ -584,7 +584,15 @@ router.post("/orders/:id/refund", async (req, res) => {
         const note = req.body.note || `Admin hoàn tiền đơn #${order.id.slice(-8).toUpperCase()}`;
         const result = await refund(String(order.odelegramId), order.finalAmount, order.id, note);
         if (!result?.success) return res.status(400).json({ error: result?.error || "Hoàn tiền thất bại" });
-        await prisma.order.update({ where: { id: order.id }, data: { status: "CANCELED", cancelReason: "Admin manual refund" } });
+        await prisma.order.update({
+            where: { id: order.id },
+            data: {
+                status: "CANCELED",
+                cancelReason: "Admin manual refund",
+                deliveryWaitReason: null,
+                providerBalanceAtFailure: null,
+            },
+        });
         logAction("web-admin", "MANUAL_REFUND", order.id, { amount: order.finalAmount, note });
         res.json({ ok: true, refunded: order.finalAmount, newBalance: result.newBalance });
     } catch (e) { res.status(500).json({ error: e.message }); }
@@ -631,6 +639,8 @@ router.post("/orders/:id/redeliver", async (req, res) => {
                 status: "PAID",
                 deliveryRetryBlockedAt: null,
                 deliveryError: null,
+                deliveryWaitReason: null,
+                providerBalanceAtFailure: null,
             },
         });
         const { deliverOrder } = await import("./delivery.js");
@@ -686,6 +696,8 @@ router.post("/orders/:id/clear-wip", async (req, res) => {
                 deliveryRef: null,
                 deliveryRetryBlockedAt: null,
                 deliveryError: null,
+                deliveryWaitReason: null,
+                providerBalanceAtFailure: null,
             },
         });
         if (order.apikeyRenewKeyId) {
@@ -1974,6 +1986,8 @@ router.post("/key-orders/:id/retry", async (req, res) => {
                 status: "PAID",
                 deliveryRetryBlockedAt: null,
                 deliveryError: null,
+                deliveryWaitReason: null,
+                providerBalanceAtFailure: null,
             },
         });
         const { deliverOrder } = await import("./delivery.js");
@@ -2299,7 +2313,7 @@ router.get("/api-providers", async (req, res) => {
 
 router.post("/api-providers", async (req, res) => {
     try {
-        const { name, baseUrl, apiKey, authMode, apiFormat, listEndpoint, purchaseEndpoint, customHeaders, currency } = req.body;
+        const { name, baseUrl, apiKey, authMode, apiFormat, listEndpoint, purchaseEndpoint, balanceEndpoint, customHeaders, currency } = req.body;
         if (!name || !baseUrl) return res.status(400).json({ error: "name và baseUrl là bắt buộc" });
         const providers = await getProviders(prisma);
         const normalizedList = listEndpoint || "/products";
@@ -2313,6 +2327,7 @@ router.post("/api-providers", async (req, res) => {
             apiFormat: detectProviderApiFormat({ apiFormat, listEndpoint: normalizedList, purchaseEndpoint: normalizedPurchase }),
             listEndpoint: normalizedList,
             purchaseEndpoint: normalizedPurchase,
+            ...(balanceEndpoint ? { balanceEndpoint: String(balanceEndpoint).trim() } : {}),
             customHeaders: customHeaders || "",
             currency: currency || "VND",
             createdAt: new Date().toISOString(),
@@ -2459,6 +2474,7 @@ router.post("/api-providers/:id/import", async (req, res) => {
                 apiFormat: resolvedFormat,
                 purchaseEndpoint: provider.purchaseEndpoint,
                 listEndpoint: provider.listEndpoint || "",
+                ...(provider.balanceEndpoint ? { balanceEndpoint: String(provider.balanceEndpoint).trim() } : {}),
                 idField,
                 stockField,
                 baseUrl: provider.baseUrl,
