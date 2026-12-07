@@ -1,5 +1,6 @@
 import { Telegraf, Markup, session, Telegram } from "telegraf";
 import { Agent as HttpsAgent } from "node:https";
+import { Agent as HttpAgent } from "node:http";
 import { AsyncLocalStorage } from "node:async_hooks";
 import QRCode from "qrcode";
 import { createMongoSessionStore } from "./lib/session-store.js";
@@ -46,7 +47,7 @@ import {
     keyLifecycle, renewability, priceAddTokens, priceAddDays, priceUpgradeRpm, renewPriceBreakdown, remainingDaysForPricing, renewDayBasis, renewBlockReason,
     toDisplayTokens, decorateKeys, arrangeKeys, normalizeKeyFilter,
 } from "./apikey-renew.js";
-import { applyQuantityDiscount } from "./quantity-discount.js";
+import { applyQuantityDiscount, getQuantityDiscountPercent } from "./quantity-discount.js";
 import { getBankConfigSync, getMaxDeposit, getDepositPresets, resolvePublicBaseUrl, getMiniAppUrl } from "./shop-config.js";
 import { getOrCreateUser, getReferralStats, getReferralLink, grantReferralReward, getReferralRewardInfo, getReferralConfig } from "./referral.js";
 import { parseReferralStartParam } from "./referral-math.js";
@@ -56,7 +57,7 @@ import { signTmaSessionToken } from "./middleware/tmaAuth.js";
 import { renderCategoryList, renderProductsInCategory, renderAllProducts, getHiddenCategoryIds } from "./category.js";
 import { filterProductsByVisibleCategories, isProductHiddenByCategory } from "./catalog-visibility.js";
 import {
-    applyFlashToProduct, applyFlashToProducts, getActiveFlashOffer, invalidateFlashOfferCache,
+    applyFlashToProduct, applyFlashToProducts, applyOfferToProduct, getActiveFlashOffer, invalidateFlashOfferCache,
     acceptOffer, skipOffer, progressOf, FLASH_STATUS, discountedUsdTotal, getFlashSale,
 } from "./flash-sale.js";
 import { buildFlashSaleDeepLink } from "./telegram-links.js";
@@ -187,7 +188,10 @@ export function createBot({ paymentProvider }) {
         : !webhookMode; // không set → polling: bật, webhook: tắt
     const configuredFamily = Number(process.env.TELEGRAM_IP_FAMILY || 4);
     const tgFamily = configuredFamily === 6 ? 6 : 4;
-    const tgAgent = new HttpsAgent({
+    const apiRoot = process.env.TELEGRAM_API_ROOT || "https://api.telegram.org";
+    const isHttpApiRoot = apiRoot.startsWith("http://");
+    const AgentCtor = isHttpApiRoot ? HttpAgent : HttpsAgent;
+    const tgAgent = new AgentCtor({
         keepAlive: tgKeepAlive,
         maxSockets: Number(process.env.TELEGRAM_MAX_SOCKETS || 16),
         keepAliveMsecs: 15000,
@@ -196,7 +200,7 @@ export function createBot({ paymentProvider }) {
     const bot = new Telegraf(botToken, {
         telegram: {
             agent: tgAgent,
-            apiRoot: process.env.TELEGRAM_API_ROOT || "https://api.telegram.org",
+            apiRoot,
             // webhookReply: gửi phản hồi ĐẦU TIÊN ngay trong HTTP response của webhook
             // → tiết kiệm 1 round-trip VPS→Telegram cho mỗi lần bấm nút (mượt hơn rõ khi
             //   mạng chậm). Chỉ dùng nếu chạy webhook mode.
@@ -204,6 +208,15 @@ export function createBot({ paymentProvider }) {
         },
         handlerTimeout: 90_000,
     });
+    if (isHttpApiRoot && tgKeepAlive) {
+        // Telegraf ApiClient strips options.agent for http:// roots on every update;
+        // restore keep-alive agent on bot.telegram and each per-update ctx.telegram.
+        bot.telegram.options.agent = tgAgent;
+        bot.use((ctx, next) => {
+            if (ctx.telegram?.options) ctx.telegram.options.agent = tgAgent;
+            return next();
+        });
+    }
 
     // In rõ trạng thái keep-alive lúc khởi động để chẩn đoán độ trễ menu qua pm2 logs
     // mà không phải chạy lệnh kiểm tra .env thủ công.
@@ -1909,7 +1922,7 @@ export function createBot({ paymentProvider }) {
         // getUserKeyboard chạy song song với showMainMenu — hai việc độc lập,
         // trước đây chờ tuần tự làm chậm thêm 1 round-trip DB.
         const [, replyKbd] = await Promise.all([
-            showMainMenu(ctx),
+            showMainMenu(ctx, { forceNew: true }),
             getUserKeyboard(ctx.from.id, null, lang),
         ]);
         // Câu ngắn để đính bàn phím dưới — KHÔNG lặp câu chào (đã có trong menu chính).
@@ -2176,10 +2189,14 @@ export function createBot({ paymentProvider }) {
     const _vipDisplayCache = new Map();
     const getCachedVipDisplay = async (telegramId) => {
         const vipVer = getVipLevelsVersion();
-        const entry = _vipDisplayCache.get(String(telegramId));
+        const tgKey = String(telegramId);
+        const entry = _vipDisplayCache.get(tgKey);
         if (entry && entry.ver === vipVer && Date.now() - entry.ts < 30000) return entry.value;
+        const cachedUser = userCache.get(`user:${tgKey}`);
         const [user, levels] = await Promise.all([
-            prisma.user.findUnique({ where: { telegramId: String(telegramId) }, select: { vipLevel: true, totalSpent: true } }),
+            cachedUser
+                ? Promise.resolve(cachedUser)
+                : prisma.user.findUnique({ where: { telegramId: tgKey }, select: { vipLevel: true, totalSpent: true } }),
             getVipLevels(),
         ]);
         let value = {};
@@ -2198,7 +2215,7 @@ export function createBot({ paymentProvider }) {
         return value;
     };
 
-    const showMainMenu = async (ctx, { edit = false } = {}) => {
+    const showMainMenu = async (ctx, { edit = false, forceNew = false } = {}) => {
         const [balance, productCount, keyboard, vipData, memberCount, refCfg, botInfo] = await Promise.all([
             getBalance(ctx.from.id).catch(() => 0),
             getCachedProductCount(),
@@ -2224,7 +2241,7 @@ export function createBot({ paymentProvider }) {
             ...vipData,
         });
 
-        if (edit || ctx.callbackQuery) {
+        if (!forceNew && (edit || ctx.callbackQuery)) {
             // Hiện menu NGAY (edit tại chỗ), dọn tin cũ chạy nền — không bắt user đợi
             // 2-4 round-trip xóa tin trước khi thấy phản hồi.
             const result = await editMenu(ctx, text, { disable_web_page_preview: true, ...keyboard });
@@ -2326,7 +2343,13 @@ export function createBot({ paymentProvider }) {
             await safeDelete(ctx, ctx.message.message_id);
             return showLanguageGate(ctx);
         }
-        if (!(await isGroupMember(ctx.from.id))) {
+        const START_GROUP_VERIFY_TTL = 5 * 60 * 1000;
+        const skipStartGroupCheck = Boolean(
+            ctx.session.onboarded
+            && ctx.session.groupVerifiedAt
+            && Date.now() - ctx.session.groupVerifiedAt < START_GROUP_VERIFY_TTL
+        );
+        if (!skipStartGroupCheck && !(await isGroupMember(ctx.from.id))) {
             await safeDelete(ctx, ctx.message.message_id);
             return showJoinGate(ctx);
         }
@@ -2732,19 +2755,25 @@ export function createBot({ paymentProvider }) {
         ctx.session.language = newLang;
         ctx.session.langChosen = true;
 
-        // Khởi tạo user nếu khách vào cổng ngôn ngữ mà chưa qua /start, sau đó lưu language + xóa userCache
-        await getOrCreateUser(ctx.from).catch(() => null);
-        await prisma.user.update({
-            where: { telegramId: String(ctx.from.id) },
-            data: { language: newLang },
-        }).catch(() => {});
-        userCache.invalidate(`user:${ctx.from.id}`);
+        // Khởi tạo user + cập nhật ngôn ngữ song song với kiểm tra nhóm.
+        const userUpdatePromise = getOrCreateUser(ctx.from)
+            .then(() => prisma.user.update({
+                where: { telegramId: String(ctx.from.id) },
+                data: { language: newLang },
+            }))
+            .then(() => userCache.invalidate(`user:${ctx.from.id}`))
+            .catch(() => {});
+
+        const [, inGroup] = await Promise.all([
+            userUpdatePromise,
+            isGroupMember(ctx.from.id),
+        ]);
 
         // Chưa vào nhóm → hiện cổng tham gia. Đã vào (hoặc không yêu cầu) → vào menu.
-        if (!(await isGroupMember(ctx.from.id))) {
+        if (!inGroup) {
             return showJoinGate(ctx, { edit: true });
         }
-        await deleteCurrentCallbackMessage(ctx);
+        deleteCurrentCallbackMessage(ctx).catch(() => {});
         await finishOnboarding(ctx);
     });
 
@@ -5354,10 +5383,11 @@ ${lines.join("\n\n")}`, {
             });
         }
 
-        const [stockCount, soldCount, iconSetting] = await Promise.all([
+        const [stockCount, soldCount, iconSetting, flashOffer] = await Promise.all([
             getProductLiveStock(product),
             getCachedSoldCount(product.id),
             getCachedIconOverrides(),
+            getActiveFlashOffer(ctx.from?.id, product.id, { isAdmin: false }),
         ]);
         const inStock = isProductInStock(product, stockCount);
 
@@ -5373,7 +5403,7 @@ ${lines.join("\n\n")}`, {
         // Giá của CHÍNH khách đang xem. Đặt SAU bước icon vì cả hai đều trả bản copy —
         // làm ngược lại thì bước icon sẽ spread từ bản gốc và xoá mất giá ưu đãi.
         // `getCachedProduct` trả object DÙNG CHUNG, nên tuyệt đối không mutate ở đây.
-        productDisplay = await flashProduct(productDisplay, ctx);
+        productDisplay = applyOfferToProduct(productDisplay, flashOffer);
 
         // promptMode: sản phẩm có giá > 0 và còn hàng → dùng text input thay vì nút qty
         const usePrompt = inStock && productDisplay.price > 0;
@@ -5708,7 +5738,7 @@ ${lines.join("\n\n")}`, {
             }
 
             // Get product and validate stock
-            const product = await prisma.product.findUnique({ where: { id: productId } });
+            const product = await getCachedProduct(productId);
             if (!product || !product.isActive) {
                 return ctx.reply(uiText.productUnavailable);
             }
@@ -5725,7 +5755,10 @@ ${lines.join("\n\n")}`, {
             await createPendingOrder(ctx, product, quantity);
 
             // Go to payment
-            await processPaymentFlow(ctx, ctx.session.pendingOrder);
+            await processPaymentFlow(ctx, ctx.session.pendingOrder, {
+                prefetchedProduct: product,
+                prefetchedStockCount: stockCount,
+            });
             return;
         }
 
@@ -5784,11 +5817,15 @@ ${lines.join("\n\n")}`, {
     });
 
     // Process payment - Check wallet first, then show options
-    async function processPaymentFlow(ctx, orderData) {
+    async function processPaymentFlow(ctx, orderData, { prefetchedProduct = null, prefetchedStockCount = undefined } = {}) {
         const lang = getLang(ctx);
-        const [balance, rawProduct] = await Promise.all([
+        const [balance, rawProduct, flashOffer, qtyPct, dbUser, coupon] = await Promise.all([
             getBalance(ctx.from.id),
-            prisma.product.findUnique({ where: { id: orderData.productId } }),
+            prefetchedProduct ? Promise.resolve(prefetchedProduct) : prisma.product.findUnique({ where: { id: orderData.productId } }),
+            getActiveFlashOffer(ctx.from?.id, orderData.productId, { isAdmin: false }),
+            getQuantityDiscountPercent(orderData.productId, orderData.quantity),
+            getOrCreateUser(ctx.from).catch(() => null),
+            orderData.couponId ? prisma.coupon.findUnique({ where: { id: orderData.couponId } }) : Promise.resolve(null),
         ]);
         if (!rawProduct || !rawProduct.isActive) {
             ctx.session.pendingOrder = null;
@@ -5801,8 +5838,24 @@ ${lines.join("\n\n")}`, {
         // hình mà quên ở đây thì khách thấy giá giảm rồi bị thu giá gốc — đúng loại
         // lỗi trông như bot lừa tiền. Ngược lại (áp ở đây, quên màn hình) thì khách
         // bị bất ngờ bởi một con số thấp hơn mình đã đọc.
-        const product = await flashProduct(rawProduct, ctx);
-        const stockCheck = await validateStockForQuantity(product, orderData.quantity, lang);
+        const product = applyOfferToProduct(rawProduct, flashOffer);
+        let stockCheck;
+        if (prefetchedStockCount !== undefined) {
+            const ui = userUi(lang);
+            if (!(await isProductSellable(product))) {
+                stockCheck = { ok: false, message: ui.productUnavailable };
+            } else if (prefetchedStockCount === null || prefetchedStockCount === undefined) {
+                stockCheck = { ok: true };
+            } else if (prefetchedStockCount <= 0) {
+                stockCheck = { ok: false, message: t("productOutOfStock", lang) };
+            } else if (prefetchedStockCount < orderData.quantity) {
+                stockCheck = { ok: false, message: ui.notEnoughStock(prefetchedStockCount) };
+            } else {
+                stockCheck = { ok: true };
+            }
+        } else {
+            stockCheck = await validateStockForQuantity(product, orderData.quantity, lang);
+        }
         if (!stockCheck.ok) {
             ctx.session.pendingOrder = null;
             return ctx.reply(stockCheck.message);
@@ -5813,10 +5866,14 @@ ${lines.join("\n\n")}`, {
         const usdVndRate = getUsdVndRate();
         const unitPrice = toVndAmount(product.price, product.currency, { rate: usdVndRate });
         const gross = unitPrice * orderData.quantity || orderData.amount || 0;
-        const qty = await applyQuantityDiscount(orderData.productId, unitPrice, orderData.quantity);
+        const qty = {
+            amount: gross,
+            discount: Math.floor((gross * qtyPct) / 100),
+            finalAmount: gross - Math.floor((gross * qtyPct) / 100),
+            discountPercent: qtyPct,
+        };
         let couponDiscount = 0;
         if (orderData.couponId) {
-            const coupon = await prisma.coupon.findUnique({ where: { id: orderData.couponId } });
             const validation = coupon ? await validateCouponObject(coupon, gross, ctx.from.id) : { valid: false };
             if (validation.valid) {
                 couponDiscount = calculateDiscount(validation.coupon, gross);
@@ -5830,9 +5887,8 @@ ${lines.join("\n\n")}`, {
         // VIP discount (áp dụng nếu user có cấp VIP)
         let vipDiscount = 0;
         let vipDiscountPercent = 0;
-        const dbUser = await prisma.user.findUnique({ where: { telegramId: String(ctx.from.id) } });
         if (dbUser && dbUser.vipLevel > 0) {
-            vipDiscountPercent = await getVipDiscount(dbUser.id);
+            vipDiscountPercent = await getVipDiscount(dbUser.id, dbUser);
             if (vipDiscountPercent > 0) {
                 vipDiscount = Math.floor((gross * vipDiscountPercent) / 100);
             }
@@ -5884,20 +5940,25 @@ ${lines.join("\n\n")}`, {
     }
 
     async function ensureCheckoutQuoteIsCurrent(ctx, orderData) {
-        const rawProduct = await prisma.product.findUnique({ where: { id: orderData.productId } });
+        const [rawProduct, flashOffer, qtyPct, coupon, dbUser] = await Promise.all([
+            prisma.product.findUnique({ where: { id: orderData.productId } }),
+            getActiveFlashOffer(ctx.from?.id, orderData.productId, { isAdmin: false, fresh: true }),
+            getQuantityDiscountPercent(orderData.productId, orderData.quantity),
+            orderData.couponId ? prisma.coupon.findUnique({ where: { id: orderData.couponId } }) : Promise.resolve(null),
+            prisma.user.findUnique({ where: { telegramId: String(ctx.from.id) } }),
+        ]);
         if (!rawProduct || !rawProduct.isActive) {
             await processPaymentFlow(ctx, orderData);
             return false;
         }
-        const product = await flashProduct(rawProduct, ctx);
+        const product = applyOfferToProduct(rawProduct, flashOffer);
 
         const lockedRate = Number(orderData.usdVndRate || getUsdVndRate());
         const unitPrice = toVndAmount(product.price, product.currency, { rate: lockedRate });
         const gross = unitPrice * orderData.quantity;
-        const qty = await applyQuantityDiscount(orderData.productId, unitPrice, orderData.quantity);
+        const qtyDiscount = Math.floor((gross * qtyPct) / 100);
         let couponDiscount = 0;
         if (orderData.couponId) {
-            const coupon = await prisma.coupon.findUnique({ where: { id: orderData.couponId } });
             const validation = coupon ? await validateCouponObject(coupon, gross, ctx.from.id) : { valid: false };
             if (validation.valid) couponDiscount = calculateDiscount(validation.coupon, gross);
             else {
@@ -5907,16 +5968,15 @@ ${lines.join("\n\n")}`, {
         }
 
         let vipDiscount = 0;
-        const dbUser = await prisma.user.findUnique({ where: { telegramId: String(ctx.from.id) } });
         if (dbUser && dbUser.vipLevel > 0) {
-            const vipDiscountPercent = await getVipDiscount(dbUser.id);
+            const vipDiscountPercent = await getVipDiscount(dbUser.id, dbUser);
             if (vipDiscountPercent > 0) {
                 vipDiscount = Math.floor((gross * vipDiscountPercent) / 100);
             }
         }
 
         const minPayable = gross > 0 ? Math.min(gross, 1000) : 0;
-        const finalAmount = Math.max(minPayable, gross - qty.discount - couponDiscount - vipDiscount);
+        const finalAmount = Math.max(minPayable, gross - qtyDiscount - couponDiscount - vipDiscount);
         const unchanged = Number(product.price) === Number(orderData.displayUnitPrice)
             && String(product.currency || "VND").toUpperCase() === String(orderData.displayCurrency || "VND").toUpperCase()
             // Ưu đãi flash sale XUẤT HIỆN hoặc BIẾN MẤT giữa lúc khách đọc màn checkout
@@ -5926,7 +5986,7 @@ ${lines.join("\n\n")}`, {
             // session. Không thêm dòng này là thu tiền theo một báo giá đã chết.
             && (Number(product.flashPct) || 0) === Number(orderData.flashPct || 0)
             && gross === orderData.amount
-            && qty.discount === Number(orderData.quantityDiscount || 0)
+            && qtyDiscount === Number(orderData.quantityDiscount || 0)
             && couponDiscount === Number(orderData.couponDiscount || 0)
             && vipDiscount === Number(orderData.vipDiscount || 0)
             && finalAmount === orderData.finalAmount;

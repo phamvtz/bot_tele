@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
-import { request as httpsReq } from "node:https";
-import { request as httpReq } from "node:http";
+import { request as httpsReq, Agent as HttpsAgent } from "node:https";
+import { request as httpReq, Agent as HttpAgent } from "node:http";
 import {
     parseApiCallConfig,
     appendProviderQueryAuth,
@@ -11,8 +11,12 @@ import {
 } from "./api-provider.js";
 
 const POSITIVE_TTL_MS = 15_000;
+const STALE_TTL_MS = 5 * 60_000;
 const NEGATIVE_TTL_MS = 5_000;
 const REQUEST_TIMEOUT_MS = 4_500;
+
+const _httpsAgent = new HttpsAgent({ keepAlive: true, maxSockets: 16, keepAliveMsecs: 15000 });
+const _httpAgent = new HttpAgent({ keepAlive: true, maxSockets: 16, keepAliveMsecs: 15000 });
 
 // Cache danh sách sản phẩm theo endpoint provider + thông tin xác thực để mở catalog
 // hay bấm sản phẩm liên tục chỉ tốn 1 GET mỗi 15s và chia sẻ chung in-flight request.
@@ -35,6 +39,7 @@ function defaultHttpGetJson(urlStr, headers = {}, timeoutMs = REQUEST_TIMEOUT_MS
                 port: url.port || (url.protocol === "https:" ? 443 : 80),
                 path: url.pathname + url.search,
                 method: "GET",
+                agent: url.protocol === "https:" ? _httpsAgent : _httpAgent,
                 headers: { Accept: "application/json", ...headers },
             },
             (res) => {
@@ -66,45 +71,60 @@ async function fetchProviderCatalog(cfg, {
     now = () => Date.now(),
     ttlMs = POSITIVE_TTL_MS,
     negativeTtlMs = NEGATIVE_TTL_MS,
+    staleTtlMs = STALE_TTL_MS,
+    fresh = false,
 } = {}) {
     if (!cfg?.baseUrl || !cfg?.listEndpoint) return null;
     const key = buildEndpointCacheKey(cfg);
     const cached = _providerCatalogCache.get(key);
     const tsNow = now();
-    if (cached && tsNow - cached.ts < cached.ttl) {
-        return cached.products;
-    }
 
-    if (_inFlight.has(key)) {
-        return _inFlight.get(key);
-    }
+    const refresh = () => {
+        if (_inFlight.has(key)) return _inFlight.get(key);
+        const promise = (async () => {
+            try {
+                const url = appendProviderQueryAuth(`${cfg.baseUrl}${cfg.listEndpoint}`, cfg);
+                const headers = buildProviderHeaders({ ...cfg, includeJsonContentType: false });
+                const json = await fetchJson(url, headers, REQUEST_TIMEOUT_MS);
+                const products = extractProviderProductList(json);
+                _providerCatalogCache.set(key, {
+                    products,
+                    ts: now(),
+                    ttl: Number.isFinite(Number(ttlMs)) ? Math.max(0, Number(ttlMs)) : POSITIVE_TTL_MS,
+                });
+                return products;
+            } catch {
+                const existing = _providerCatalogCache.get(key);
+                if (!existing || existing.products === null) {
+                    _providerCatalogCache.set(key, {
+                        products: null,
+                        ts: now(),
+                        ttl: Number.isFinite(Number(negativeTtlMs)) ? Math.max(0, Number(negativeTtlMs)) : NEGATIVE_TTL_MS,
+                    });
+                    return null;
+                }
+                return existing.products;
+            } finally {
+                _inFlight.delete(key);
+            }
+        })();
+        _inFlight.set(key, promise);
+        return promise;
+    };
 
-    const promise = (async () => {
-        try {
-            const url = appendProviderQueryAuth(`${cfg.baseUrl}${cfg.listEndpoint}`, cfg);
-            const headers = buildProviderHeaders({ ...cfg, includeJsonContentType: false });
-            const json = await fetchJson(url, headers, REQUEST_TIMEOUT_MS);
-            const products = extractProviderProductList(json);
-            _providerCatalogCache.set(key, {
-                products,
-                ts: now(),
-                ttl: Number.isFinite(Number(ttlMs)) ? Math.max(0, Number(ttlMs)) : POSITIVE_TTL_MS,
-            });
-            return products;
-        } catch {
-            _providerCatalogCache.set(key, {
-                products: null,
-                ts: now(),
-                ttl: Number.isFinite(Number(negativeTtlMs)) ? Math.max(0, Number(negativeTtlMs)) : NEGATIVE_TTL_MS,
-            });
-            return null;
-        } finally {
-            _inFlight.delete(key);
+    if (!fresh && cached) {
+        const age = tsNow - cached.ts;
+        if (age >= 0 && age < cached.ttl) {
+            return cached.products;
         }
-    })();
+        const maxStale = Math.max(cached.ttl, Number(staleTtlMs) || 0);
+        if (cached.products !== null && age >= 0 && age < maxStale) {
+            refresh().catch(() => {});
+            return cached.products;
+        }
+    }
 
-    _inFlight.set(key, promise);
-    return promise;
+    return refresh();
 }
 
 function resolveCountFromCatalog(catalog, cfg) {
@@ -165,6 +185,13 @@ export async function getApiCallStockCount(product, opts = {}) {
     if (!product || product.deliveryMode !== "API_CALL") return null;
     const map = await getApiCallStockCounts([product], opts);
     return map.get(product.id) ?? null;
+}
+
+/**
+ * Làm ấm cache tồn kho live cho các sản phẩm API_CALL ngay khi khởi động.
+ */
+export async function warmApiCallStock(products = [], opts = {}) {
+    return getApiCallStockCounts(products, opts).catch(() => new Map());
 }
 
 /**

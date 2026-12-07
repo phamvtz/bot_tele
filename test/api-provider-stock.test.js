@@ -210,3 +210,58 @@ test("getApiCallStockCount hỗ trợ mrdev Shop API (/api/v1/shop/products, X-A
         await new Promise((r) => server.close(r));
     }
 });
+
+test("getApiCallStockCount dùng stale-while-revalidate sau khi hết TTL tươi và vẫn tôn trọng invalidate", async () => {
+    invalidateApiCallStockCache();
+    let stockValue = 10;
+    let fetches = 0;
+    let fakeNow = 1_000_000;
+
+    const prod = {
+        id: "p-swr",
+        deliveryMode: "API_CALL",
+        payload: JSON.stringify({
+            baseUrl: "https://provider.swr.test",
+            listEndpoint: "/api/v1/products",
+            purchaseEndpoint: "/api/v1/orders",
+            providerProductCode: "SWR_ITEM",
+            idField: "code",
+            stockField: "stock",
+            apiKey: "sk_test",
+        }),
+    };
+
+    const fetchJson = async () => {
+        fetches += 1;
+        return { data: [{ code: "SWR_ITEM", stock: stockValue }] };
+    };
+
+    try {
+        // 1. Cold miss -> fetch đồng bộ
+        const c1 = await getApiCallStockCount(prod, { fetchJson, now: () => fakeNow });
+        assert.equal(c1, 10);
+        assert.equal(fetches, 1);
+
+        // 2. Hết TTL 15s nhưng vẫn trong cửa sổ stale (5 phút) -> trả ngay 10 và refresh nền
+        stockValue = 25;
+        fakeNow += 20_000;
+        const c2 = await getApiCallStockCount(prod, { fetchJson, now: () => fakeNow });
+        assert.equal(c2, 10, "trả giá trị stale ngay lập tức không chặn");
+        await new Promise((r) => setTimeout(r, 20));
+        assert.equal(fetches, 2, "đã refresh nền 1 lần");
+
+        // 3. Lần đọc tiếp theo lấy giá trị mới đã được refresh nền
+        const c3 = await getApiCallStockCount(prod, { fetchJson, now: () => fakeNow });
+        assert.equal(c3, 25);
+        assert.equal(fetches, 2);
+
+        // 4. Sau invalidate -> buộc fetch đồng bộ lại
+        stockValue = 3;
+        invalidateApiCallStockCache(prod);
+        const c4 = await getApiCallStockCount(prod, { fetchJson, now: () => fakeNow });
+        assert.equal(c4, 3);
+        assert.equal(fetches, 3);
+    } finally {
+        invalidateApiCallStockCache();
+    }
+});

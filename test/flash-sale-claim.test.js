@@ -727,3 +727,36 @@ test("flashDiscountAmount âm (dữ liệu lệch) thì kẹp về 0, không tr�
     assert.equal(db._store.sales[0].discountGivenTotal, 0);
     assert.equal(db._store.sales[0].purchasedCount, 1, "vẫn là một lượt mua thật");
 });
+
+test("global flash short-circuit tránh query per-user khi không có ưu đãi sống, và mở lại ngay khi claim", async () => {
+    const { db, mod } = await fresh();
+    let findManyCalls = 0;
+    const origFindMany = db.flashSaleResponse.findMany.bind(db.flashSaleResponse);
+    db.flashSaleResponse.findMany = async (args) => {
+        findManyCalls += 1;
+        return origFindMany(args);
+    };
+
+    // Chưa ai nhận ưu đãi -> global short-circuit trả null/map rỗng với 0 lần findMany per-user
+    assert.equal(await mod.getActiveFlashOffer("u-empty-1", "prod-1", { now: NOW }), null);
+    const batch = await mod.getActiveFlashOffers("u-empty-2", ["prod-1", "prod-2"], { now: NOW });
+    assert.equal(batch.get("prod-1"), null);
+    assert.equal(batch.get("prod-2"), null);
+    assert.equal(findManyCalls, 0);
+
+    // Một user claim ưu đãi -> invalidateFlashOfferCache reset cờ global, user nhận được ưu đãi
+    const claim = await mod.acceptOffer("u-winner", "sale-1", { now: NOW });
+    assert.equal(claim.ok, true);
+    const offer = await mod.getActiveFlashOffer("u-winner", "prod-1", { now: NOW + 1000 });
+    assert.equal(offer?.discountPct, 30);
+
+    // getActiveFlashOffers làm ấm cache dùng chung cho getActiveFlashOffer cùng user+product
+    mod.invalidateFlashOfferCache("u-winner");
+    const callsBeforeBatch = findManyCalls;
+    const warmed = await mod.getActiveFlashOffers("u-winner", ["prod-1"], { now: NOW + 2000 });
+    assert.equal(warmed.get("prod-1")?.discountPct, 30);
+    assert.equal(findManyCalls, callsBeforeBatch + 1);
+    const singleAfterBatch = await mod.getActiveFlashOffer("u-winner", "prod-1", { now: NOW + 2500 });
+    assert.equal(singleAfterBatch?.discountPct, 30);
+    assert.equal(findManyCalls, callsBeforeBatch + 1, "dùng lại cache vừa warm từ getActiveFlashOffers");
+});

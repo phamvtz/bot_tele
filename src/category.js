@@ -14,7 +14,7 @@ import { getApiCallStockCounts } from "./api-provider-stock.js";
 import { hasTrackedStockCount } from "./api-provider.js";
 import { splitCategoriesByVisibility, filterProductsByVisibleCategories } from "./catalog-visibility.js";
 import { iconOf } from "./menu-config.js";
-import { applyFlashToProducts, getActiveFlashOffers } from "./flash-sale.js";
+import { applyFlashToProducts, applyOfferToProduct, getActiveFlashOffers } from "./flash-sale.js";
 
 const CATEGORY_PAGE_SIZE = 50;
 const PRODUCT_PAGE_SIZE = 6;
@@ -188,13 +188,13 @@ export async function renderAllProducts(page = 1, { lang = "vi", telegramId = nu
     const totalPages = Math.max(1, Math.ceil(products.length / ALL_PRODUCTS_PAGE_SIZE));
     const safePage = Math.min(Math.max(Number(page) || 1, 1), totalPages);
     const start = (safePage - 1) * ALL_PRODUCTS_PAGE_SIZE;
-    // Áp flash sale CHỈ cho trang đang hiện — tra cả kho sản phẩm là phí một query lớn
-    // cho những món khách chưa lật tới.
-    const visibleProducts = await withFlashPrices(products.slice(start, start + ALL_PRODUCTS_PAGE_SIZE), { telegramId, isAdmin });
-    const flashById = await flashOffersById(visibleProducts, { telegramId, isAdmin });
-    // Chỉ cần stockById để hiện tồn kho. soldById/emojiById từng được fetch ở đây
-    // nhưng KHÔNG được dùng trong render → bỏ để tiết kiệm 2 query mỗi lần bấm.
-    const stockById = await getStockCounts(visibleProducts);
+    // Áp flash sale CHỈ cho trang đang hiện — chạy song song với getStockCounts.
+    const pageSlice = products.slice(start, start + ALL_PRODUCTS_PAGE_SIZE);
+    const [flashById, stockById] = await Promise.all([
+        flashOffersById(pageSlice, { telegramId, isAdmin }),
+        getStockCounts(pageSlice),
+    ]);
+    const visibleProducts = pageSlice.map((p) => (p ? applyOfferToProduct(p, flashById.get(String(p.id)) || null) : p));
 
     const rows = visibleProducts.map((product) => {
         const pct = Number(flashById.get(product.id)?.discountPct) || 0;
@@ -252,14 +252,15 @@ export async function renderProductsInCategory(categoryId, page = 1, { lang = "v
     const totalPages = Math.max(1, Math.ceil(products.length / PRODUCT_PAGE_SIZE));
     const safePage = Math.min(Math.max(Number(page) || 1, 1), totalPages);
     const start = (safePage - 1) * PRODUCT_PAGE_SIZE;
-    const visibleProducts = await withFlashPrices(products.slice(start, start + PRODUCT_PAGE_SIZE), { telegramId, isAdmin });
+    const pageSlice = products.slice(start, start + PRODUCT_PAGE_SIZE);
     // soldById từng được fetch ở đây nhưng KHÔNG dùng trong render (compactProductLabel
     // chỉ đọc stockById; productsMessage không nhận soldById) → bỏ để tiết kiệm 1 query.
     const [stockById, emojiById, flashById] = await Promise.all([
-        getStockCounts(visibleProducts),
-        getProductEmojis(visibleProducts),
-        flashOffersById(visibleProducts, { telegramId, isAdmin }),
+        getStockCounts(pageSlice),
+        getProductEmojis(pageSlice),
+        flashOffersById(pageSlice, { telegramId, isAdmin }),
     ]);
+    const visibleProducts = pageSlice.map((p) => (p ? applyOfferToProduct(p, flashById.get(String(p.id)) || null) : p));
 
     let text = productsMessage({
         category,

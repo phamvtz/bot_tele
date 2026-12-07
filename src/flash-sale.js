@@ -164,10 +164,44 @@ export async function recordSendMeasurement({ sentCount = 0, elapsedMs = 0 } = {
  * khách vừa bấm Nhận xong bấm Mua vẫn thấy giá gốc trong 5 giây, đúng lúc họ đang
  * kiểm tra xem ưu đãi có thật không.
  */
-const OFFER_CACHE_TTL = 5000;
+const OFFER_CACHE_TTL = 30_000;
+const ANY_ACTIVE_TTL = 30_000;
 const _offerCache = new Map();
+let _anyActiveOfferCache = null;
+
+function offerCacheKey(tg, pid, profileId = null) {
+    return profileId !== null && profileId !== undefined ? `${tg}:${pid}:${profileId}` : `${tg}:${pid}`;
+}
+
+function isOfferCacheHit(hit, now) {
+    if (!hit) return false;
+    if (now < hit.ts || now - hit.ts >= OFFER_CACHE_TTL) return false;
+    if (hit.value?.expiresAt) {
+        const exp = new Date(hit.value.expiresAt).getTime();
+        if (Number.isFinite(exp) && exp <= now) return false;
+    }
+    return true;
+}
+
+async function hasAnyActiveFlashOffer(now) {
+    if (_anyActiveOfferCache && now >= _anyActiveOfferCache.ts && now - _anyActiveOfferCache.ts < ANY_ACTIVE_TTL) {
+        return _anyActiveOfferCache.hasAny;
+    }
+    try {
+        const query = { where: { kind: FLASH_RESPONSE.ACCEPT, expiresAt: { gt: new Date(now) } } };
+        const row = prisma.flashSaleResponse.findFirst
+            ? await prisma.flashSaleResponse.findFirst({ ...query, select: { id: true } })
+            : (await prisma.flashSaleResponse.findMany({ ...query, take: 1 }))?.[0];
+        const hasAny = Boolean(row);
+        _anyActiveOfferCache = { hasAny, ts: now };
+        return hasAny;
+    } catch {
+        return true;
+    }
+}
 
 export function invalidateFlashOfferCache(telegramId) {
+    _anyActiveOfferCache = null;
     if (telegramId === undefined || telegramId === null) { _offerCache.clear(); return; }
     for (const key of _offerCache.keys()) {
         if (key.startsWith(`${telegramId}:`)) _offerCache.delete(key);
@@ -210,10 +244,14 @@ export async function getActiveFlashOffer(telegramId, productId, { now = Date.no
     const pid = String(productId ?? "").trim();
     if (!tg || !pid) return null;
 
-    const pKey = profileId !== null && profileId !== undefined ? String(profileId) : "all";
-    const cacheKey = `${tg}:${pid}:${pKey}`;
+    const cacheKey = offerCacheKey(tg, pid, profileId);
     const hit = _offerCache.get(cacheKey);
-    if (!fresh && hit && now - hit.ts < OFFER_CACHE_TTL) return hit.value;
+    if (!fresh && isOfferCacheHit(hit, now)) return hit.value;
+
+    if (!fresh && !(await hasAnyActiveFlashOffer(now))) {
+        _offerCache.set(cacheKey, { value: null, ts: now });
+        return null;
+    }
 
     let value = null;
     try {
@@ -279,11 +317,19 @@ export async function getActiveFlashOffers(telegramId, productIds, { now = Date.
 
     const missing = [];
     for (const pid of ids) {
-        const hit = _offerCache.get(`${tg}:${pid}`);
-        if (hit && now - hit.ts < OFFER_CACHE_TTL) out.set(pid, hit.value);
+        const hit = _offerCache.get(offerCacheKey(tg, pid, null));
+        if (isOfferCacheHit(hit, now)) out.set(pid, hit.value);
         else missing.push(pid);
     }
     if (!missing.length) return out;
+
+    if (!(await hasAnyActiveFlashOffer(now))) {
+        for (const pid of missing) {
+            _offerCache.set(offerCacheKey(tg, pid, null), { value: null, ts: now });
+            out.set(pid, null);
+        }
+        return out;
+    }
 
     const byProduct = new Map();
     try {
@@ -311,7 +357,7 @@ export async function getActiveFlashOffers(telegramId, productIds, { now = Date.
 
     for (const pid of missing) {
         const value = byProduct.get(pid) || null;
-        _offerCache.set(`${tg}:${pid}`, { value, ts: now });
+        _offerCache.set(offerCacheKey(tg, pid, null), { value, ts: now });
         out.set(pid, value);
     }
     return out;

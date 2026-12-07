@@ -27,10 +27,10 @@ import { registerAdminCommands } from "./admin.js";
 import { deliverOrder } from "./delivery.js";
 import { createBackup, listBackups, scheduleBackups } from "./backup.js";
 import { checkAllStock, autoEnableOnStock } from "./inventory.js";
-import { getApiCallStockCounts } from "./api-provider-stock.js";
+import { getApiCallStockCounts, warmApiCallStock } from "./api-provider-stock.js";
 import { hasTrackedStockCount, isProductInStock } from "./api-provider.js";
 import { splitCategoriesByVisibility, filterProductsByVisibleCategories } from "./catalog-visibility.js";
-import { invalidateCategoryCache } from "./category.js";
+import { invalidateCategoryCache, getActiveCategories } from "./category.js";
 import { initVipLevels, invalidateVipLevelsCache, parseVipLevelUpdate } from "./vip.js";
 import { getProductDisplaySettings, getMenuIcons, getMenuIconIds, warmMenuButtonFlags, iconOf } from "./menu-config.js";
 import { warmShopConfig, getSepayApiKey, getMiniAppUrl } from "./shop-config.js";
@@ -1839,6 +1839,10 @@ async function startRuntimeServices(WEBHOOK_PATH) {
     // đầu tiên hiện sai (theo ENV) so với thứ admin vừa đặt trong panel.
     await warmReferralConfig();
     startUsdVndRateUpdater();
+    getActiveCategories().catch(() => {});
+    prisma.product.findMany({ where: { deliveryMode: "API_CALL", isActive: true } })
+      .then((prods) => warmApiCallStock(prods))
+      .catch(() => {});
 
     // Schedule auto backup (mặc định tắt; chỉ chạy khi AUTO_BACKUP_ENABLED=true)
     if (process.env.AUTO_BACKUP_ENABLED === "true") {

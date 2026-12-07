@@ -1093,14 +1093,24 @@ export function createReferralBotModule({
             );
         });
 
-        // Bảng xếp hạng Đua Top ngày & Toàn thời gian
+        // Bảng xếp hạng Đua Top ngày & Toàn thời gian (cache 60s tránh query nặng mỗi lần bấm)
+        let _lbCache = null;
+        let _lbCacheTs = 0;
+        const LB_CACHE_TTL = 60_000;
         bot.action("REF:LB", async (ctx) => {
             answerCallback(ctx);
-            const [cfg, daily, allTime] = await Promise.all([
-                getReferralConfig(),
-                getDailyReferralLeaderboard({ limit: 10 }),
-                getReferralLeaderboard({ limit: 10 }),
-            ]);
+            let cfg, daily, allTime;
+            if (_lbCache && Date.now() - _lbCacheTs < LB_CACHE_TTL) {
+                ({ cfg, daily, allTime } = _lbCache);
+            } else {
+                [cfg, daily, allTime] = await Promise.all([
+                    getReferralConfig(),
+                    getDailyReferralLeaderboard({ limit: 10 }),
+                    getReferralLeaderboard({ limit: 10 }),
+                ]);
+                _lbCache = { cfg, daily, allTime };
+                _lbCacheTs = Date.now();
+            }
 
             const lines = [`${ic("REF_BTN_LB", "🏆")} <b>BẢNG XẾP HẠNG MỜI BẠN</b>`, DIVIDER];
 
