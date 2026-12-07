@@ -5,6 +5,13 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import QRCode from "qrcode";
 import { createMongoSessionStore } from "./lib/session-store.js";
 import { balanceCache, userCache } from "./lib/cache.js";
+import {
+    safeDeleteBatch,
+    isChatMemberActiveStatus,
+    matchesRequiredGroup,
+    createGroupMemberCache,
+    computeReplyKeyboardVersion,
+} from "./lib/telegram-tuning.js";
 import { prisma } from "./db.js";
 import { t, getLanguages } from "./i18n/index.js";
 import { rateLimitMiddleware } from "./ratelimit.js";
@@ -54,7 +61,7 @@ import { parseReferralStartParam } from "./referral-math.js";
 import { createReferralBotModule } from "./bot-referral.js";
 import { webLoginStore } from "./web-login.js";
 import { signTmaSessionToken } from "./middleware/tmaAuth.js";
-import { renderCategoryList, renderProductsInCategory, renderAllProducts, getHiddenCategoryIds } from "./category.js";
+import { renderCategoryList, renderProductsInCategory, renderAllProducts, getHiddenCategoryIds, invalidateCategoryCache } from "./category.js";
 import { filterProductsByVisibleCategories, isProductHiddenByCategory } from "./catalog-visibility.js";
 import {
     applyFlashToProduct, applyFlashToProducts, applyOfferToProduct, getActiveFlashOffer, invalidateFlashOfferCache,
@@ -182,14 +189,14 @@ export function createBot({ paymentProvider }) {
     // lại (~200-500ms/request). Ở POLLING mode mặc định BẬT cho nhanh; chỉ tắt nếu
     // đặt TELEGRAM_KEEP_ALIVE=false tường minh. Webhook mode giữ mặc định tắt (Windows
     // VPS trước đây hay bị stale socket khi upload multipart).
-    const keepAliveEnv = String(process.env.TELEGRAM_KEEP_ALIVE || "").toLowerCase();
-    const tgKeepAlive = keepAliveEnv === "true" ? true
-        : keepAliveEnv === "false" ? false
-        : !webhookMode; // không set → polling: bật, webhook: tắt
     const configuredFamily = Number(process.env.TELEGRAM_IP_FAMILY || 4);
     const tgFamily = configuredFamily === 6 ? 6 : 4;
     const apiRoot = process.env.TELEGRAM_API_ROOT || "https://api.telegram.org";
     const isHttpApiRoot = apiRoot.startsWith("http://");
+    const keepAliveEnv = String(process.env.TELEGRAM_KEEP_ALIVE || "").toLowerCase();
+    const tgKeepAlive = keepAliveEnv === "true" ? true
+        : keepAliveEnv === "false" ? false
+        : (isHttpApiRoot || !webhookMode); // polling hoặc Local Bot API HTTP: bật keep-alive
     const AgentCtor = isHttpApiRoot ? HttpAgent : HttpsAgent;
     const tgAgent = new AgentCtor({
         keepAlive: tgKeepAlive,
@@ -344,44 +351,48 @@ export function createBot({ paymentProvider }) {
         return getState(chatId).paymentMessages.has(paymentKey);
     };
 
-    const clearPaymentMessages = async (chatId, paymentKey = null) => {
+    const collectPaymentMessageIds = (chatId, paymentKey = null) => {
         const state = getState(chatId);
         const keys = paymentKey ? [paymentKey] : [...state.paymentMessages.keys()];
-        let deleted = 0;
+        const toDelete = [];
 
         for (const key of keys) {
             const ids = state.paymentMessages.get(key);
             if (!ids) continue;
-            const results = await Promise.all([...ids].map((id) => safeDeleteByChat(chatId, id)));
-            results.forEach((ok, i) => {
-                if (ok) deleted += 1;
-                if (state.lastMenuId === [...ids][i]) state.lastMenuId = null;
-            });
+            for (const id of ids) {
+                toDelete.push(id);
+                if (state.lastMenuId === id) state.lastMenuId = null;
+            }
             state.paymentMessages.delete(key);
         }
 
         if (!paymentKey || paymentKey.startsWith("deposit:")) {
             if (state.cryptoDepositCheckMsg?.messageId) {
-                await safeDeleteByChat(chatId, state.cryptoDepositCheckMsg.messageId).catch(() => {});
+                toDelete.push(state.cryptoDepositCheckMsg.messageId);
             }
             state.cryptoDepositCheckMsg = null;
             if (state.bankDepositCheckMsg?.messageId) {
-                await safeDeleteByChat(chatId, state.bankDepositCheckMsg.messageId).catch(() => {});
+                toDelete.push(state.bankDepositCheckMsg.messageId);
             }
             state.bankDepositCheckMsg = null;
         }
         if (!paymentKey || paymentKey.startsWith("order:")) {
             if (state.cryptoOrderCheckMsg?.messageId) {
-                await safeDeleteByChat(chatId, state.cryptoOrderCheckMsg.messageId).catch(() => {});
+                toDelete.push(state.cryptoOrderCheckMsg.messageId);
             }
             state.cryptoOrderCheckMsg = null;
             if (state.bankCheckMsg?.messageId) {
-                await safeDeleteByChat(chatId, state.bankCheckMsg.messageId).catch(() => {});
+                toDelete.push(state.bankCheckMsg.messageId);
             }
             state.bankCheckMsg = null;
         }
 
-        return deleted;
+        return toDelete;
+    };
+
+    const clearPaymentMessages = async (chatId, paymentKey = null) => {
+        const ids = collectPaymentMessageIds(chatId, paymentKey);
+        return safeDeleteBatch(bot.telegram, chatId, ids);
     };
 
     const deleteCurrentCallbackMessage = async (ctx) => {
@@ -411,11 +422,13 @@ export function createBot({ paymentProvider }) {
         const msg = await ctx.reply(text, { parse_mode: "Markdown", ...options });
         state.lastMenuId = msg.message_id;
 
-        // Background cleanup — khong await de khong chan phan hoi
-        clearTemp(ctx).catch(() => {});
-        clearPaymentMessages(chatId).catch(() => {});
-        if (userMsgId) safeDelete(ctx, userMsgId).catch(() => {});
-        if (oldMenuId) safeDelete(ctx, oldMenuId).catch(() => {});
+        const staleIds = [
+            ...state.tempMessages.splice(0),
+            ...collectPaymentMessageIds(chatId),
+            userMsgId,
+            oldMenuId,
+        ];
+        safeDeleteBatch(ctx.telegram, chatId, staleIds).catch(() => {});
 
         return msg;
     };
@@ -445,8 +458,8 @@ export function createBot({ paymentProvider }) {
     // Clear all temp messages (khi quay vá» menu chÃ­nh)
     const clearTemp = async (ctx) => {
         const state = getState(ctx.chat.id);
-        await Promise.all(state.tempMessages.map((id) => safeDelete(ctx, id)));
-        state.tempMessages = [];
+        const ids = state.tempMessages.splice(0);
+        await safeDeleteBatch(ctx.telegram, ctx.chat.id, ids);
     };
 
     const editMenu = async (ctx, text, options = {}) => {
@@ -547,6 +560,21 @@ export function createBot({ paymentProvider }) {
             }
         });
     }
+
+    const REQUIRED_GROUP = process.env.REQUIRED_GROUP || process.env.ORDER_NOTIFY_CHANNEL || "";
+    const REQUIRE_GROUP_JOIN = process.env.REQUIRE_GROUP_JOIN !== "false";
+    const groupMemberCache = createGroupMemberCache();
+
+    // Nhận push real-time từ Telegram khi user vào/rời nhóm/kênh bắt buộc —
+    // đặt TRƯỚC session() và rateLimitMiddleware() để không tốn query Mongo hay đếm spam.
+    bot.on("chat_member", (ctx) => {
+        if (!REQUIRE_GROUP_JOIN || !REQUIRED_GROUP) return;
+        const cm = ctx.chatMember || ctx.update?.chat_member;
+        if (!cm || !matchesRequiredGroup(cm.chat, REQUIRED_GROUP)) return;
+        const uid = cm.new_chat_member?.user?.id;
+        if (!uid) return;
+        groupMemberCache.set(uid, isChatMemberActiveStatus(cm.new_chat_member), { fromPush: true });
+    });
 
     // Session middleware — persistent qua MongoDB. Session vẫn tồn tại sau restart.
     bot.use(session({
@@ -1743,9 +1771,7 @@ export function createBot({ paymentProvider }) {
     // ============================================
     // ONBOARDING GATE — yêu cầu tham gia nhóm/kênh
     // ============================================
-    const REQUIRED_GROUP = process.env.REQUIRED_GROUP || process.env.ORDER_NOTIFY_CHANNEL || "";
     const GROUP_LINK = process.env.REQUIRED_GROUP_URL || process.env.SUPPORT_CHANNEL_URL || "https://t.me/vpluschannelkh";
-    const REQUIRE_GROUP_JOIN = process.env.REQUIRE_GROUP_JOIN !== "false";
     // Mặc định FAIL-CLOSED: nếu bot không kiểm tra được (chưa là admin của nhóm) thì
     // CHẶN, buộc chủ shop phải thêm bot làm admin. Đặt GROUP_GATE_FAILOPEN=true để cho qua.
     const GROUP_GATE_FAILOPEN = process.env.GROUP_GATE_FAILOPEN === "true";
@@ -1754,15 +1780,19 @@ export function createBot({ paymentProvider }) {
     const GROUP_GATE_ADMIN_BYPASS = process.env.GROUP_GATE_ADMIN_BYPASS === "true";
     const ONBOARDING_FLOW_VERSION = 2;
 
-    // Kiểm tra user đã là thành viên nhóm/kênh bắt buộc chưa.
-    const isGroupMember = async (userId) => {
+    // Kiểm tra user đã là thành viên nhóm/kênh bắt buộc chưa (ưu tiên cache từ chat_member push).
+    const isGroupMember = async (userId, { forceFresh = false } = {}) => {
         if (!REQUIRE_GROUP_JOIN || !REQUIRED_GROUP) return true;
         if (GROUP_GATE_ADMIN_BYPASS && isAdmin(userId)) return true;
+        if (!forceFresh) {
+            const cached = groupMemberCache.get(userId);
+            if (cached !== undefined) return cached.isMember;
+        }
         try {
             const member = await bot.telegram.getChatMember(REQUIRED_GROUP, userId);
-            const status = member?.status;
-            if (status === "restricted") return member?.is_member !== false;
-            return ["creator", "administrator", "member"].includes(status);
+            const ok = isChatMemberActiveStatus(member);
+            groupMemberCache.set(userId, ok);
+            return ok;
         } catch (e) {
             console.error(`[group-gate] KHÔNG kiểm tra được thành viên ${REQUIRED_GROUP}: ${e.message}. ` +
                 `Bot PHẢI là ADMIN của nhóm/kênh này. ${GROUP_GATE_FAILOPEN ? "Tạm cho qua (FAILOPEN=true)." : "Đang CHẶN (đặt GROUP_GATE_FAILOPEN=true để cho qua)."}`);
@@ -1925,8 +1955,8 @@ export function createBot({ paymentProvider }) {
             showMainMenu(ctx, { forceNew: true }),
             getUserKeyboard(ctx.from.id, null, lang),
         ]);
-        // Câu ngắn để đính bàn phím dưới — KHÔNG lặp câu chào (đã có trong menu chính).
-        await ctx.reply(userUi(lang).quickMenuReady(ctx.from.first_name), { parse_mode: "HTML", ...replyKbd });
+        // Câu ngắn để đính bàn phím dưới — chỉ gửi khi client chưa có đúng bản mới nhất.
+        await sendReplyKeyboardIfNeeded(ctx, replyKbd, lang, { force: true });
 
         const spLower = String(startParam || "").toLowerCase();
         if (spLower === "key1b") {
@@ -2033,6 +2063,15 @@ export function createBot({ paymentProvider }) {
             return;
         }
 
+        // Kiểm tra push cache trước: user vừa rời kênh bị chặn ngay, còn thành viên đang ở kênh qua 0ms
+        const cachedMember = groupMemberCache.get(ctx.from.id);
+        if (cachedMember?.isMember === false) {
+            if (ctx.session) ctx.session.groupVerifiedAt = 0;
+        } else if (cachedMember?.isMember === true) {
+            if (ctx.session) ctx.session.groupVerifiedAt = Date.now();
+            return next();
+        }
+
         // Đã verify gần đây trong session → cho qua, khỏi gọi API
         const verifiedAt = ctx.session?.groupVerifiedAt || 0;
         if (verifiedAt && Date.now() - verifiedAt < GROUP_VERIFY_TTL) return next();
@@ -2079,6 +2118,29 @@ export function createBot({ paymentProvider }) {
         return product;
     };
     const invalidateProductCache = (productId) => { if (productId) _productCache.delete(productId); else _productCache.clear(); };
+
+    const cacheProductImageFileId = (product, msg) => {
+        if (!product?.id || product.imageFileId || !product.imageUrl) return;
+        const photos = msg?.photo;
+        const fileId = Array.isArray(photos) && photos.length ? photos[photos.length - 1]?.file_id : null;
+        if (!fileId) return;
+        prisma.product.update({
+            where: { id: product.id },
+            data: { imageFileId: fileId },
+        }).then(() => {
+            invalidateProductCache(product.id);
+            invalidateCategoryCache();
+        }).catch(() => {});
+    };
+
+    const sendReplyKeyboardIfNeeded = async (ctx, replyKbd, lang, { force = false } = {}) => {
+        const ver = computeReplyKeyboardVersion(replyKbd);
+        if (!force && ctx.session?.onboarded && ctx.session?.replyKbdVer === ver) {
+            return;
+        }
+        await ctx.reply(userUi(lang).quickMenuReady(ctx.from.first_name), { parse_mode: "HTML", ...replyKbd }).catch(() => {});
+        if (ctx.session) ctx.session.replyKbdVer = ver;
+    };
 
     // Cache icon_overrides setting 5 min (changes only when admin edits icons)
     let _iconOverridesCache = { value: null, ts: 0 };
@@ -2365,21 +2427,21 @@ export function createBot({ paymentProvider }) {
         if (spLower === "key1b") {
             const lang = getLang(ctx);
             const replyKbd = await getUserKeyboard(ctx.from.id, null, lang);
-            await ctx.reply(userUi(lang).quickMenuReady(ctx.from.first_name), { parse_mode: "HTML", ...replyKbd }).catch(() => {});
+            await sendReplyKeyboardIfNeeded(ctx, replyKbd, lang);
             await referralBot.showKey1bIntro(ctx, { edit: false });
             return;
         }
         if (spLower === "apikey") {
             const lang = getLang(ctx);
             const replyKbd = await getUserKeyboard(ctx.from.id, null, lang);
-            await ctx.reply(userUi(lang).quickMenuReady(ctx.from.first_name), { parse_mode: "HTML", ...replyKbd }).catch(() => {});
+            await sendReplyKeyboardIfNeeded(ctx, replyKbd, lang);
             await apikeyShowStore(ctx, { edit: false });
             return;
         }
         if (spLower === "mykey") {
             const lang = getLang(ctx);
             const replyKbd = await getUserKeyboard(ctx.from.id, null, lang);
-            await ctx.reply(userUi(lang).quickMenuReady(ctx.from.first_name), { parse_mode: "HTML", ...replyKbd }).catch(() => {});
+            await sendReplyKeyboardIfNeeded(ctx, replyKbd, lang);
             const { text, kb } = await buildMyKeysScreen(ctx);
             await sendMenu(ctx, text, { parse_mode: "HTML", disable_web_page_preview: true, ...kb });
             return;
@@ -2387,7 +2449,7 @@ export function createBot({ paymentProvider }) {
         if (spLower === "ref") {
             const lang = getLang(ctx);
             const replyKbd = await getUserKeyboard(ctx.from.id, null, lang);
-            await ctx.reply(userUi(lang).quickMenuReady(ctx.from.first_name), { parse_mode: "HTML", ...replyKbd }).catch(() => {});
+            await sendReplyKeyboardIfNeeded(ctx, replyKbd, lang);
             await referralBot.showReferralMenu(ctx, { edit: false });
             return;
         }
@@ -2398,7 +2460,7 @@ export function createBot({ paymentProvider }) {
                 getBalance(ctx.from.id),
                 getDepositPresets(),
             ]);
-            await ctx.reply(userUi(lang).quickMenuReady(ctx.from.first_name), { parse_mode: "HTML", ...replyKbd }).catch(() => {});
+            await sendReplyKeyboardIfNeeded(ctx, replyKbd, lang);
             await sendMenu(ctx, walletMessage(balance, { lang }), {
                 parse_mode: "HTML",
                 ...buildWalletKeyboard(presets, { lang }),
@@ -2408,7 +2470,7 @@ export function createBot({ paymentProvider }) {
         if (startParam?.startsWith("weblogin_")) {
             const lang = getLang(ctx);
             const replyKbd = await getUserKeyboard(ctx.from.id, null, lang);
-            await ctx.reply(userUi(lang).quickMenuReady(ctx.from.first_name), { parse_mode: "HTML", ...replyKbd }).catch(() => {});
+            await sendReplyKeyboardIfNeeded(ctx, replyKbd, lang);
             await handleWebLoginStartParam(ctx, startParam.slice("weblogin_".length));
             return;
         }
@@ -2417,7 +2479,7 @@ export function createBot({ paymentProvider }) {
             const saleId = startParam.slice("flash_".length);
             const lang = getLang(ctx);
             const replyKbd = await getUserKeyboard(ctx.from.id, null, lang);
-            await ctx.reply(userUi(lang).quickMenuReady(ctx.from.first_name), { parse_mode: "HTML", ...replyKbd }).catch(() => {});
+            await sendReplyKeyboardIfNeeded(ctx, replyKbd, lang);
             await navigateToFlashSale(ctx, saleId, { edit: false });
             return;
         }
@@ -2430,14 +2492,14 @@ export function createBot({ paymentProvider }) {
             if (product && (product.code === "__API_KEY__" || product.deliveryMode === "API_KEY")) {
                 const lang = getLang(ctx);
                 const replyKbd = await getUserKeyboard(ctx.from.id, null, lang);
-                await ctx.reply(userUi(lang).quickMenuReady(ctx.from.first_name), { parse_mode: "HTML", ...replyKbd });
+                await sendReplyKeyboardIfNeeded(ctx, replyKbd, lang);
                 await apikeyShowStore(ctx, { edit: false });
                 return;
             }
             if (await isProductSellable(product)) {
                 const lang = getLang(ctx);
                 const replyKbd = await getUserKeyboard(ctx.from.id, null, lang);
-                await ctx.reply(userUi(lang).quickMenuReady(ctx.from.first_name), { parse_mode: "HTML", ...replyKbd });
+                await sendReplyKeyboardIfNeeded(ctx, replyKbd, lang);
                 const [stockCount, soldCount, iconSetting2] = await Promise.all([
                     getProductLiveStock(product),
                     getCachedSoldCount(product.id),
@@ -2459,6 +2521,7 @@ export function createBot({ paymentProvider }) {
                         const caption = text.length > 1024 ? text.slice(0, 1021) + "..." : text;
                         const msg = await ctx.replyWithPhoto(imageSource2, { caption, parse_mode: "HTML", ...keyboard });
                         getState(ctx.chat.id).lastMenuId = msg.message_id;
+                        cacheProductImageFileId(product, msg);
                         return;
                     } catch {}
                 }
@@ -2473,16 +2536,17 @@ export function createBot({ paymentProvider }) {
             }
         }
 
-        // Dọn tin cũ chạy nền — không bắt user đợi 4 round-trip xóa trước khi thấy menu.
-        clearTemp(ctx).catch(() => {});
-        clearPaymentMessages(ctx.chat.id).catch(() => {});
+        // Dọn tin cũ chạy nền bằng 1 call deleteMessages — không bắt user đợi 4 round-trip xóa trước khi thấy menu.
         const state = getState(ctx.chat.id);
-        if (state.lastMenuId) {
-            const oldId = state.lastMenuId;
-            state.lastMenuId = null;
-            safeDelete(ctx, oldId).catch(() => {});
-        }
-        if (ctx.message?.message_id) safeDelete(ctx, ctx.message.message_id).catch(() => {});
+        const oldMenuId = state.lastMenuId || null;
+        state.lastMenuId = null;
+        const staleStartIds = [
+            ...state.tempMessages.splice(0),
+            ...collectPaymentMessageIds(ctx.chat.id),
+            oldMenuId,
+            ctx.message?.message_id,
+        ];
+        safeDeleteBatch(ctx.telegram, ctx.chat.id, staleStartIds).catch(() => {});
 
         const lang = getLang(ctx);
         // Song song: getUserKeyboard (1 query DB) không phụ thuộc showMainMenu.
@@ -2490,10 +2554,8 @@ export function createBot({ paymentProvider }) {
             showMainMenu(ctx),
             getUserKeyboard(ctx.from.id, null, lang),
         ]);
-        // Tin thứ 2 chỉ để đính reply keyboard (bàn phím dưới) — Telegram không cho gắn
-        // cả inline + reply keyboard vào 1 tin. Dùng câu NGẮN, KHÔNG lặp lại câu chào
-        // (câu chào đã nằm trong menu chính ở trên) để tránh hiện xin chào 2 lần.
-        await ctx.reply(userUi(lang).quickMenuReady(ctx.from.first_name), { parse_mode: "HTML", ...replyKbd });
+        // Bỏ tin thứ 2 nếu khách đã có đúng ReplyKeyboard hiện tại (giảm ~50% thời gian /start).
+        await sendReplyKeyboardIfNeeded(ctx, replyKbd, lang);
     });
 
     bot.action(/^WEBLOGIN_(OK|NO):([A-Za-z0-9_-]{12,48})$/, async (ctx) => {
@@ -2746,6 +2808,7 @@ export function createBot({ paymentProvider }) {
         );
         const replyKbd = await getUserKeyboard(ctx.from.id, null, newLang);
         await ctx.reply(t("languageChanged", newLang), { parse_mode: "HTML", ...replyKbd }).catch(() => {});
+        if (ctx.session) ctx.session.replyKbdVer = computeReplyKeyboardVersion(replyKbd);
     });
 
     // Onboarding: chọn ngôn ngữ lần đầu → chuyển sang cổng tham gia nhóm.
@@ -2780,7 +2843,8 @@ export function createBot({ paymentProvider }) {
     // Onboarding: kiểm tra đã tham gia nhóm chưa.
     bot.action("VERIFY_JOIN", async (ctx) => {
         const lang = getLang(ctx);
-        if (!(await isGroupMember(ctx.from.id))) {
+        const alreadyPushedIn = groupMemberCache.get(ctx.from.id)?.isMember === true;
+        if (!alreadyPushedIn && !(await isGroupMember(ctx.from.id, { forceFresh: true }))) {
             return ctx.answerCbQuery(t("notJoinedYet", lang), { show_alert: true }).catch(() => {});
         }
         // answerCbQuery + xoá tin cổng chạy nền: cả hai không ảnh hưởng nội dung
@@ -5362,7 +5426,6 @@ ${lines.join("\n\n")}`, {
     };
 
     async function showProductDetail(ctx, productId, quantity = 1) {
-        sendChatAction(ctx, "typing");
         const lang = getLang(ctx);
         const uiText = userUi(lang);
         const product = await getCachedProduct(productId);
@@ -5428,33 +5491,39 @@ ${lines.join("\n\n")}`, {
         if (imageSource) {
             const isPhotoMsg = !!(ctx.callbackQuery?.message?.photo?.length);
             if (isPhotoMsg) {
+                const caption = text.length > 1024 ? text.slice(0, 1021) + "..." : text;
                 try {
-                    const caption = text.length > 1024 ? text.slice(0, 1021) + "..." : text;
-                    await ctx.editMessageCaption(caption, { parse_mode: "HTML", ...keyboard });
+                    const edited = await ctx.editMessageMedia(
+                        { type: "photo", media: imageSource, caption, parse_mode: "HTML" },
+                        keyboard,
+                    );
+                    cacheProductImageFileId(product, edited);
                 } catch (e) {
                     if (!e.message?.includes("message is not modified")) {
-                        await editMenu(ctx, text, keyboard);
+                        try {
+                            await ctx.editMessageCaption(caption, { parse_mode: "HTML", ...keyboard });
+                        } catch (e2) {
+                            if (!e2.message?.includes("message is not modified")) {
+                                await editMenu(ctx, text, keyboard);
+                            }
+                        }
                     }
                 }
             } else {
-                // GỬI ẢNH TRƯỚC, dọn tin cũ CHẠY NỀN. Trước đây await tuần tự 3 lệnh
-                // xoá (tin callback + menu cũ + tin tạm) rồi mới gửi ảnh — mỗi lệnh là
-                // một round-trip tới Telegram (~160ms từ VPS Singapore, ~480ms nếu
-                // socket nguội), tức khách chờ ~0.5-1.5s nhìn màn hình đứng yên trước
-                // khi sản phẩm hiện ra. sendMenu() đã dùng đúng thứ tự này từ trước.
+                // GỬI ẢNH TRƯỚC, dọn tin cũ CHẠY NỀN bằng 1 call deleteMessages.
                 const state = getState(ctx.chat.id);
-                const staleIds = [ctx.callbackQuery?.message?.message_id, state.lastMenuId]
-                    .filter((id) => id);
+                const staleIds = [
+                    ctx.callbackQuery?.message?.message_id,
+                    state.lastMenuId,
+                    ...state.tempMessages.splice(0),
+                ];
                 state.lastMenuId = null;
-                const cleanupStale = () => {
-                    for (const id of new Set(staleIds)) safeDelete(ctx, id).catch(() => {});
-                    clearTemp(ctx).catch(() => {});
-                };
                 try {
                     const caption = text.length > 1024 ? text.slice(0, 1021) + "..." : text;
                     const msg = await ctx.replyWithPhoto(imageSource, { caption, parse_mode: "HTML", ...keyboard });
                     state.lastMenuId = msg.message_id;
-                    cleanupStale();
+                    cacheProductImageFileId(product, msg);
+                    safeDeleteBatch(ctx.telegram, ctx.chat.id, staleIds).catch(() => {});
                 } catch {
                     // Gửi ảnh hỏng → quay về sửa tin cũ, nên KHÔNG xoá nó đi.
                     state.lastMenuId = ctx.callbackQuery?.message?.message_id || null;
@@ -5481,7 +5550,6 @@ ${lines.join("\n\n")}`, {
     // Show categories
     bot.action("LIST_PRODUCTS", async (ctx) => {
         await answerCallback(ctx);
-        sendChatAction(ctx, "typing");
         const ui = await renderCategoryList(1, { lang: getLang(ctx) });
 
         await editMenu(ctx, ui.text, ui.keyboard);
@@ -5489,7 +5557,6 @@ ${lines.join("\n\n")}`, {
 
     bot.action(/^category_page:(\d+)$/i, async (ctx) => {
         await answerCallback(ctx);
-        sendChatAction(ctx, "typing");
         const ui = await renderCategoryList(Number(ctx.match[1]), { lang: getLang(ctx) });
         await editMenu(ctx, ui.text, ui.keyboard);
     });
@@ -5500,11 +5567,13 @@ ${lines.join("\n\n")}`, {
     });
 
     bot.hears("❌ Đóng", async (ctx) => {
+        if (ctx.session) ctx.session.replyKbdVer = null;
         try { await ctx.deleteMessage(); } catch {}
         await ctx.reply("Đã đóng menu. Gõ /start hoặc /menu để mở lại.", Markup.removeKeyboard());
     });
 
     bot.hears(/^.{0,5}\s?Ẩn menu$/u, async (ctx) => {
+        if (ctx.session) ctx.session.replyKbdVer = null;
         try { await ctx.deleteMessage(); } catch {}
         await ctx.reply("Đã ẩn menu. Gõ /start hoặc /menu để mở lại.", Markup.removeKeyboard());
     });
@@ -5512,11 +5581,22 @@ ${lines.join("\n\n")}`, {
     // Show products in category
     bot.action(/^(?:CATEGORY:|category:)(.+)$/i, async (ctx) => {
         await answerCallback(ctx);
-        sendChatAction(ctx, "typing");
         const categoryId = ctx.match[1];
         const ui = await renderProductsInCategory(categoryId, 1, { lang: getLang(ctx), ...flashCtx(ctx) });
 
         if (ui.imageFileId) {
+            if (ctx.callbackQuery?.message?.photo?.length) {
+                try {
+                    await ctx.editMessageMedia(
+                        { type: "photo", media: ui.imageFileId, caption: ui.text, parse_mode: "HTML" },
+                        ui.keyboard,
+                    );
+                    getState(ctx.chat.id).lastMenuId = ctx.callbackQuery.message.message_id;
+                    return;
+                } catch (e) {
+                    if (e.message?.includes("message is not modified")) return;
+                }
+            }
             // Xoá menu cũ chạy nền rồi gửi ảnh ngay — không bắt user đợi round-trip
             // xoá xong mới thấy nội dung mới.
             const state = getState(ctx.chat.id);
@@ -5543,7 +5623,6 @@ ${lines.join("\n\n")}`, {
 
     bot.action(/^products:(.+):(\d+)$/i, async (ctx) => {
         await answerCallback(ctx);
-        sendChatAction(ctx, "typing");
         const categoryId = ctx.match[1];
         const page = Number(ctx.match[2]);
         const ui = await renderProductsInCategory(categoryId, page, { lang: getLang(ctx), ...flashCtx(ctx) });

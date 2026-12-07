@@ -22,6 +22,7 @@ import { createServer as createHttpsServer } from "https";
 import prisma from "./lib/prisma.js";
 import { waitForDB, startKeepAlive } from "./lib/db.js";
 import { ensureIndexes } from "./lib/indexes.js";
+import { ALLOWED_UPDATES, deriveWebhookSecretToken, createConcurrentUpdateDispatcher } from "./lib/telegram-tuning.js";
 import { createBot } from "./bot.js";
 import { registerAdminCommands } from "./admin.js";
 import { deliverOrder } from "./delivery.js";
@@ -180,6 +181,22 @@ async function retryTelegramStartup(label, fn, attempts = TELEGRAM_STARTUP_RETRI
  * retry đó chạy NỀN thay vì chặn phần khởi động còn lại.
  */
 function launchBotPollingInBackground(label = "polling launch") {
+  if (!bot._concurrentPollingInstalled) {
+    const origHandleUpdate = bot.handleUpdate.bind(bot);
+    const dispatcher = createConcurrentUpdateDispatcher((u) => origHandleUpdate(u), {
+      maxConcurrent: Number(process.env.BOT_MAX_CONCURRENT_UPDATES) || 64,
+      onError: (err) => console.error("[bot] update error:", getErrorMessage(err)),
+    });
+    bot.handleUpdate = (update, webhookResponse) => {
+      if (webhookResponse !== undefined) return origHandleUpdate(update, webhookResponse);
+      return dispatcher.dispatch(update);
+    };
+    const origStartPolling = bot.startPolling.bind(bot);
+    bot.startPolling = (allowedUpdates) => origStartPolling(
+      Array.isArray(allowedUpdates) && allowedUpdates.length ? allowedUpdates : ALLOWED_UPDATES
+    );
+    bot._concurrentPollingInstalled = true;
+  }
   retryTelegramStartup(label, () => bot.launch()).catch((e) => {
     console.error(`❌ Bot ${label} stopped with error:`, getErrorMessage(e));
     sendLog("ERROR", `❌ Bot polling dừng vì lỗi: ${getErrorMessage(e)}`);
@@ -1705,7 +1722,17 @@ async function startRuntimeServices(WEBHOOK_PATH) {
 
     if (isWebhookMode()) {
       const webhookUrl = `${process.env.WEBHOOK_URL.replace(/\/$/, "")}${WEBHOOK_PATH}`;
-      const webhookOptions = { drop_pending_updates: true };
+      const webhookSecretToken = deriveWebhookSecretToken(
+        process.env.BOT_TOKEN || process.env.TELEGRAM_BOT_TOKEN || "",
+        process.env.WEBHOOK_SECRET_TOKEN || "",
+      );
+      const maxConnections = Math.min(100000, Math.max(1, Number(process.env.WEBHOOK_MAX_CONNECTIONS) || 100));
+      const webhookOptions = {
+        drop_pending_updates: true,
+        allowed_updates: ALLOWED_UPDATES,
+        max_connections: maxConnections,
+        ...(webhookSecretToken ? { secret_token: webhookSecretToken } : {}),
+      };
       if (process.env.WEBHOOK_CERT_PATH) {
         try {
           webhookOptions.certificate = { source: readFileSync(process.env.WEBHOOK_CERT_PATH) };
@@ -1713,7 +1740,7 @@ async function startRuntimeServices(WEBHOOK_PATH) {
       }
       try {
         await retryTelegramStartup("setWebhook", () => bot.telegram.setWebhook(webhookUrl, webhookOptions));
-        console.log(`🤖 Bot webhook mode: ${webhookUrl}`);
+        console.log(`🤖 Bot webhook mode: ${webhookUrl} (max_connections=${maxConnections})`);
       } catch (e) {
         if (process.env.WEBHOOK_FALLBACK_POLLING === "false") throw e;
         console.warn(`⚠️ Webhook setup failed, falling back to polling: ${getErrorMessage(e)}`);
@@ -1729,10 +1756,8 @@ async function startRuntimeServices(WEBHOOK_PATH) {
     console.log(`🤖 Bot launched successfully! @${me.username || me.first_name || me.id}`);
     sendLog("SYSTEM", `🤖 Bot launched successfully! @${me.username || me.first_name || me.id}`);
 
-    // Set up command menu for all users (priority order)
-    // First delete old commands to force refresh
+    // Set up command menu for all users (setMyCommands replaces default commands directly)
     try {
-      await retryTelegramStartup("delete user commands", () => bot.telegram.deleteMyCommands(), 3);
       await retryTelegramStartup("set user commands", () => bot.telegram.setMyCommands([
         { command: "start", description: "Bắt đầu / Mở menu chính" },
         { command: "menu", description: "Mở menu shop" },
@@ -1899,7 +1924,11 @@ async function start() {
     // Webhook mode: đăng ký handler trước khi listen
     const WEBHOOK_PATH = `/bot${process.env.BOT_TOKEN?.slice(-10).replace(/[^a-z0-9]/gi, "")}`;
     if (isWebhookMode()) {
-      app.use(WEBHOOK_PATH, bot.webhookCallback('/'));
+      const webhookSecretToken = deriveWebhookSecretToken(
+        process.env.BOT_TOKEN || process.env.TELEGRAM_BOT_TOKEN || "",
+        process.env.WEBHOOK_SECRET_TOKEN || "",
+      );
+      app.use(WEBHOOK_PATH, bot.webhookCallback('/', webhookSecretToken ? { secretToken: webhookSecretToken } : {}));
       console.log(`🔗 Webhook path registered: ${WEBHOOK_PATH}`);
     }
 
