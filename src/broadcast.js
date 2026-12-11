@@ -8,6 +8,7 @@ import { renderTelegramEmoji } from "./bot-ui/format.js";
 import { isOrderNotificationMuted } from "./order-notifications.js";
 import { formatTokens } from "./apikey-pricing.js";
 import { getProfiles } from "./gpt2api.js";
+import { getProductTranslations, normalizeLangCode, resolveProductCopy } from "./product-i18n.js";
 
 /**
  * Broadcast Module
@@ -211,6 +212,34 @@ function configuredActionButton(action, label, target, icons = null, iconIds = n
     };
 }
 
+const STOCK_BROADCAST_COPY = {
+    vi: {
+        title: "Kho hàng vừa được bổ sung!",
+        added: "Thêm:",
+        currentStock: "Tồn kho hiện tại:",
+        buyNow: "Mua ngay",
+        mute: "Tắt thông báo 1 ngày",
+    },
+    en: {
+        title: "Stock just replenished!",
+        added: "Added:",
+        currentStock: "In stock:",
+        buyNow: "Buy now",
+        mute: "Mute for 1 day",
+    },
+    zh: {
+        title: "库存已补充！",
+        added: "新增：",
+        currentStock: "当前库存：",
+        buyNow: "立即购买",
+        mute: "静音一天",
+    },
+};
+
+function stockBroadcastCopy(lang = "vi") {
+    return STOCK_BROADCAST_COPY[normalizeLangCode(lang)] || STOCK_BROADCAST_COPY.vi;
+}
+
 export async function broadcastStockNotify(
     bot,
     productName,
@@ -226,34 +255,51 @@ export async function broadcastStockNotify(
     }
     const shopUrl = botUsername ? `https://t.me/${botUsername}?start=product_${productId}` : null;
 
-    const [[menuIcons, menuIconIds], users] = await Promise.all([
+    const now = Date.now();
+    const [[menuIcons, menuIconIds, productTranslations], users] = await Promise.all([
         Promise.all([
             getMenuIcons().catch(() => ({})),
             getMenuIconIds().catch(() => ({})),
+            getProductTranslations({ prisma }).catch(() => ({})),
         ]),
         prisma.user.findMany({
             where: { isBlocked: false },
-            select: { telegramId: true },
+            select: { telegramId: true, notifyMutedUntil: true, language: true },
         }),
     ]);
 
-    const safeName = escapeHtml(productName);
     const addedValue = showPlus ? `+${addedCount}` : `${addedCount}`;
     const addedSuffix = unitLabel ? ` ${escapeHtml(unitLabel)}` : "";
-    // Dùng bộ key riêng nhóm "Nhập kho" + broadcastIcon để render cả custom emoji (<tg-emoji>)
-    // lẫn emoji thường khi CUSTOM_EMOJI_ICONS bật.
-    const text = `${broadcastIcon("RESTOCK_TITLE", menuIcons, menuIconIds)} <b>Kho hàng vừa được bổ sung!</b>\n\n`
-        + `${broadcastIcon("RESTOCK_PRODUCT", menuIcons, menuIconIds)} <b>${safeName}</b>\n`
-        + `${broadcastIcon("RESTOCK_ADDED", menuIcons, menuIconIds)} Thêm: <b>${addedValue}</b>${addedSuffix}\n`
-        + `${broadcastIcon("RESTOCK_TOTAL", menuIcons, menuIconIds)} Tồn kho hiện tại: <b>${currentStock}</b>`;
+    const payloadByLang = new Map();
+    const buildPayloadForLang = (rawLang) => {
+        const normLang = normalizeLangCode(rawLang);
+        if (payloadByLang.has(normLang)) return payloadByLang.get(normLang);
 
-    const replyMarkup = shopUrl
-        ? {
-            inline_keyboard: [[
-                configuredActionButton("LIST_PRODUCTS", "Mua ngay", { url: shopUrl }, menuIcons, menuIconIds),
-            ]],
-        }
-        : undefined;
+        const copy = stockBroadcastCopy(normLang);
+        const localizedName = resolveProductCopy(
+            { id: productId, name: productName },
+            normLang,
+            productTranslations,
+        ).name || productName;
+        const safeName = escapeHtml(localizedName);
+
+        // Dùng bộ key riêng nhóm "Nhập kho" + broadcastIcon để render cả custom emoji (<tg-emoji>)
+        // lẫn emoji thường khi CUSTOM_EMOJI_ICONS bật.
+        const text = `${broadcastIcon("RESTOCK_TITLE", menuIcons, menuIconIds)} <b>${copy.title}</b>\n\n`
+            + `${broadcastIcon("RESTOCK_PRODUCT", menuIcons, menuIconIds)} <b>${safeName}</b>\n`
+            + `${broadcastIcon("RESTOCK_ADDED", menuIcons, menuIconIds)} ${copy.added} <b>${addedValue}</b>${addedSuffix}\n`
+            + `${broadcastIcon("RESTOCK_TOTAL", menuIcons, menuIconIds)} ${copy.currentStock} <b>${currentStock}</b>`;
+
+        const replyMarkup = {
+            inline_keyboard: [
+                ...(shopUrl ? [[configuredActionButton("LIST_PRODUCTS", copy.buyNow, { url: shopUrl }, menuIcons, menuIconIds)]] : []),
+                [configuredActionButton("MUTE_NOTIFY", copy.mute, { callback_data: "MUTE_STOCK_NOTIFY" }, menuIcons, menuIconIds)],
+            ],
+        };
+        const built = { text, replyMarkup };
+        payloadByLang.set(normLang, built);
+        return built;
+    };
 
     // Đường dẫn local tương đối ("/uploads/...") không phải URL/file_id hợp lệ của Telegram.
     let usableImage = imageSource && !String(imageSource).trim().startsWith("/") ? imageSource : null;
@@ -261,9 +307,10 @@ export async function broadcastStockNotify(
 
     let sentCount = 0;
     let failCount = 0;
+    let skippedMuted = 0;
     let firstError = null;
 
-    const deliverOne = async (telegramId) => {
+    const deliverOne = async (telegramId, { text, replyMarkup }) => {
         if (usableImage) {
             try {
                 await bot.telegram.sendPhoto(telegramId, usableImage, {
@@ -288,8 +335,13 @@ export async function broadcastStockNotify(
     };
 
     for (const user of users) {
+        if (isOrderNotificationMuted(user.notifyMutedUntil, now)) {
+            skippedMuted++;
+            continue;
+        }
+        const payload = buildPayloadForLang(user.language);
         try {
-            await deliverOne(user.telegramId);
+            await deliverOne(user.telegramId, payload);
             sentCount++;
             await sleep(50);
         } catch (error) {
@@ -298,7 +350,7 @@ export async function broadcastStockNotify(
                 const retryAfter = (error.parameters?.retry_after || 5) * 1000;
                 await sleep(retryAfter);
                 try {
-                    await deliverOne(user.telegramId);
+                    await deliverOne(user.telegramId, payload);
                     sentCount++;
                 } catch (_) { failCount++; }
                 continue;
@@ -307,14 +359,14 @@ export async function broadcastStockNotify(
                 await prisma.user.update({
                     where: { telegramId: user.telegramId },
                     data: { isBlocked: true },
-                });
+                }).catch(() => {});
             }
             failCount++;
         }
     }
 
-    console.log(`[broadcastStockNotify] Xong: sent=${sentCount} fail=${failCount}${firstError ? ` firstError=${firstError.message}` : ""}`);
-    return { sentCount, failCount, total: users.length };
+    console.log(`[broadcastStockNotify] Xong: sent=${sentCount} fail=${failCount} muted=${skippedMuted}${firstError ? ` firstError=${firstError.message}` : ""}`);
+    return { sentCount, failCount, skippedMuted, total: users.length };
 }
 
 /**

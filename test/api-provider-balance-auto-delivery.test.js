@@ -263,12 +263,13 @@ test("TeleShop: hết số dư báo admin + giữ đơn chờ, bỏ qua khi chư
                 deliveryWaitReason: null,
                 providerBalanceAtFailure: null,
             };
+            const baseNow = Date.now();
             const db = makeFakeDb({
                 products: [product],
                 orders: [
-                    { ...baseOrder, id: "6b127a72aed8c30f362d0a6e", quantity: 16, finalAmount: 115200, createdAt: new Date("2026-12-04T08:31:46Z") },
-                    { ...baseOrder, id: "6b127aeeaed8c30f362d0a70", quantity: 10, finalAmount: 72000, createdAt: new Date("2026-12-04T08:33:50Z") },
-                    { ...baseOrder, id: "6b1282bbaed8c30f362d0a7d", quantity: 9, finalAmount: 64800, createdAt: new Date("2026-12-04T09:07:07Z") },
+                    { ...baseOrder, id: "6b127a72aed8c30f362d0a6e", quantity: 16, finalAmount: 115200, createdAt: new Date(baseNow - 3600_000) },
+                    { ...baseOrder, id: "6b127aeeaed8c30f362d0a70", quantity: 10, finalAmount: 72000, createdAt: new Date(baseNow - 3400_000) },
+                    { ...baseOrder, id: "6b1282bbaed8c30f362d0a7d", quantity: 9, finalAmount: 64800, createdAt: new Date(baseNow - 1800_000) },
                 ],
                 providersSetting: [{ id: "prov-1", name: "TeleShop (ShopMail247)", baseUrl }],
             });

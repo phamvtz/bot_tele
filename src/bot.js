@@ -2873,13 +2873,29 @@ export function createBot({ paymentProvider }) {
         await finishOnboarding(ctx);
     });
 
-    // Tắt thông báo "đơn hàng mới" trong 24 giờ.
-    bot.action("MUTE_ORDER_NOTIFY", async (ctx) => {
+    // Tắt thông báo "đơn hàng mới" / "bổ sung kho" trong 24 giờ.
+    bot.action(["MUTE_ORDER_NOTIFY", "MUTE_STOCK_NOTIFY"], async (ctx) => {
         const lang = getLang(ctx);
+        const isStock = ctx.match?.[0] === "MUTE_STOCK_NOTIFY";
         const copies = {
-            vi: { ok: `${iconOf("MUTE_NOTIFY")} Đã ẩn thông báo đơn mới trong 24 giờ.`, fail: "Không thể tắt thông báo lúc này, vui lòng thử lại." },
-            en: { ok: `${iconOf("MUTE_NOTIFY")} New-order notifications are muted for 24 hours.`, fail: "Could not mute notifications. Please try again." },
-            zh: { ok: `${iconOf("MUTE_NOTIFY")} 新订单通知已静音24小时。`, fail: "暂时无法静音通知，请重试。" },
+            vi: {
+                ok: isStock
+                    ? `${iconOf("MUTE_NOTIFY")} Đã tắt thông báo nhập kho & tin mới trong 24 giờ.`
+                    : `${iconOf("MUTE_NOTIFY")} Đã ẩn thông báo đơn mới trong 24 giờ.`,
+                fail: "Không thể tắt thông báo lúc này, vui lòng thử lại.",
+            },
+            en: {
+                ok: isStock
+                    ? `${iconOf("MUTE_NOTIFY")} Restock & shop alerts are muted for 24 hours.`
+                    : `${iconOf("MUTE_NOTIFY")} New-order notifications are muted for 24 hours.`,
+                fail: "Could not mute notifications. Please try again.",
+            },
+            zh: {
+                ok: isStock
+                    ? `${iconOf("MUTE_NOTIFY")} 补货与商店通知已静音24小时。`
+                    : `${iconOf("MUTE_NOTIFY")} 新订单通知已静音24小时。`,
+                fail: "暂时无法静音通知，请重试。",
+            },
         };
         const copy = copies[lang] || copies.vi;
         const until = getOrderNotificationMutedUntil("muted_24h");
