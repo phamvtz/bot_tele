@@ -9,6 +9,7 @@ import {
 } from "../lib/format.js";
 import { hapticImpact, hapticNotify, openTelegramUrl } from "../lib/telegram.js";
 import { tr } from "../lib/i18n.js";
+import { getLocalizedProductCopy, sheetTr } from "../lib/productI18n.js";
 import { useToast } from "./Toast.jsx";
 
 export default function ProductDetailSheet({
@@ -74,6 +75,7 @@ export default function ProductDetailSheet({
 
   if (!product) return null;
 
+  const pCopy = getLocalizedProductCopy(product, lang);
   const iconUrl = resolveProductIconUrl(product);
   const soldCount = Math.max(0, Number(product.soldCount) || 0);
   const rate = shop?.usdVndRate || 26500;
@@ -108,7 +110,7 @@ export default function ProductDetailSheet({
         onOrderDelivered?.({
           orderId: res.orderId,
           shortId: res.shortId,
-          title: res.productName || product.name,
+          title: pCopy.name || res.productName,
           deliveryContent: res.deliveryContent,
           customerDmSkipped: res.customerDmSkipped,
           newBalance: res.newBalance,
@@ -118,7 +120,7 @@ export default function ProductDetailSheet({
           mode: "order",
           targetId: res.orderId,
           shortId: res.shortId,
-          title: `${product.name} × ${qty}`,
+          title: `${pCopy.name} × ${qty}`,
           amountVnd: res.finalAmountVnd,
           payment: res.payment,
         });
@@ -143,7 +145,7 @@ export default function ProductDetailSheet({
           <div className="flex items-center gap-3.5 min-w-0">
             <div className="w-12 h-12 rounded-2xl bg-elevated border border-white/[0.08] flex items-center justify-center shrink-0 overflow-hidden">
               {iconUrl ? (
-                <img src={iconUrl} alt={product.name} className="w-7 h-7 object-contain" />
+                <img src={iconUrl} alt={pCopy.name} className="w-7 h-7 object-contain" />
               ) : (
                 <span className="font-mono text-[13px] font-semibold text-zinc-300">
                   {getProductMonogram(product)}
@@ -176,13 +178,13 @@ export default function ProductDetailSheet({
                 )}
               </div>
               <h3 className="text-[17px] font-semibold tracking-[-0.02em] text-zinc-100 leading-snug">
-                {product.name}
+                {pCopy.name}
               </h3>
             </div>
           </div>
           <button
             type="button"
-            aria-label="Đóng"
+            aria-label="Close"
             onClick={onClose}
             className="w-9 h-9 rounded-full bg-elevated text-zinc-400 hover:text-zinc-100 flex items-center justify-center shrink-0"
           >
@@ -191,9 +193,9 @@ export default function ProductDetailSheet({
         </div>
 
         {/* Mô tả / Lưu ý */}
-        {(product.description || product.note) && (
+        {(pCopy.description || pCopy.note) && (
           <div className="mb-4 rounded-2xl bg-bg border border-white/[0.07] p-3.5">
-            {product.description && product.note && (
+            {pCopy.description && pCopy.note && (
               <div className="inline-flex p-0.5 rounded-lg bg-elevated mb-2.5">
                 <button
                   type="button"
@@ -202,7 +204,7 @@ export default function ProductDetailSheet({
                     activeTab === "desc" ? "bg-zinc-100 text-zinc-950" : "text-zinc-400"
                   }`}
                 >
-                  Mô tả
+                  {sheetTr(lang, "descTab")}
                 </button>
                 <button
                   type="button"
@@ -211,12 +213,12 @@ export default function ProductDetailSheet({
                     activeTab === "note" ? "bg-zinc-100 text-zinc-950" : "text-zinc-400"
                   }`}
                 >
-                  Lưu ý bảo hành
+                  {sheetTr(lang, "noteTab")}
                 </button>
               </div>
             )}
             <p className="text-[13px] text-zinc-300 whitespace-pre-line leading-relaxed max-h-36 overflow-y-auto">
-              {activeTab === "note" && product.note ? product.note : product.description || product.note}
+              {activeTab === "note" && pCopy.note ? pCopy.note : pCopy.description || pCopy.note}
             </p>
           </div>
         )}
@@ -229,14 +231,14 @@ export default function ProductDetailSheet({
             }
             className="w-full h-11 rounded-xl bg-zinc-100 hover:bg-white text-zinc-950 font-semibold text-[14px]"
           >
-            Liên hệ Admin để đặt mua
+            {sheetTr(lang, "contactAdminBuy")}
           </button>
         ) : (
           <>
             {/* Bậc chiết khấu số lượng */}
             {Array.isArray(product.quantityTiers) && product.quantityTiers.length > 0 && (
               <div className="mb-3 flex items-center gap-1.5 flex-wrap">
-                <span className="text-[12px] text-zinc-400">Ưu đãi số lượng:</span>
+                <span className="text-[12px] text-zinc-400">{sheetTr(lang, "qtyTierTitle")}</span>
                 {product.quantityTiers.map((t, idx) => (
                   <button
                     key={idx}
@@ -252,11 +254,11 @@ export default function ProductDetailSheet({
 
             {/* Chọn số lượng */}
             <div className="flex items-center justify-between px-3.5 py-2.5 rounded-2xl bg-bg border border-white/[0.07] mb-2.5">
-              <span className="text-[13px] text-zinc-300">Số lượng</span>
+              <span className="text-[13px] text-zinc-300">{sheetTr(lang, "qtyLabel")}</span>
               <div className="flex items-center gap-2">
                 <button
                   type="button"
-                  aria-label="Giảm số lượng"
+                  aria-label="-"
                   disabled={qty <= 1}
                   onClick={() => setQty((q) => Math.max(1, q - 1))}
                   className="w-9 h-9 rounded-xl bg-elevated hover:bg-subtle flex items-center justify-center text-zinc-200 disabled:opacity-35"
@@ -268,7 +270,7 @@ export default function ProductDetailSheet({
                 </span>
                 <button
                   type="button"
-                  aria-label="Tăng số lượng"
+                  aria-label="+"
                   disabled={qty >= maxQty}
                   onClick={() => setQty((q) => Math.min(maxQty, q + 1))}
                   className="w-9 h-9 rounded-xl bg-elevated hover:bg-subtle flex items-center justify-center text-zinc-200 disabled:opacity-35"
@@ -284,7 +286,7 @@ export default function ProductDetailSheet({
                 type="text"
                 value={couponInput}
                 onChange={(e) => setCouponInput(e.target.value.toUpperCase())}
-                placeholder="Nhập mã giảm giá (nếu có)"
+                placeholder={sheetTr(lang, "couponPlaceholder")}
                 className="flex-1 h-10 px-3.5 rounded-xl bg-bg border border-white/[0.07] text-[13px] font-mono text-zinc-100 placeholder:font-sans placeholder:text-zinc-500 focus:outline-none focus:border-white/25"
               />
               <button
@@ -292,7 +294,7 @@ export default function ProductDetailSheet({
                 onClick={handleApplyCoupon}
                 className="h-10 px-4 rounded-xl bg-elevated hover:bg-subtle border border-white/[0.08] text-[13px] font-medium text-zinc-200 shrink-0"
               >
-                Áp dụng
+                {sheetTr(lang, "applyBtn")}
               </button>
             </div>
             {quote?.couponError && appliedCode && (
@@ -300,36 +302,36 @@ export default function ProductDetailSheet({
             )}
             {quote?.coupon && (
               <p className="text-[12px] text-emerald-400 mb-2.5">
-                Đã áp dụng mã {quote.coupon.code} (−{formatVnd(quote.coupon.discountVnd)})
+                {sheetTr(lang, "couponApplied", { code: quote.coupon.code })} (−{formatVnd(quote.coupon.discountVnd)})
               </p>
             )}
 
             {/* Bảng tổng kết giá */}
             <div className="rounded-2xl bg-bg border border-white/[0.07] p-3.5 space-y-2 text-[13px] mb-4 tabular">
               <div className="flex justify-between text-zinc-400">
-                <span>Tạm tính ({qty})</span>
+                <span>{sheetTr(lang, "subtotal", { qty })}</span>
                 <span className="font-mono">{formatVnd(quote?.grossVnd ?? product.priceVnd * qty)}</span>
               </div>
               {quote?.quantityDiscountVnd > 0 && (
                 <div className="flex justify-between text-emerald-400">
-                  <span>Giảm theo số lượng (−{quote.quantityDiscountPercent}%)</span>
+                  <span>{sheetTr(lang, "qtyDiscount", { pct: quote.quantityDiscountPercent })}</span>
                   <span className="font-mono">−{formatVnd(quote.quantityDiscountVnd)}</span>
                 </div>
               )}
               {quote?.vipDiscountVnd > 0 && (
                 <div className="flex justify-between text-emerald-400">
-                  <span>Chiết khấu VIP (−{quote.vipDiscountPercent}%)</span>
+                  <span>{sheetTr(lang, "vipDiscount", { pct: quote.vipDiscountPercent })}</span>
                   <span className="font-mono">−{formatVnd(quote.vipDiscountVnd)}</span>
                 </div>
               )}
               {quote?.coupon?.discountVnd > 0 && (
                 <div className="flex justify-between text-emerald-400">
-                  <span>Mã {quote.coupon.code}</span>
+                  <span>{sheetTr(lang, "couponDiscount", { code: quote.coupon.code })}</span>
                   <span className="font-mono">−{formatVnd(quote.coupon.discountVnd)}</span>
                 </div>
               )}
               <div className="pt-2.5 border-t border-white/[0.07] flex items-baseline justify-between">
-                <span className="font-medium text-zinc-200">Tổng thanh toán</span>
+                <span className="font-medium text-zinc-200">{sheetTr(lang, "totalPay")}</span>
                 <div className="text-right font-mono">
                   <span className="text-[18px] font-semibold text-zinc-100">
                     {loadingQuote ? "..." : formatUsd(finalUsd)}
@@ -348,7 +350,7 @@ export default function ProductDetailSheet({
                 disabled
                 className="w-full h-11 rounded-xl bg-elevated text-zinc-500 font-medium text-[14px]"
               >
-                Tạm hết hàng
+                {sheetTr(lang, "outOfStockBtn")}
               </button>
             ) : (
               <div className="space-y-2">
@@ -360,8 +362,8 @@ export default function ProductDetailSheet({
                     className="w-full h-11 px-4 rounded-xl bg-zinc-100 hover:bg-white text-zinc-950 font-semibold text-[14px] transition-colors disabled:opacity-50 tabular"
                   >
                     {submittingMethod === "wallet"
-                      ? "Đang xử lý..."
-                      : `Thanh toán bằng Ví · ${formatVnd(finalVnd)}`}
+                      ? sheetTr(lang, "processing")
+                      : sheetTr(lang, "payWithWallet", { amount: formatVnd(finalVnd) })}
                   </button>
                 ) : (
                   <button
@@ -372,7 +374,7 @@ export default function ProductDetailSheet({
                     }}
                     className="w-full h-11 px-4 rounded-xl bg-elevated hover:bg-subtle border border-white/[0.08] text-zinc-200 font-medium text-[13px] tabular"
                   >
-                    Số dư thiếu {formatVnd(Math.max(0, finalVnd - balanceVnd))} · Nạp thêm Ví
+                    {sheetTr(lang, "walletShort", { amount: formatVnd(Math.max(0, finalVnd - balanceVnd)) })}
                   </button>
                 )}
 
@@ -384,8 +386,8 @@ export default function ProductDetailSheet({
                     className="w-full h-11 px-4 rounded-xl bg-elevated hover:bg-subtle border border-white/[0.08] text-zinc-100 font-medium text-[13.5px] transition-colors disabled:opacity-50"
                   >
                     {submittingMethod === "vietqr"
-                      ? "Đang tạo mã QR..."
-                      : "Chuyển khoản ngân hàng (VietQR)"}
+                      ? sheetTr(lang, "creatingQr")
+                      : sheetTr(lang, "payVietQrBtn")}
                   </button>
                 )}
 
@@ -414,7 +416,7 @@ export default function ProductDetailSheet({
                     onClick={() => handleCheckout("cryptopay")}
                     className="w-full h-10 px-4 rounded-xl bg-elevated hover:bg-subtle border border-white/[0.08] text-zinc-200 font-medium text-[13px] disabled:opacity-50"
                   >
-                    Thanh toán qua @CryptoBot
+                    {sheetTr(lang, "payCryptoBotBtn")}
                   </button>
                 )}
               </div>

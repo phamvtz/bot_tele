@@ -9,6 +9,7 @@ import {
 import { hapticImpact, hapticNotify } from "../lib/telegram.js";
 import { tmaFetch } from "../lib/api.js";
 import { tr } from "../lib/i18n.js";
+import { getLocalizedProductCopy, sheetTr } from "../lib/productI18n.js";
 import { useToast } from "../components/Toast.jsx";
 
 export default function ShopPage({
@@ -38,9 +39,11 @@ export default function ShopPage({
     const q = search.trim().toLowerCase();
     const list = products.filter((p) => {
       const catOk = !selectedCat || p.categoryId === selectedCat;
+      const localizedName = getLocalizedProductCopy(p, lang).name;
       const qOk =
         !q ||
         p.name.toLowerCase().includes(q) ||
+        localizedName.toLowerCase().includes(q) ||
         (p.code || "").toLowerCase().includes(q) ||
         (p.categoryName || "").toLowerCase().includes(q);
       return catOk && qOk;
@@ -50,7 +53,7 @@ export default function ShopPage({
     else if (sortBy === "price_desc") list.sort((a, b) => b.priceVnd - a.priceVnd);
     else if (sortBy === "bestseller") list.sort((a, b) => (b.soldCount || 0) - (a.soldCount || 0));
     return list;
-  }, [products, selectedCat, search, sortBy]);
+  }, [products, selectedCat, search, sortBy, lang]);
 
   const handleClaimFlash = async (sale) => {
     hapticImpact("medium");
@@ -85,7 +88,7 @@ export default function ShopPage({
               </span>
             )}
           </div>
-          <p className="text-[12px] text-zinc-500 mt-0.5">Giao tự động 24/7</p>
+          <p className="text-[12px] text-zinc-500 mt-0.5">{sheetTr(lang, "autoDelivery247")}</p>
         </div>
 
         <button
@@ -114,11 +117,16 @@ export default function ShopPage({
         <section className="space-y-2">
           <div className="flex items-center justify-between">
             <h2 className="text-[12px] font-medium uppercase tracking-[0.06em] text-zinc-400">
-              Ưu đãi giới hạn
+              {sheetTr(lang, "limitedOffers")}
             </h2>
           </div>
           <div className="flex gap-2.5 overflow-x-auto no-scrollbar pb-0.5">
-            {flashSales.map((sale) => (
+            {flashSales.map((sale) => {
+              const matchedProd = products.find((x) => x.id === sale.productId);
+              const saleTitle = matchedProd
+                ? getLocalizedProductCopy(matchedProd, lang).name
+                : (sale.productName || sheetTr(lang, "specialOffer"));
+              return (
               <div
                 key={sale.id}
                 className="min-w-[252px] max-w-[276px] rounded-2xl bg-card border border-white/10 p-4 flex flex-col justify-between gap-3 shrink-0"
@@ -130,12 +138,12 @@ export default function ShopPage({
                     </span>
                     {sale.slotsLeft !== null && (
                       <span className="text-[11px] text-zinc-400 font-mono tabular">
-                        Còn {sale.slotsLeft}/{sale.maxSlots}
+                        {sheetTr(lang, "slotLeft", { left: sale.slotsLeft, max: sale.maxSlots })}
                       </span>
                     )}
                   </div>
                   <div className="text-[14px] font-medium text-zinc-100 line-clamp-1">
-                    {sale.productName || "Ưu đãi đặc biệt"}
+                    {saleTitle}
                   </div>
                   {sale.guideText && (
                     <p className="text-[12px] text-zinc-500 line-clamp-1 mt-0.5">{sale.guideText}</p>
@@ -155,7 +163,7 @@ export default function ShopPage({
                     }}
                     className="w-full h-9 rounded-xl bg-elevated hover:bg-subtle border border-white/10 text-zinc-100 text-[12.5px] font-medium"
                   >
-                    Đã giữ suất · Mua ngay
+                    {sheetTr(lang, "savedOfferBtn")}
                   </button>
                 ) : (
                   <button
@@ -164,11 +172,12 @@ export default function ShopPage({
                     onClick={() => handleClaimFlash(sale)}
                     className="w-full h-9 rounded-xl bg-zinc-100 hover:bg-white text-zinc-950 text-[12.5px] font-semibold disabled:opacity-45"
                   >
-                    {claimingId === sale.id ? "Đang xử lý..." : "Nhận ưu đãi"}
+                    {claimingId === sale.id ? sheetTr(lang, "processing") : sheetTr(lang, "claimOfferBtn")}
                   </button>
                 )}
               </div>
-            ))}
+              );
+            })}
           </div>
         </section>
       )}
@@ -192,15 +201,15 @@ export default function ShopPage({
           </div>
 
           <select
-            aria-label="Sắp xếp"
+            aria-label="Sort"
             value={sortBy}
             onChange={(e) => setSortBy(e.target.value)}
             className="h-11 px-3 rounded-xl bg-card border border-white/[0.08] text-[13px] text-zinc-300 focus:outline-none focus:border-white/25"
           >
-            <option value="default">Mặc định</option>
-            <option value="bestseller">Bán chạy</option>
-            <option value="price_asc">Giá thấp</option>
-            <option value="price_desc">Giá cao</option>
+            <option value="default">{sheetTr(lang, "sortDefault")}</option>
+            <option value="bestseller">{sheetTr(lang, "sortBestseller")}</option>
+            <option value="price_asc">{sheetTr(lang, "sortPriceAsc")}</option>
+            <option value="price_desc">{sheetTr(lang, "sortPriceDesc")}</option>
           </select>
         </div>
 
@@ -252,7 +261,7 @@ export default function ShopPage({
         </div>
       ) : filteredProducts.length === 0 ? (
         <div className="rounded-2xl bg-card border border-white/[0.07] py-12 px-6 text-center space-y-2">
-          <p className="text-[14px] font-medium text-zinc-300">Không tìm thấy sản phẩm</p>
+          <p className="text-[14px] font-medium text-zinc-300">{sheetTr(lang, "noProductsFound")}</p>
           {(selectedCat || search) && (
             <button
               type="button"
@@ -262,13 +271,14 @@ export default function ShopPage({
               }}
               className="text-[12.5px] text-zinc-400 underline underline-offset-4 hover:text-zinc-200"
             >
-              Đặt lại bộ lọc
+              {sheetTr(lang, "resetFilters")}
             </button>
           )}
         </div>
       ) : (
         <div className="grid grid-cols-2 gap-2.5">
           {filteredProducts.map((p) => {
+            const pCopy = getLocalizedProductCopy(p, lang);
             const iconUrl = resolveProductIconUrl(p);
             const soldCount = Math.max(0, Number(p.soldCount) || 0);
             const usd = p.priceUsd ?? Number((p.priceVnd / rate).toFixed(2));
@@ -292,7 +302,7 @@ export default function ShopPage({
                       {iconUrl ? (
                         <img
                           src={iconUrl}
-                          alt={p.name}
+                          alt={pCopy.name}
                           loading="lazy"
                           className="w-5 h-5 object-contain"
                         />
@@ -325,7 +335,7 @@ export default function ShopPage({
                   </div>
 
                   <div className="text-[13.5px] font-medium text-zinc-100 line-clamp-2 leading-[1.35] min-h-[2.45rem] tracking-[-0.01em]">
-                    {p.name}
+                    {pCopy.name}
                   </div>
 
                   <div className="mt-1.5 flex items-center gap-1 text-[11px] text-zinc-400 tabular">
@@ -338,7 +348,7 @@ export default function ShopPage({
 
                 <div className="mt-3 pt-2.5 border-t border-white/[0.05]">
                   {p.deliveryMode === "CONTACT" || p.priceVnd <= 0 ? (
-                    <span className="text-[12.5px] font-medium text-zinc-300">Liên hệ</span>
+                    <span className="text-[12.5px] font-medium text-zinc-300">{sheetTr(lang, "contactPrice")}</span>
                   ) : (
                     <div className="flex items-baseline justify-between gap-1 tabular">
                       <span className="font-mono text-[15px] font-semibold text-zinc-100 tracking-[-0.02em]">

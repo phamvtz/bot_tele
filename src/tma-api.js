@@ -33,6 +33,7 @@ import { getStockCount } from "./inventory.js";
 import { getApiCallStockCount, getApiCallStockCounts } from "./api-provider-stock.js";
 import { hasTrackedStockCount, isProductInStock } from "./api-provider.js";
 import { splitCategoriesByVisibility, filterProductsByVisibleCategories, isProductHiddenByCategory } from "./catalog-visibility.js";
+import { getProductTranslations } from "./product-i18n.js";
 import {
     validateCoupon,
     validateCouponObject,
@@ -551,7 +552,7 @@ export function createTmaApiRouter(deps = {}) {
     router.get("/catalog", tmaAuth, async (req, res) => {
         try {
             const tgId = req.tmaUser.telegramId;
-            const [allCategories, allActiveProducts, iconSetting, qtyDiscountSetting, shop] = await Promise.all([
+            const [allCategories, allActiveProducts, iconSetting, qtyDiscountSetting, shop, productTranslations] = await Promise.all([
                 prisma.category.findMany({
                     orderBy: [{ order: "asc" }, { name: "asc" }],
                 }),
@@ -563,6 +564,7 @@ export function createTmaApiRouter(deps = {}) {
                 prisma.setting.findUnique({ where: { key: "icon_overrides" } }).catch(() => null),
                 prisma.setting.findUnique({ where: { key: "quantity_discounts" } }).catch(() => null),
                 readShopPublicMeta(),
+                getProductTranslations({ prisma }).catch(() => ({})),
             ]);
 
             const { activeCategories: categories, hiddenCategoryIds } = splitCategoriesByVisibility(allCategories);
@@ -627,6 +629,7 @@ export function createTmaApiRouter(deps = {}) {
                         name: p.name,
                         description: p.description || "",
                         note: p.note || "",
+                        translations: productTranslations?.[p.id] || {},
                         price: p.price,
                         listPrice: listPriceRaw,
                         priceVnd,

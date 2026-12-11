@@ -33,6 +33,7 @@ import { buildCustomEmojiCheckResult, normalizeCustomEmojiId } from "./icon-util
 import { reverseRefundTransaction } from "./wallet.js";
 import { createGiftCode, updateGiftCode, createGiftCodeBatch, listGiftCodes, toggleGiftCode, deleteGiftCode, getGiftCodeRedemptions } from "./giftcode.js";
 import { getConfig as getGpt2apiConfig, getProfileConfig, invalidateGpt2apiConfig, invalidateGpt2apiGroups, listModelGroups, createApiKey, listKeyStatusesCached, renewApiKey, setApiKeyEnabled } from "./gpt2api.js";
+import { getProductTranslations, setProductTranslation, translateProductCopy } from "./product-i18n.js";
 import { parseProfiles, normalizeProfiles, serializeProfiles, MAX_PROFILES, KEY_SOURCE_NAMES, sourceSettingKey, resolveSourceProfileId } from "./apikey-profiles.js";
 import { listAllIssuedKeys, countAllIssuedKeys, setIssuedKeyHidden, saveIssuedKey, scanIssuedKeysForStatus, ADMIN_STATUS_SCAN_MAX, KeySource } from "./apikey-store.js";
 import { keyLifecycle, toDisplayTokens, classifyKeyStatus } from "./apikey-renew.js";
@@ -329,11 +330,15 @@ router.get("/products", async (req, res) => {
         const PROD_SORT = { name: true, price: true, createdAt: true };
         const prodSortField = PROD_SORT[req.query.sort] ? req.query.sort : "createdAt";
         const prodSortDir = req.query.order === "asc" ? "asc" : "desc";
-        const [products, total] = await Promise.all([
+        const [products, total, translationsMap] = await Promise.all([
             prisma.product.findMany({ where, skip: (page - 1) * limit, take: limit, include: { category: { select: { name: true } }, _count: { select: { stockItems: { where: { isSold: false } } } } }, orderBy: { [prodSortField]: prodSortDir } }),
             prisma.product.count({ where }),
+            getProductTranslations().catch(() => ({})),
         ]);
-        res.json({ products, total });
+        res.json({
+            products: products.map((p) => ({ ...p, translations: translationsMap[p.id] || {} })),
+            total,
+        });
     } catch (e) { res.status(500).json({ error: e.message }); }
 });
 
@@ -377,30 +382,53 @@ function parseIconFields(body, fallbackIcon) {
     };
 }
 
+router.post("/products/translate", async (req, res) => {
+    try {
+        const { name = "", description = "", note = "", from = "vi", targets } = req.body || {};
+        if (![name, description, note].some((v) => String(v || "").trim())) {
+            return res.json({ translations: {} });
+        }
+        const translations = await translateProductCopy({
+            name: String(name || ""),
+            description: String(description || ""),
+            note: String(note || ""),
+            from,
+            targets,
+        });
+        res.json({ translations });
+    } catch (e) { res.status(502).json({ error: e.message || "Auto translate failed" }); }
+});
+
 router.post("/products", async (req, res) => {
     try {
-        const { name, description, price, costPrice, currency, deliveryMode, payload, note, categoryId, code, minQty, maxQty, unlisted } = req.body;
+        const { name, description, price, costPrice, currency, deliveryMode, payload, note, categoryId, code, minQty, maxQty, unlisted, translations } = req.body;
         const toNum = (v) => (v !== undefined && v !== null && v !== "") ? Number(v) : null;
         const iconFields = parseIconFields(req.body, "📦");
         const product = await prisma.product.create({ data: { code: code || autoCode(name), name, description, price: Number(price) || 0, costPrice: toNum(costPrice), currency: currency || "VND", deliveryMode: deliveryMode || "TEXT", payload, note, categoryId: categoryId || null, isActive: true, unlisted: unlisted === true || unlisted === "true", minQty: toNum(minQty) ?? 1, maxQty: toNum(maxQty), ...iconFields } });
+        const savedTranslations = translations !== undefined
+            ? await setProductTranslation(product.id, translations).catch(() => ({}))
+            : {};
         invalidateCategoryCache();
         invalidateEmojiCache();
         logAction("web-admin", "CREATE_PRODUCT", product.id, { name: product.name, price: product.price });
-        res.json(product);
+        res.json({ ...product, translations: savedTranslations });
     } catch (e) { res.status(/Custom Emoji ID/.test(e.message) ? 400 : 500).json({ error: e.message }); }
 });
 
 router.put("/products/:id", async (req, res) => {
     try {
-        const { name, description, price, costPrice, currency, deliveryMode, payload, note, categoryId, minQty, maxQty, unlisted } = req.body;
+        const { name, description, price, costPrice, currency, deliveryMode, payload, note, categoryId, minQty, maxQty, unlisted, translations } = req.body;
         const toNum = (v) => (v !== undefined && v !== null && v !== "") ? Number(v) : null;
         const iconFields = parseIconFields(req.body, "📦");
         const product = await prisma.product.update({ where: { id: req.params.id }, data: { name, description, price: Number(price) || 0, costPrice: toNum(costPrice), currency, deliveryMode, payload, note, categoryId: categoryId || null, minQty: toNum(minQty) ?? 1, maxQty: toNum(maxQty), ...(unlisted === undefined ? {} : { unlisted: unlisted === true || unlisted === "true" }), ...iconFields } });
+        const savedTranslations = translations !== undefined
+            ? await setProductTranslation(product.id, translations).catch(() => ({}))
+            : ((await getProductTranslations().catch(() => ({})))[product.id] || {});
         invalidateCategoryCache();
         invalidateEmojiCache();
         invalidateApiCallStockCache();
         logAction("web-admin", "UPDATE_PRODUCT", req.params.id, { name: product.name });
-        res.json(product);
+        res.json({ ...product, translations: savedTranslations });
     } catch (e) { res.status(/Custom Emoji ID/.test(e.message) ? 400 : 500).json({ error: e.message }); }
 });
 

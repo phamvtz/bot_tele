@@ -409,8 +409,12 @@ function renderFlashSales() {
 
   sec.classList.remove("hidden");
   strip.innerHTML = state.flashSales
-    .map(
-      (sale) => `
+    .map((sale) => {
+      const matched = findProduct(sale.productId);
+      const saleName = matched
+        ? localizedProductCopy(matched).name
+        : sale.productName || mtr("specialOffer");
+      return `
       <div class="shop-flash-card rounded-2xl bg-card border border-white/10 p-4 flex flex-col justify-between gap-3">
         <div>
           <div class="flex items-center justify-between gap-2 mb-1.5">
@@ -419,12 +423,12 @@ function renderFlashSales() {
             </span>
             ${
               sale.slotsLeft !== null
-                ? `<span class="text-[11px] text-zinc-400 font-mono tabular">Còn ${escapeHtml(sale.slotsLeft)}/${escapeHtml(sale.maxSlots)}</span>`
+                ? `<span class="text-[11px] text-zinc-400 font-mono tabular">${escapeHtml(mtr("slotLeft", { left: sale.slotsLeft, max: sale.maxSlots }))}</span>`
                 : ""
             }
           </div>
           <div class="text-[14px] font-medium text-zinc-100 line-clamp-1">
-            ${escapeHtml(sale.productName || "Ưu đãi đặc biệt")}
+            ${escapeHtml(saleName)}
           </div>
           ${
             sale.guideText
@@ -438,11 +442,11 @@ function renderFlashSales() {
           data-arg="flash_${escapeAttr(sale.id)}"
           class="w-full h-9 rounded-xl bg-zinc-100 hover:bg-white text-zinc-950 text-[12.5px] font-semibold"
         >
-          Nhận ưu đãi
+          ${escapeHtml(mtr("claimOfferBtn"))}
         </button>
       </div>
-    `,
-    )
+    `;
+    })
     .join("");
 }
 
@@ -466,9 +470,11 @@ function getFilteredProducts() {
   const q = state.search.trim().toLowerCase();
   const list = state.products.filter((p) => {
     const catOk = !state.selectedCategory || p.categoryId === state.selectedCategory;
+    const pCopy = localizedProductCopy(p);
     const qOk =
       !q ||
       p.name.toLowerCase().includes(q) ||
+      pCopy.name.toLowerCase().includes(q) ||
       (p.code || "").toLowerCase().includes(q) ||
       (p.categoryName || "").toLowerCase().includes(q);
     return catOk && qOk;
@@ -500,6 +506,7 @@ function renderProducts() {
   const rate = usdVndRate();
   grid.innerHTML = list
     .map((p) => {
+      const pCopy = localizedProductCopy(p);
       const iconUrl = resolveProductIconUrl(p);
       const monogram = getProductMonogram(p);
       const soldCount = Math.max(0, Number(p.soldCount) || 0);
@@ -508,14 +515,14 @@ function renderProducts() {
       const isContact = p.deliveryMode === "CONTACT" || priceVnd <= 0;
 
       const iconHtml = iconUrl
-        ? `<img src="${escapeAttr(iconUrl)}" alt="${escapeAttr(p.name)}" loading="lazy" class="w-5 h-5 object-contain" data-fallback="monogram" data-monogram="${escapeAttr(monogram)}" />`
+        ? `<img src="${escapeAttr(iconUrl)}" alt="${escapeAttr(pCopy.name)}" loading="lazy" class="w-5 h-5 object-contain" data-fallback="monogram" data-monogram="${escapeAttr(monogram)}" />`
         : `<span class="font-mono text-[11px] font-semibold text-zinc-300">${escapeHtml(monogram)}</span>`;
 
       const stockLabel = !p.inStock
         ? tr(state.lang, "outOfStock")
         : p.stockCount !== null && p.stockCount !== undefined
           ? String(p.stockCount)
-          : "Auto";
+          : mtr("autoShort");
 
       return `
         <button
@@ -543,7 +550,7 @@ function renderProducts() {
             </div>
 
             <div class="text-[13.5px] font-medium text-zinc-100 line-clamp-2 leading-[1.35] min-h-[2.45rem] tracking-[-0.01em]">
-              ${escapeHtml(p.name)}
+              ${escapeHtml(pCopy.name)}
             </div>
 
             <div class="mt-1.5 flex items-center gap-1 text-[11px] text-zinc-400 tabular">
@@ -555,7 +562,7 @@ function renderProducts() {
           <div class="mt-3 pt-2.5 border-t border-white/[0.05]">
             ${
               isContact
-                ? `<span class="text-[12.5px] font-medium text-zinc-300">Liên hệ</span>`
+                ? `<span class="text-[12.5px] font-medium text-zinc-300">${escapeHtml(mtr("contactPrice"))}</span>`
                 : `<div class="flex items-baseline justify-between gap-1 tabular">
                      <span class="font-mono text-[15px] font-semibold text-zinc-100 tracking-[-0.02em]">${escapeHtml(formatUsd(usd))}</span>
                      <span class="font-mono text-[11px] text-zinc-500">${escapeHtml(formatVnd(priceVnd))}</span>
@@ -589,35 +596,37 @@ function openProductModal(productId) {
     couponMsg.className = "hidden text-[12px] mb-2.5";
   }
 
+  const pCopy = localizedProductCopy(product);
   const iconUrl = resolveProductIconUrl(product);
   const monogram = getProductMonogram(product);
   setHtml(
     "modal-media",
     iconUrl
-      ? `<img src="${escapeAttr(iconUrl)}" alt="${escapeAttr(product.name)}" class="w-7 h-7 object-contain" data-fallback="monogram" data-monogram="${escapeAttr(monogram)}" />`
+      ? `<img src="${escapeAttr(iconUrl)}" alt="${escapeAttr(pCopy.name)}" class="w-7 h-7 object-contain" data-fallback="monogram" data-monogram="${escapeAttr(monogram)}" />`
       : `<span class="font-mono text-[13px] font-semibold text-zinc-300">${escapeHtml(monogram)}</span>`,
   );
 
   const stockSpan = `<span class="${product.inStock ? "text-emerald-400" : "text-rose-400"}">${
     !product.inStock
-      ? "Hết hàng"
+      ? escapeHtml(tr(state.lang, "outOfStock"))
       : product.stockCount !== null && product.stockCount !== undefined
-        ? `Còn ${escapeHtml(product.stockCount)}`
+        ? escapeHtml(mtr("inStockCount", { count: product.stockCount }))
         : product.deliveryMode === "STOCK_LINES"
-          ? "Hết hàng"
-          : "Tự động"
+          ? escapeHtml(tr(state.lang, "outOfStock"))
+          : escapeHtml(mtr("autoDelivery"))
   }</span>`;
   const soldCount = Math.max(0, Number(product.soldCount) || 0);
   const soldSpan = `<span class="text-zinc-400 tabular">${escapeHtml(tr(state.lang, "sold"))} <span class="font-mono text-zinc-200">${escapeHtml(soldCount.toLocaleString("vi-VN"))}</span></span>`;
   setHtml(
     "modal-meta-line",
-    `<span>${escapeHtml(product.categoryName || "Khác")}</span><span class="text-zinc-600">·</span>${stockSpan}<span class="text-zinc-600">·</span>${soldSpan}`,
+    `<span>${escapeHtml(product.categoryName || mtr("otherCategory"))}</span><span class="text-zinc-600">·</span>${stockSpan}<span class="text-zinc-600">·</span>${soldSpan}`,
   );
-  setEl("modal-title", product.name);
+  setEl("modal-title", pCopy.name);
+  applyModalStaticLabels();
 
   // Description & Note
-  const hasDesc = Boolean(product.description);
-  const hasNote = Boolean(product.note);
+  const hasDesc = Boolean(pCopy.description);
+  const hasNote = Boolean(pCopy.note);
   toggleHidden("modal-desc-box", !(hasDesc || hasNote));
   toggleHidden("modal-tabs", !(hasDesc && hasNote));
   renderModalDescTab();
@@ -653,9 +662,10 @@ function renderModalDescTab() {
       active ? "bg-zinc-100 text-zinc-950" : "text-zinc-400"
     }`;
   });
+  const pCopy = localizedProductCopy(p);
   setEl(
     "modal-desc-text",
-    state.modalTab === "note" && p.note ? p.note : p.description || p.note || "",
+    state.modalTab === "note" && pCopy.note ? pCopy.note : pCopy.description || pCopy.note || "",
   );
 }
 
@@ -671,7 +681,7 @@ function renderModalQtyTiers() {
   }
   wrap.classList.remove("hidden");
   wrap.innerHTML =
-    `<span class="text-[12px] text-zinc-400">Ưu đãi số lượng:</span>` +
+    `<span class="text-[12px] text-zinc-400">${escapeHtml(mtr("qtyTierTitle"))}</span>` +
     tiers
       .map(
         (t) =>
@@ -701,18 +711,18 @@ function renderModalSummary() {
   const finalVnd = Math.max(0, afterQtyVnd - couponDiscVnd);
   const finalUsd = finalVnd / usdVndRate();
 
-  setEl("modal-sub-label", `Tạm tính (${state.modalQty})`);
+  setEl("modal-sub-label", mtr("subtotal", { qty: state.modalQty }));
   setEl("modal-subtotal", formatVnd(grossVnd));
 
   toggleHidden("modal-qty-disc-row", qtyDiscVnd <= 0);
   if (qtyDiscVnd > 0) {
-    setEl("modal-qty-disc-label", `Giảm theo số lượng (−${qtyPct}%)`);
+    setEl("modal-qty-disc-label", mtr("qtyDiscount", { pct: qtyPct }));
     setEl("modal-qty-disc-val", `−${formatVnd(qtyDiscVnd)}`);
   }
 
   toggleHidden("modal-coupon-disc-row", couponDiscVnd <= 0);
   if (couponDiscVnd > 0 && state.modalCoupon) {
-    setEl("modal-coupon-disc-label", `Mã ${state.modalCoupon.code}`);
+    setEl("modal-coupon-disc-label", mtr("couponDiscount", { code: state.modalCoupon.code }));
     setEl("modal-coupon-disc-val", `−${formatVnd(couponDiscVnd)}`);
   }
 
@@ -722,7 +732,7 @@ function renderModalSummary() {
   toggleHidden("modal-out-btn", p.inStock);
   toggleHidden("modal-pay-buttons", !p.inStock);
 
-  setEl("modal-topup-btn", `Số dư thiếu ${formatVnd(finalVnd)} · Nạp thêm Ví`);
+  setEl("modal-topup-btn", mtr("walletShort", { amount: formatVnd(finalVnd) }));
 
   const nets = normalizeCryptoNetworks(state.shop?.payments?.cryptoNetworks);
   const cryptoWrap = $("modal-crypto-btns");
@@ -760,7 +770,7 @@ async function applyModalCoupon() {
     if (!res.ok || data.error) {
       state.modalCoupon = null;
       msgEl.className = "text-[12px] text-rose-400 mb-2.5";
-      msgEl.textContent = data.error || "Mã không hợp lệ";
+      msgEl.textContent = data.error || mtr("couponInvalid");
     } else {
       const type = String(data.discountType || "").toUpperCase();
       state.modalCoupon = {
@@ -771,12 +781,12 @@ async function applyModalCoupon() {
       };
       const disc = computeCouponDiscount(state.modalCoupon, afterQtyVnd);
       msgEl.className = "text-[12px] text-emerald-400 mb-2.5";
-      msgEl.textContent = `Đã áp dụng mã ${code} (−${formatVnd(disc)})`;
+      msgEl.textContent = mtr("couponApplied", { code, disc: formatVnd(disc) });
     }
   } catch {
     state.modalCoupon = null;
     msgEl.className = "text-[12px] text-rose-400 mb-2.5";
-    msgEl.textContent = "Lỗi kết nối máy chủ";
+    msgEl.textContent = mtr("serverError");
   }
   renderModalSummary();
 }
@@ -2422,6 +2432,138 @@ function renderProfileTab() {
   }
 }
 
+const SHOP_MODAL_DICT = {
+  vi: {
+    descTab: "Mô tả",
+    noteTab: "Lưu ý bảo hành",
+    contactAdminBuy: "Liên hệ Admin để đặt mua",
+    qtyLabel: "Số lượng",
+    couponPlaceholder: "Nhập mã giảm giá (nếu có)",
+    applyBtn: "Áp dụng",
+    totalPay: "Tổng thanh toán",
+    outOfStockBtn: "Tạm hết hàng",
+    payVietQrBtn: "Chuyển khoản ngân hàng (VietQR)",
+    walletShort: "Số dư thiếu {amount} · Nạp thêm Ví",
+    qtyTierTitle: "Ưu đãi số lượng:",
+    subtotal: "Tạm tính ({qty})",
+    qtyDiscount: "Giảm theo số lượng (−{pct}%)",
+    couponDiscount: "Mã {code}",
+    couponInvalid: "Mã không hợp lệ",
+    couponApplied: "Đã áp dụng mã {code} (−{disc})",
+    serverError: "Lỗi kết nối máy chủ",
+    specialOffer: "Ưu đãi đặc biệt",
+    slotLeft: "Còn {left}/{max}",
+    claimOfferBtn: "Nhận ưu đãi",
+    contactPrice: "Liên hệ",
+    inStockCount: "Còn {count}",
+    autoDelivery: "Tự động",
+    autoShort: "Auto",
+    otherCategory: "Khác",
+  },
+  en: {
+    descTab: "Description",
+    noteTab: "Warranty / Notes",
+    contactAdminBuy: "Contact Admin to Order",
+    qtyLabel: "Quantity",
+    couponPlaceholder: "Promo code (optional)",
+    applyBtn: "Apply",
+    totalPay: "Total due",
+    outOfStockBtn: "Out of stock",
+    payVietQrBtn: "Bank Transfer (VietQR)",
+    walletShort: "Wallet short {amount} · Top up Wallet",
+    qtyTierTitle: "Bulk discount:",
+    subtotal: "Subtotal ({qty})",
+    qtyDiscount: "Bulk discount (−{pct}%)",
+    couponDiscount: "Code {code}",
+    couponInvalid: "Invalid promo code",
+    couponApplied: "Applied code {code} (−{disc})",
+    serverError: "Server connection error",
+    specialOffer: "Special Offer",
+    slotLeft: "{left}/{max} left",
+    claimOfferBtn: "Claim Offer",
+    contactPrice: "Contact",
+    inStockCount: "{count} left",
+    autoDelivery: "Auto delivery",
+    autoShort: "Auto",
+    otherCategory: "Other",
+  },
+  zh: {
+    descTab: "商品描述",
+    noteTab: "质保 / 注意",
+    contactAdminBuy: "联系管理员下单",
+    qtyLabel: "数量",
+    couponPlaceholder: "优惠码（可选）",
+    applyBtn: "使用",
+    totalPay: "应付总额",
+    outOfStockBtn: "暂时缺货",
+    payVietQrBtn: "银行扫码转账 (VietQR)",
+    walletShort: "余额不足 {amount} · 去充值",
+    qtyTierTitle: "多买优惠：",
+    subtotal: "小计 ({qty})",
+    qtyDiscount: "批量折扣 (−{pct}%)",
+    couponDiscount: "优惠码 {code}",
+    couponInvalid: "无效的优惠码",
+    couponApplied: "已使用优惠码 {code} (−{disc})",
+    serverError: "服务器连接错误",
+    specialOffer: "限时特价",
+    slotLeft: "仅剩 {left}/{max}",
+    claimOfferBtn: "立即领取",
+    contactPrice: "联系询价",
+    inStockCount: "剩余 {count}",
+    autoDelivery: "自动发货",
+    autoShort: "自动",
+    otherCategory: "其他",
+  },
+};
+
+function mtr(key, vars = null) {
+  const l = SHOP_MODAL_DICT[state.lang] ? state.lang : "vi";
+  let txt = SHOP_MODAL_DICT[l]?.[key] || SHOP_MODAL_DICT.vi[key] || key;
+  if (vars && typeof vars === "object") {
+    for (const [k, v] of Object.entries(vars)) {
+      txt = txt.replaceAll(`{${k}}`, String(v ?? ""));
+    }
+  }
+  return txt;
+}
+
+function localizedProductCopy(product, lang = state.lang) {
+  const baseName = product?.name || "";
+  const baseDesc = product?.description || "";
+  const baseNote = product?.note || "";
+  const l = String(lang || "vi").toLowerCase().startsWith("en")
+    ? "en"
+    : String(lang || "vi").toLowerCase().startsWith("zh")
+      ? "zh"
+      : "vi";
+  if (!product || l === "vi") {
+    return { name: baseName, description: baseDesc, note: baseNote };
+  }
+  const t = product.translations?.[l];
+  if (!t || typeof t !== "object") {
+    return { name: baseName, description: baseDesc, note: baseNote };
+  }
+  const pick = (v, fallback) => (typeof v === "string" && v.trim() ? v.trim() : fallback);
+  return {
+    name: pick(t.name, baseName),
+    description: pick(t.description, baseDesc),
+    note: pick(t.note, baseNote),
+  };
+}
+
+function applyModalStaticLabels() {
+  setEl("modal-tab-desc", mtr("descTab"));
+  setEl("modal-tab-note", mtr("noteTab"));
+  setEl("modal-contact-btn", mtr("contactAdminBuy"));
+  setEl("modal-qty-label", mtr("qtyLabel"));
+  setEl("modal-coupon-apply-btn", mtr("applyBtn"));
+  setEl("modal-total-label", mtr("totalPay"));
+  setEl("modal-out-btn", mtr("outOfStockBtn"));
+  setEl("modal-buy-now-btn", mtr("payVietQrBtn"));
+  const couponEl = $("modal-coupon-input");
+  if (couponEl) couponEl.placeholder = mtr("couponPlaceholder");
+}
+
 function applyLanguage() {
   const l = state.lang;
   setEl("bnav-label-shop", tr(l, "tabShop"));
@@ -2447,9 +2589,15 @@ function applyLanguage() {
     }`;
   });
 
+  renderFlashSales();
   renderCategories();
   renderProducts();
   renderProfileTab();
+  applyModalStaticLabels();
+  const modal = $("product-modal");
+  if (state.selectedProduct && modal && !modal.classList.contains("hidden")) {
+    openProductModal(state.selectedProduct.id);
+  }
 }
 
 // ============================================================================

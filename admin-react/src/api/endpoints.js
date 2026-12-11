@@ -13,6 +13,7 @@ export const api = {
   toggleProductActive: (id) => client.put(`/products/${id}/toggle-active`).then((r) => r.data),
   // unlisted: ẩn khỏi danh mục/web shop nhưng vẫn bán được qua deep link
   toggleProductUnlisted: (id) => client.put(`/products/${id}/toggle-unlisted`).then((r) => r.data),
+  translateProduct: (data) => client.post("/products/translate", data).then((r) => r.data),
 
   // Categories
   categories: () => client.get("/categories").then((r) => r.data),

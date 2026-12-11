@@ -35,6 +35,7 @@ import { splitCategoriesByVisibility, filterProductsByVisibleCategories } from "
 import { invalidateCategoryCache, getActiveCategories } from "./category.js";
 import { initVipLevels, invalidateVipLevelsCache, parseVipLevelUpdate } from "./vip.js";
 import { getProductDisplaySettings, getMenuIcons, getMenuIconIds, getMenuButtonStyles, warmMenuButtonFlags, iconOf } from "./menu-config.js";
+import { getProductTranslations } from "./product-i18n.js";
 import { warmShopConfig, getSepayApiKey, getMiniAppUrl } from "./shop-config.js";
 import adminApiRouter, { setBotInstance } from "./api-routes.js";
 import { cleanOldExports, exportOrdersCSV, exportProductsCSV, exportRevenueCSV, exportUsersCSV } from "./export.js";
@@ -620,6 +621,7 @@ app.get("/api/shop/catalog", async (req, res) => {
       openFlashSales,
       refCfg,
       miniAppUrl,
+      productTranslations,
     ] = await Promise.all([
       prisma.category.findMany({
         orderBy: [{ order: "asc" }, { name: "asc" }],
@@ -642,6 +644,7 @@ app.get("/api/shop/catalog", async (req, res) => {
       listFlashSales({ take: 12, status: FLASH_STATUS.OPEN }).catch(() => []),
       getReferralConfig().catch(() => null),
       getMiniAppUrl().catch(() => null),
+      getProductTranslations().catch(() => ({})),
     ]);
 
     const { activeCategories: categories, hiddenCategoryIds } = splitCategoriesByVisibility(allCategories);
@@ -705,6 +708,7 @@ app.get("/api/shop/catalog", async (req, res) => {
           name: product.name,
           description: product.description || "",
           note: product.note || "",
+          translations: productTranslations?.[product.id] || {},
           price: product.price,
           priceVnd,
           priceUsd,
@@ -1843,8 +1847,8 @@ async function startRuntimeServices(WEBHOOK_PATH) {
     // Initialize VIP levels
     await initVipLevels();
 
-    // Warm up product display settings cache
-    await getProductDisplaySettings();
+    // Warm up product display settings & product translations cache
+    await Promise.all([getProductDisplaySettings(), getProductTranslations()]);
     // Nạp icon menu TRƯỚC khi nhận update: bàn phím reply đọc iconIds, nếu cache
     // còn nguội thì user đầu tiên nhận bàn phím thiếu icon động và Telegram cache lại.
     // Cờ ẩn/hiện nút menu cũng phải nóng trước: buildMainMenuKeyboard đọc ĐỒNG BỘ

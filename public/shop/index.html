@@ -1182,6 +1182,7 @@
         <div id="modal-tabs" class="hidden inline-flex p-0.5 rounded-lg bg-elevated mb-2.5">
           <button
             type="button"
+            id="modal-tab-desc"
             data-action="switch-modal-tab"
             data-arg="desc"
             class="px-3 py-1 rounded-md text-[12px] font-medium transition-colors bg-zinc-100 text-zinc-950"
@@ -1190,6 +1191,7 @@
           </button>
           <button
             type="button"
+            id="modal-tab-note"
             data-action="switch-modal-tab"
             data-arg="note"
             class="px-3 py-1 rounded-md text-[12px] font-medium transition-colors text-zinc-400"
@@ -1204,6 +1206,7 @@
       <div id="modal-contact-area" class="hidden">
         <button
           type="button"
+          id="modal-contact-btn"
           data-action="contact-admin"
           class="w-full h-11 rounded-xl bg-zinc-100 hover:bg-white text-zinc-950 font-semibold text-[14px]"
         >
@@ -1218,7 +1221,7 @@
 
         <!-- Chọn số lượng -->
         <div class="flex items-center justify-between px-3.5 py-2.5 rounded-2xl bg-bg border border-white/[0.07] mb-2.5">
-          <span class="text-[13px] text-zinc-300">Số lượng</span>
+          <span id="modal-qty-label" class="text-[13px] text-zinc-300">Số lượng</span>
           <div class="flex items-center gap-2">
             <button
               type="button"
@@ -1254,6 +1257,7 @@
           />
           <button
             type="button"
+            id="modal-coupon-apply-btn"
             data-action="apply-modal-coupon"
             class="h-10 px-4 rounded-xl bg-elevated hover:bg-subtle border border-white/[0.08] text-[13px] font-medium text-zinc-200 shrink-0"
           >
@@ -1277,7 +1281,7 @@
             <span id="modal-coupon-disc-val" class="font-mono">−0đ</span>
           </div>
           <div class="pt-2.5 border-t border-white/[0.07] flex items-baseline justify-between">
-            <span class="font-medium text-zinc-200">Tổng thanh toán</span>
+            <span id="modal-total-label" class="font-medium text-zinc-200">Tổng thanh toán</span>
             <div class="text-right font-mono">
               <span id="modal-total-usd" class="text-[18px] font-semibold text-zinc-100">$0.00</span>
               <span id="modal-total-vnd" class="text-[12px] text-zinc-500 ml-1.5">0đ</span>

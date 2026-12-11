@@ -28,6 +28,7 @@ import {
     fetchProviderBalance,
     notifyAdminProviderInsufficientBalance,
 } from "./api-provider-balance.js";
+import { getProductTranslations, localizeProduct } from "./product-i18n.js";
 
 function httpGet(urlStr, headers = {}) {
     return new Promise((resolve, reject) => {
@@ -184,9 +185,84 @@ function isSafeRefundRenewCode(code) {
 }
 
 const DELIVERY_COPY = {
-    vi: { delivery: "GIAO HÀNG", order: "Mã đơn", product: "Sản phẩm", description: "Mô tả", content: "Nội dung sản phẩm", time: "Thời gian giao", thanks: "Cảm ơn bạn đã mua hàng.", uploadFallback: "Telegram không nhận file; nội dung đơn được gửi trực tiếp bên dưới" },
-    en: { delivery: "DELIVERY", order: "Order", product: "Product", description: "Description", content: "Product content", time: "Delivered at", thanks: "Thank you for your purchase.", uploadFallback: "Telegram could not receive the file; your order content is shown below" },
-    zh: { delivery: "发货信息", order: "订单", product: "商品", description: "描述", content: "商品内容", time: "发货时间", thanks: "感谢您的购买。", uploadFallback: "Telegram 无法接收文件，订单内容已直接发送如下" },
+    vi: {
+        delivery: "GIAO HÀNG",
+        orderHeading: "ĐƠN HÀNG",
+        order: "Mã đơn",
+        product: "Sản phẩm",
+        description: "Mô tả",
+        content: "Nội dung sản phẩm",
+        time: "Thời gian giao",
+        date: "Ngày",
+        guideSection: "── Hướng dẫn ──",
+        accountsSection: "── Tài khoản ──",
+        partialSuccess: "Giao hàng (một phần)",
+        fullSuccess: "Giao hàng thành công",
+        outOfStock: "Hết hàng",
+        canceledLine: "Đơn <code>{orderId}</code> đã bị hủy.",
+        refundWalletLine: "Hoàn <b>{amount}đ</b> vào ví.",
+        contactRefundLine: "Admin sẽ liên hệ hoàn tiền.",
+        partialDeliveredCount: "giao được {delivered}/{requested}",
+        partialRefundNote: "Chỉ còn <b>{delivered}/{requested}</b> sản phẩm. Đã hoàn <b>{amount}đ</b> vào ví.",
+        partialOnlyNote: "Chỉ giao được <b>{delivered}/{requested}</b> sản phẩm.",
+        fileAttachment: "File giao hàng",
+        contactSuccess: "Đặt hàng thành công",
+        contactBody: "Admin sẽ liên hệ bạn để giao hàng.\nVui lòng liên hệ:",
+        thanks: "Cảm ơn bạn đã mua hàng.",
+        uploadFallback: "Telegram không nhận file; nội dung đơn được gửi trực tiếp bên dưới",
+    },
+    en: {
+        delivery: "DELIVERY",
+        orderHeading: "ORDER",
+        order: "Order",
+        product: "Product",
+        description: "Description",
+        content: "Product content",
+        time: "Delivered at",
+        date: "Date",
+        guideSection: "── Guide ──",
+        accountsSection: "── Accounts ──",
+        partialSuccess: "Partial delivery",
+        fullSuccess: "Delivery successful",
+        outOfStock: "Out of stock",
+        canceledLine: "Order <code>{orderId}</code> has been canceled.",
+        refundWalletLine: "Refunded <b>{amount}đ</b> to your wallet.",
+        contactRefundLine: "An admin will contact you for a refund.",
+        partialDeliveredCount: "delivered {delivered}/{requested}",
+        partialRefundNote: "Only <b>{delivered}/{requested}</b> items remained. Refunded <b>{amount}đ</b> to your wallet.",
+        partialOnlyNote: "Only <b>{delivered}/{requested}</b> items could be delivered.",
+        fileAttachment: "Delivery file",
+        contactSuccess: "Order placed successfully",
+        contactBody: "An admin will contact you for delivery.\nPlease contact:",
+        thanks: "Thank you for your purchase.",
+        uploadFallback: "Telegram could not receive the file; your order content is shown below",
+    },
+    zh: {
+        delivery: "发货信息",
+        orderHeading: "订单",
+        order: "订单",
+        product: "商品",
+        description: "描述",
+        content: "商品内容",
+        time: "发货时间",
+        date: "日期",
+        guideSection: "── 使用说明 ──",
+        accountsSection: "── 账号列表 ──",
+        partialSuccess: "部分发货",
+        fullSuccess: "发货成功",
+        outOfStock: "已售罄",
+        canceledLine: "订单 <code>{orderId}</code> 已取消。",
+        refundWalletLine: "已退款 <b>{amount}đ</b> 至您的钱包。",
+        contactRefundLine: "管理员将联系您退款。",
+        partialDeliveredCount: "已发 {delivered}/{requested}",
+        partialRefundNote: "仅剩 <b>{delivered}/{requested}</b> 件商品，已退款 <b>{amount}đ</b> 至钱包。",
+        partialOnlyNote: "仅可发货 <b>{delivered}/{requested}</b> 件商品。",
+        fileAttachment: "发货文件",
+        contactSuccess: "下单成功",
+        contactBody: "管理员将联系您发货。\n请联系：",
+        thanks: "感谢您的购买。",
+        uploadFallback: "Telegram 无法接收文件，订单内容已直接发送如下",
+    },
 };
 
 function deliveryCopy(lang = "vi") {
@@ -727,11 +803,12 @@ export async function deliverOrder({
     }
 
     // product và user độc lập → fetch song song (user chỉ dùng cho lang + notify về sau).
-    const [product, user] = await Promise.all([
+    const [product, user, productTranslations] = await Promise.all([
         prisma.product.findUnique({ where: { id: order.productId } }),
         order.userId
             ? prisma.user.findUnique({ where: { id: order.userId } }).catch(() => null)
             : Promise.resolve(null),
+        getProductTranslations({ prisma }).catch(() => ({})),
     ]);
     if (!product) {
         // Rollback nếu product biến mất
@@ -744,28 +821,29 @@ export async function deliverOrder({
 
     const chatId = Number(order.chatId);
     const lang = user?.language || "vi";
+    const localizedProduct = localizeProduct(product, lang, productTranslations);
 
     let result;
     try {
         switch (product.deliveryMode) {
             case "STOCK_LINES":
-                result = await deliverStockLines({ prisma, telegram, order, product, chatId, lang });
+                result = await deliverStockLines({ prisma, telegram, order, product: localizedProduct, chatId, lang });
                 break;
             case "TEXT":
-                result = await deliverText({ prisma, telegram, order, product, chatId, lang });
+                result = await deliverText({ prisma, telegram, order, product: localizedProduct, chatId, lang });
                 break;
             case "FILE":
-                result = await deliverFile({ prisma, telegram, order, product, chatId, lang });
+                result = await deliverFile({ prisma, telegram, order, product: localizedProduct, chatId, lang });
                 break;
             case "CONTACT":
-                result = await deliverContact({ prisma, telegram, order, product, chatId, lang });
+                result = await deliverContact({ prisma, telegram, order, product: localizedProduct, chatId, lang, rawProduct: product });
                 break;
             case "API_CALL":
                 result = await deliverApiCall({
                     prisma,
                     telegram,
                     order,
-                    product,
+                    product: localizedProduct,
                     chatId,
                     lang,
                     silentCustomerFailure,
@@ -889,14 +967,17 @@ async function deliverContact({ prisma, telegram, order, product, chatId, lang =
             adminId,
             `${iconOf("ORDER_DELIVERY")} <b>Đơn CONTACT cần xử lý</b>\n\n`
             + `Mã đơn: <code>${escapeHtml(orderId)}</code>\n`
-            + `Sản phẩm: ${escapeHtml(product.name)}\n`
+            + `Sản phẩm: ${escapeHtml((arguments[0]?.rawProduct || product).name)}\n`
             + `User: <code>${escapeHtml(String(order.odelegramId))}</code>\n`
             + `Số tiền: ${order.finalAmount.toLocaleString()}đ`,
             { parse_mode: "HTML" }
         )),
         telegram.sendMessage(
             chatId,
-            `<b>Đặt hàng thành công</b>\n━━━━━━━━━━━━━━━━\nMã đơn: <code>${escapeHtml(orderId)}</code>\nSản phẩm: <b>${escapeHtml(product.name)}</b>\n${iconOf("ORDER_TIME")} Thời gian: <b>${escapeHtml(vnDeliveryTime())}</b>\n\nAdmin sẽ liên hệ bạn để giao hàng.\nVui lòng liên hệ: @${escapeHtml(adminUsername)}`,
+            (() => {
+                const c = deliveryCopy(lang);
+                return `<b>${c.contactSuccess}</b>\n━━━━━━━━━━━━━━━━\n${c.order}: <code>${escapeHtml(orderId)}</code>\n${c.product}: <b>${escapeHtml(product.name)}</b>\n${iconOf("ORDER_TIME")} ${c.time}: <b>${escapeHtml(vnDeliveryTime())}</b>\n\n${c.contactBody} @${escapeHtml(adminUsername)}`;
+            })(),
             { parse_mode: "HTML" }
         ),
     ];
@@ -940,8 +1021,8 @@ async function deliverStockLines({ prisma, telegram, order, product, chatId, lan
             });
             await telegram.sendMessage(chatId,
                 isPaidUpfront
-                    ? `${iconOf("STATUS_ERROR")} <b>Hết hàng</b>\nĐơn <code>${orderId}</code> đã bị hủy.\n${iconOf("STATUS_SUCCESS")} Hoàn <b>${order.finalAmount.toLocaleString()}đ</b> vào ví.`
-                    : `${iconOf("STATUS_ERROR")} <b>Hết hàng</b>\nĐơn <code>${orderId}</code> đã bị hủy.\nAdmin sẽ liên hệ hoàn tiền.`,
+                    ? `${iconOf("STATUS_ERROR")} <b>${copy.outOfStock}</b>\n${copy.canceledLine.replace("{orderId}", orderId)}\n${iconOf("STATUS_SUCCESS")} ${copy.refundWalletLine.replace("{amount}", order.finalAmount.toLocaleString())}`
+                    : `${iconOf("STATUS_ERROR")} <b>${copy.outOfStock}</b>\n${copy.canceledLine.replace("{orderId}", orderId)}\n${copy.contactRefundLine}`,
                 { parse_mode: "HTML" }
             ).catch((error) => console.warn(`[deliver] order ${order.id} canceled/refunded but customer notification failed: ${error.message}`));
             return { deliveryRef: "OUT_OF_STOCK" };
@@ -956,18 +1037,18 @@ async function deliverStockLines({ prisma, telegram, order, product, chatId, lan
         // Build and send partial delivery file
         const deliveredAt = new Date();
         const dateStr = vnDeliveryTime(deliveredAt);
-        let fileContent = `ĐƠN HÀNG: ${orderId}\n`;
-        fileContent += `Sản phẩm: ${product.name} × ${delivered} (giao được ${delivered}/${requested})\n`;
-        fileContent += `Ngày: ${dateStr}\n`;
-        if (product.description) fileContent += `\n── Hướng dẫn ──\n${product.description}\n`;
-        fileContent += `\n── Tài khoản ──\n`;
+        let fileContent = `${copy.orderHeading}: ${orderId}\n`;
+        fileContent += `${copy.product}: ${product.name} × ${delivered} (${copy.partialDeliveredCount.replace("{delivered}", delivered).replace("{requested}", requested)})\n`;
+        fileContent += `${copy.date}: ${dateStr}\n`;
+        if (product.description) fileContent += `\n${copy.guideSection}\n${product.description}\n`;
+        fileContent += `\n${copy.accountsSection}\n`;
         claimedItems.forEach((item, i) => { fileContent += `#${i + 1}\n${item.content}\n\n`; });
 
         const partialNote = isPaidUpfront && refundAmount > 0
-            ? `\n${iconOf("STATUS_WARNING")} Chỉ còn <b>${delivered}/${requested}</b> sản phẩm. Đã hoàn <b>${refundAmount.toLocaleString()}đ</b> vào ví.`
-            : `\n${iconOf("STATUS_WARNING")} Chỉ giao được <b>${delivered}/${requested}</b> sản phẩm.`;
+            ? `\n${iconOf("STATUS_WARNING")} ${copy.partialRefundNote.replace("{delivered}", delivered).replace("{requested}", requested).replace("{amount}", refundAmount.toLocaleString())}`
+            : `\n${iconOf("STATUS_WARNING")} ${copy.partialOnlyNote.replace("{delivered}", delivered).replace("{requested}", requested)}`;
 
-        let caption = `${iconOf("STATUS_SUCCESS")} <b>Giao hàng (một phần)</b>\n━━━━━━━━━━━━━━━━\nMã đơn: <code>${orderId}</code>\nSản phẩm: <b>${escapeHtml(product.name)}</b> × ${delivered}\n${iconOf("ORDER_TIME")} ${copy.time}: <b>${escapeHtml(dateStr)}</b>${partialNote}`;
+        let caption = `${iconOf("STATUS_SUCCESS")} <b>${copy.partialSuccess}</b>\n━━━━━━━━━━━━━━━━\n${copy.order}: <code>${orderId}</code>\n${copy.product}: <b>${escapeHtml(product.name)}</b> × ${delivered}\n${iconOf("ORDER_TIME")} ${copy.time}: <b>${escapeHtml(dateStr)}</b>${partialNote}`;
         if (product.description) caption += `\n\n${iconOf("DELIVERY_DESC")} ${escapeHtml(product.description.slice(0, 200))}`;
         if (caption.length > 1020) caption = caption.slice(0, 1020) + "…";
 
@@ -1044,15 +1125,15 @@ async function deliverStockLines({ prisma, telegram, order, product, chatId, lan
     const deliveredAt = new Date();
     const dateStr = vnDeliveryTime(deliveredAt);
     let fileContent = "";
-    fileContent += `ĐƠN HÀNG: ${orderId}\n`;
-    fileContent += `Sản phẩm: ${product.name} × ${order.quantity}\n`;
-    fileContent += `Ngày: ${dateStr}\n`;
+    fileContent += `${copy.orderHeading}: ${orderId}\n`;
+    fileContent += `${copy.product}: ${product.name} × ${order.quantity}\n`;
+    fileContent += `${copy.date}: ${dateStr}\n`;
 
     if (product.description) {
-        fileContent += `\n── Hướng dẫn ──\n${product.description}\n`;
+        fileContent += `\n${copy.guideSection}\n${product.description}\n`;
     }
 
-    fileContent += `\n── Tài khoản ──\n`;
+    fileContent += `\n${copy.accountsSection}\n`;
     items.forEach((item, index) => {
         fileContent += `#${index + 1}\n${item.content}\n\n`;
     });
@@ -1060,9 +1141,9 @@ async function deliverStockLines({ prisma, telegram, order, product, chatId, lan
     const filename = `ORD${orderId}_DELIVERY.txt`;
     const kb = channelButton();
 
-    let caption = `${iconOf("STATUS_SUCCESS")} <b>Giao hàng thành công</b>\n━━━━━━━━━━━━━━━━\n` +
-        `Mã đơn: <code>${orderId}</code>\n` +
-        `Sản phẩm: <b>${escapeHtml(product.name)}</b> × ${order.quantity}\n` +
+    let caption = `${iconOf("STATUS_SUCCESS")} <b>${copy.fullSuccess}</b>\n━━━━━━━━━━━━━━━━\n` +
+        `${copy.order}: <code>${orderId}</code>\n` +
+        `${copy.product}: <b>${escapeHtml(product.name)}</b> × ${order.quantity}\n` +
         `${iconOf("ORDER_TIME")} ${copy.time}: <b>${escapeHtml(dateStr)}</b>`;
     if (product.description) {
         const shortDesc = escapeHtml(product.description.slice(0, 300));
@@ -1813,11 +1894,11 @@ async function deliverFile({ prisma, telegram, order, product, chatId, lang = "v
     if (product.description) {
         await telegram.sendMessage(
             chatId,
-            `<b>Giao hàng thành công</b>\n━━━━━━━━━━━━━━━━\n` +
-            `Mã đơn: <code>${orderId}</code>\n` +
-            `Sản phẩm: <b>${escapeHtml(product.name)}</b> x${order.quantity}\n` +
+            `<b>${copy.fullSuccess}</b>\n━━━━━━━━━━━━━━━━\n` +
+            `${copy.order}: <code>${orderId}</code>\n` +
+            `${copy.product}: <b>${escapeHtml(product.name)}</b> x${order.quantity}\n` +
             `${timeLine}\n\n` +
-            `${iconOf("DELIVERY_DESC")} <b>Mô tả:</b>\n${escapeHtml(product.description)}`,
+            `${iconOf("DELIVERY_DESC")} <b>${copy.description}:</b>\n${escapeHtml(product.description)}`,
             { parse_mode: "HTML" }
         );
     }
@@ -1829,10 +1910,10 @@ async function deliverFile({ prisma, telegram, order, product, chatId, lang = "v
             { source: buffer, filename },
             {
                 caption: product.description
-                    ? `${iconOf("DELIVERY_FILE")} File giao hàng — Mã đơn: <code>${orderId}</code>`
-                    : `<b>Giao hàng thành công</b>\n━━━━━━━━━━━━━━━━\n` +
-                      `Mã đơn: <code>${orderId}</code>\n` +
-                      `Sản phẩm: <b>${escapeHtml(product.name)}</b> x${order.quantity}\n` +
+                    ? `${iconOf("DELIVERY_FILE")} ${copy.fileAttachment} — ${copy.order}: <code>${orderId}</code>`
+                    : `<b>${copy.fullSuccess}</b>\n━━━━━━━━━━━━━━━━\n` +
+                      `${copy.order}: <code>${orderId}</code>\n` +
+                      `${copy.product}: <b>${escapeHtml(product.name)}</b> x${order.quantity}\n` +
                       `${timeLine}`,
                 parse_mode: "HTML",
                 ...(kb ? { reply_markup: kb } : {}),

@@ -14,6 +14,7 @@ import { formatRateHint, formatUsdPrimary, liveUsdVndRate, orderDisplayRate } fr
 import { flashBadge, flashPricePair } from "../flash-sale-text.js";
 import { formatTokens } from "../apikey-pricing.js";
 import { hasTrackedStockCount } from "../api-provider.js";
+import { resolveProductCopy } from "../product-i18n.js";
 
 /**
  * Render icon của 1 key thành HTML (kèm <tg-emoji> nếu admin đã gán custom emoji ID).
@@ -77,6 +78,14 @@ const MSG_LABELS = {
         sold: "Đã bán",
         description: "Mô tả",
         note: "Lưu ý",
+        qtyDiscount: "Giảm SL",
+        vipDiscount: "Giảm VIP",
+        discount: "Giảm giá",
+        orderSuccessTitle: "ĐẶT HÀNG THÀNH CÔNG",
+        remainingBalance: "Số dư còn lại",
+        methodWallet: "Ví nội bộ",
+        methodQr: "Chuyển khoản QR",
+        autoDeliveryProcessing: "Hệ thống đang xử lý giao hàng tự động.",
     },
     en: {
         customer: "you",
@@ -128,6 +137,14 @@ const MSG_LABELS = {
         sold: "Sold",
         description: "Description",
         note: "Note",
+        qtyDiscount: "Bulk discount",
+        vipDiscount: "VIP discount",
+        discount: "Discount",
+        orderSuccessTitle: "ORDER PLACED SUCCESSFULLY",
+        remainingBalance: "Remaining balance",
+        methodWallet: "Internal wallet",
+        methodQr: "QR bank transfer",
+        autoDeliveryProcessing: "The system is processing automatic delivery.",
     },
     zh: {
         customer: "您",
@@ -179,6 +196,14 @@ const MSG_LABELS = {
         sold: "已售",
         description: "描述",
         note: "注意",
+        qtyDiscount: "批量折扣",
+        vipDiscount: "VIP 折扣",
+        discount: "优惠",
+        orderSuccessTitle: "下单成功",
+        remainingBalance: "剩余余额",
+        methodWallet: "内部钱包",
+        methodQr: "二维码转账",
+        autoDeliveryProcessing: "系统正在处理自动发货。",
     },
 };
 
@@ -194,7 +219,7 @@ function valueLine(label, value) {
 function formatDeliveryInline(content) {
     if (!content) return "";
     // New compact format: lines after "── Tài khoản ──"
-    const newSplit = content.split(/──\s*Tài khoản\s*──/i);
+    const newSplit = content.split(/──\s*(?:Tài khoản|Accounts|账号列表)\s*──/i);
     if (newSplit.length > 1) {
         const accounts = newSplit[1].trim().split(/\n\n+/).filter(Boolean);
         return accounts.map(a => `<code>${escapeHtml(a.trim())}</code>`).join("\n");
@@ -209,8 +234,9 @@ function formatDeliveryInline(content) {
     return `<code>${escapeHtml(content.slice(0, 800))}</code>`;
 }
 
-function productName(product) {
-    return escapeHtml(product?.name || "Sản phẩm");
+function productName(product, lang = "vi") {
+    const copy = resolveProductCopy(product, lang);
+    return escapeHtml(copy.name || msgLabel(lang, "productFallback"));
 }
 
 export function buildMainMenuReferralSection(referralGuide = null, lang = "vi") {
@@ -477,7 +503,8 @@ export function productDetailMessage({ product, stockCount = null, soldCount = n
     const defaultProductIcon = getMenuIconsSync().FIELD_STOCK ?? DEFAULT_ICONS.FIELD_STOCK;
     const cleanIcon = (rawIcon && rawIcon !== "🟢" && rawIcon !== "🔴") ? rawIcon : defaultProductIcon;
     const iconPart = renderTelegramEmoji(cleanIcon, product?.iconEmojiId ?? (rawIcon ? null : getMenuIconIdsSync().FIELD_STOCK ?? null));
-    const name = escapeHtml(product?.name || msgLabel(lang, "productFallback"));
+    const localized = resolveProductCopy(product, lang);
+    const name = escapeHtml(localized.name || msgLabel(lang, "productFallback"));
 
     const lines = [`${iconPart} <b>${name}</b>`];
 
@@ -523,13 +550,13 @@ export function productDetailMessage({ product, stockCount = null, soldCount = n
         lines.push(`${ic("FIELD_SOLD", "📊")} <b>${msgLabel(lang, "sold")}:</b> ${(soldCount ?? 0).toLocaleString("vi-VN")} ${msgLabel(lang, "accounts")}`);
     }
 
-    if (d.description && product?.description) {
-        const desc = truncateText(product.description, 400);
+    if (d.description && localized.description) {
+        const desc = truncateText(localized.description, 400);
         lines.push(`${ic("FIELD_DESC", "💬")} <b>${msgLabel(lang, "description")}:</b>\n<blockquote>${escapeHtml(desc)}</blockquote>`);
     }
 
-    if (product?.note) {
-        const note = truncateText(product.note, 250);
+    if (localized.note) {
+        const note = truncateText(localized.note, 250);
         lines.push(`${ic("FIELD_NOTE", "⚠️")} <b>${msgLabel(lang, "note")}:</b>\n${escapeHtml(note)}`);
     }
 
@@ -542,9 +569,10 @@ export function contactProductMessage({ product, adminUsername, lang = "vi" } = 
         : lang === "zh"
             ? { fallback: "此商品需要管理员确认库存和价格。", intro: "下单前请先联系客服。", contact: "联系" }
             : { fallback: "Gói này cần admin kiểm tra và báo giá trực tiếp.", intro: "Gói này cần tư vấn trước khi đặt.", contact: "Liên hệ" };
-    const description = product?.description || copy.fallback;
+    const localized = resolveProductCopy(product, lang);
+    const description = localized.description || copy.fallback;
 
-    return `<b>${productName(product)}</b>
+    return `<b>${productName(product, lang)}</b>
 ${DIVIDER}
 ${copy.intro}
 
@@ -555,20 +583,23 @@ ${valueLine(copy.contact, `<b>@${escapeHtml(adminUsername || "admin")}</b>`)}`;
 
 export function checkoutMessage({ orderData, balance = 0, missing = 0, lang = "vi" } = {}) {
 
+    const displayProductName = orderData.productId
+        ? (resolveProductCopy({ id: orderData.productId, name: orderData.productName }, lang).name || orderData.productName)
+        : orderData.productName;
     const qtyDiscountLine = orderData.quantityDiscount > 0
-    ? `\n${ic("ORDER_DISCOUNT", "💸")} <b>Giảm SL${orderData.quantityDiscountPercent ? ` (-${orderData.quantityDiscountPercent}%)` : ""}:</b> <b>-${formatUsdPrimary(orderData.quantityDiscount, orderData.currency, { lang, rate: orderDisplayRate(orderData) })}</b>`
+    ? `\n${ic("ORDER_DISCOUNT", "💸")} <b>${msgLabel(lang, "qtyDiscount")}${orderData.quantityDiscountPercent ? ` (-${orderData.quantityDiscountPercent}%)` : ""}:</b> <b>-${formatUsdPrimary(orderData.quantityDiscount, orderData.currency, { lang, rate: orderDisplayRate(orderData) })}</b>`
         : "";
     const couponDiscountLine = orderData.couponDiscount > 0
     ? `\n${ic("ORDER_DISCOUNT", "🎟️")} <b>Coupon:</b> <b>-${formatUsdPrimary(orderData.couponDiscount, orderData.currency, { lang, rate: orderDisplayRate(orderData) })}</b>`
         : "";
     const vipDiscountLine = orderData.vipDiscount > 0
-    ? `\n${ic("VIP_DISCOUNT", "🎁")} <b>Giảm VIP${orderData.vipDiscountPercent ? ` (-${orderData.vipDiscountPercent}%)` : ""}:</b> <b>-${formatUsdPrimary(orderData.vipDiscount, orderData.currency, { lang, rate: orderDisplayRate(orderData) })}</b>`
+    ? `\n${ic("VIP_DISCOUNT", "🎁")} <b>${msgLabel(lang, "vipDiscount")}${orderData.vipDiscountPercent ? ` (-${orderData.vipDiscountPercent}%)` : ""}:</b> <b>-${formatUsdPrimary(orderData.vipDiscount, orderData.currency, { lang, rate: orderDisplayRate(orderData) })}</b>`
         : "";
     // Fallback: nếu không tách được, dùng tổng discount (đơn cũ)
     const discountLine = (qtyDiscountLine || couponDiscountLine || vipDiscountLine)
         ? `${qtyDiscountLine}${couponDiscountLine}${vipDiscountLine}`
         : (orderData.discount > 0
-    ? `\n${ic("ORDER_DISCOUNT", "💸")} <b>Giảm giá:</b> <b>-${formatUsdPrimary(orderData.discount, orderData.currency, { lang, rate: orderDisplayRate(orderData) })}</b>`
+    ? `\n${ic("ORDER_DISCOUNT", "💸")} <b>${msgLabel(lang, "discount")}:</b> <b>-${formatUsdPrimary(orderData.discount, orderData.currency, { lang, rate: orderDisplayRate(orderData) })}</b>`
             : "");
     const missingLine = missing > 0
         ? `\n\n${ic("STATUS_WARNING", "⚠️")} Ví thiếu <b>${formatCurrency(missing)}</b> — nạp thêm hoặc thanh toán QR.`
@@ -594,7 +625,7 @@ export function checkoutMessage({ orderData, balance = 0, missing = 0, lang = "v
             : "";
         return `${ic("LIST_PRODUCTS", "🛒")} <b>${msgLabel(lang, "checkoutTitle")}</b>
 ${DIVIDER}
-${ic("ORDER_PRODUCT", "📦")} <b>${escapeHtml(orderData.productName)}</b>
+${ic("ORDER_PRODUCT", "📦")} <b>${escapeHtml(displayProductName)}</b>
 ${ic("ORDER_QTY", "🔢")} ${msgLabel(lang, "quantity")}: <b>${orderData.quantity}</b>
 ${ic("ORDER_TOTAL", "💰")} ${msgLabel(lang, "subtotal")}: <b>${formatUsdPrimary(orderData.amount, orderData.currency, { lang, rate: orderDisplayRate(orderData) })}</b>${flashLine}${discountLine}
 ${DIVIDER}
@@ -620,22 +651,25 @@ ${ic("PROMPT_CHOOSE", "👇")} Chọn phương thức thanh toán`;
 export function orderSuccessMessage({ order, orderData, balance = null, method = "wallet" } = {}) {
 
     const lang = orderData.lang || "vi";
-    const balanceLine = balance == null ? "" : `\n${ic("ORDER_WALLET", "👛")} Số dư còn lại: <b>${formatUsdPrimary(balance, "VND", { lang, rate: liveUsdVndRate() })}</b>`;
-    const methodLabel = method === "wallet" ? "Ví nội bộ" : "Chuyển khoản QR";
+    const displayProductName = orderData.productId
+        ? (resolveProductCopy({ id: orderData.productId, name: orderData.productName }, lang).name || orderData.productName)
+        : orderData.productName;
+    const balanceLine = balance == null ? "" : `\n${ic("ORDER_WALLET", "👛")} ${msgLabel(lang, "remainingBalance")}: <b>${formatUsdPrimary(balance, "VND", { lang, rate: liveUsdVndRate() })}</b>`;
+    const methodLabel = method === "wallet" ? msgLabel(lang, "methodWallet") : msgLabel(lang, "methodQr");
     // Biên nhận phải nói rõ khách được giá flash sale — đây là bằng chứng họ sẽ giữ
     // lại để đối chiếu nếu sau này thấy giá đã về mức cũ.
     const flashLine = Number(orderData.flashPct) > 0
         ? `\n${flashBadge({ pct: orderData.flashPct, expiresAt: orderData.flashExpiresAt, lang })}`
         : "";
 
-    return `${ic("STATUS_SUCCESS", "✅")} <b>ĐẶT HÀNG THÀNH CÔNG</b>
+    return `${ic("STATUS_SUCCESS", "✅")} <b>${msgLabel(lang, "orderSuccessTitle")}</b>
 ${DIVIDER}
 ${ic("ORDER_ID", "🆔")} <code>${escapeHtml(order.id.slice(-8).toUpperCase())}</code>
-${ic("ORDER_PRODUCT", "📦")} <b>${escapeHtml(orderData.productName)}</b>
+${ic("ORDER_PRODUCT", "📦")} <b>${escapeHtml(displayProductName)}</b>
 ${ic("ORDER_TOTAL", "💰")} <b>${formatUsdPrimary(orderData.finalAmount, orderData.currency, { lang, rate: orderDisplayRate(orderData) })}</b>  ·  ${ic("ORDER_PAYMENT", "💳")} ${methodLabel}${flashLine}
 ${statusLabel(order.status)}${balanceLine}
 
-${ic("AUTO_DELIVERY", "⚙️")} Hệ thống đang xử lý giao hàng tự động.`;
+${ic("AUTO_DELIVERY", "⚙️")} ${msgLabel(lang, "autoDeliveryProcessing")}`;
 }
 
 export function ordersMessage(orders = [], { lang = "vi" } = {}) {
@@ -656,7 +690,8 @@ Bấm <b>Mua hàng</b> để xem danh mục sản phẩm.`;
     }
 
     const lines = orders.map((order, index) => {
-        const name = truncateText(order.product?.name || "Sản phẩm", 30);
+        const localized = order.product ? resolveProductCopy(order.product, lang).name : "";
+        const name = truncateText(localized || msgLabel(lang, "productFallback"), 30);
         return `<b>${index + 1}.</b> <code>${escapeHtml(order.id.slice(-8).toUpperCase())}</code>  ${statusLabel(order.status)}
 └ ${escapeHtml(name)}  ·  <b>${formatUsdPrimary(order.finalAmount, order.currency, { lang, rate: orderDisplayRate(order) })}</b>`;
     });
@@ -684,7 +719,7 @@ export function orderDetailMessage(order, { lang = "vi" } = {}) {
         return `${ic("MY_ORDERS", "📋")} <b>${msgLabel(lang, "orderDetailTitle")}</b>
 ${DIVIDER}
 ${ic("ORDER_ID", "🆔")} <code>${escapeHtml(order.id.slice(-8).toUpperCase())}</code>  ·  ${statusLabel(order.status)}
-${ic("ORDER_PRODUCT", "📦")} <b>${escapeHtml(order.product?.name || "Product")}</b>
+${ic("ORDER_PRODUCT", "📦")} <b>${escapeHtml((order.product ? resolveProductCopy(order.product, lang).name : "") || msgLabel(lang, "productFallback"))}</b>
 ${ic("ORDER_QTY", "🔢")} x${order.quantity}  ·  ${ic("ORDER_TOTAL", "💰")} <b>${formatUsdPrimary(order.finalAmount, order.currency, { lang, rate: orderDisplayRate(order) })}</b>
 ${ic("ORDER_PAYMENT", "💳")} ${escapeHtml(order.paymentMethod || msgLabel(lang, "notSelected"))}  ·  ${ic("ORDER_TIME", "🕐")} ${formatDateTime(order.createdAt)}${delivery}`;
     }

@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { createPortal } from "react-dom";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
-import { Plus, Package, Pencil, Trash2, X, Eye, EyeOff, Copy, Check, ChevronDown, ChevronUp, Link2, Link2Off } from "lucide-react";
+import { Plus, Package, Pencil, Trash2, X, Eye, EyeOff, Copy, Check, ChevronDown, ChevronUp, Link2, Link2Off, Sparkles } from "lucide-react";
 import { api } from "../api/endpoints";
 import SearchBar from "../components/SearchBar";
 import Pagination from "../components/Pagination";
@@ -9,11 +9,31 @@ import TabFilter from "../components/TabFilter";
 import EmptyState from "../components/EmptyState";
 import { formatCurrency, formatDate } from "../utils/format";
 
+const normalizeFormTranslations = (raw) => ({
+  en: {
+    name: raw?.en?.name || "",
+    description: raw?.en?.description || "",
+    note: raw?.en?.note || "",
+  },
+  zh: {
+    name: raw?.zh?.name || "",
+    description: raw?.zh?.description || "",
+    note: raw?.zh?.note || "",
+  },
+});
+
 const EMPTY_FORM = {
   name: "", description: "", price: "", costPrice: "",
   currency: "VND", deliveryMode: "TEXT", payload: "", note: "",
   categoryId: "", minQty: "1", maxQty: "", icon: "📦", iconEmojiId: "",
+  translations: normalizeFormTranslations(),
 };
+
+const LANG_TABS = [
+  { id: "vi", label: "🇻🇳 Tiếng Việt" },
+  { id: "en", label: "🇬🇧 English" },
+  { id: "zh", label: "🇨🇳 中文" },
+];
 
 const STATUS_TABS = [
   { value: "all",      label: "Tất cả" },
@@ -69,6 +89,7 @@ export default function Products() {
   const [sortDir, setSortDir] = useState("desc");
   const [modal, setModal] = useState(null);
   const [form, setForm] = useState(EMPTY_FORM);
+  const [descLang, setDescLang] = useState("vi");
   const [stockProduct, setStockProduct] = useState(null);
   const [stockLines, setStockLines] = useState("");
   const [stockPage, setStockPage] = useState(1);
@@ -106,6 +127,27 @@ export default function Products() {
   const delMut    = useMutation({ mutationFn: (id) => api.deleteProduct(id), onSuccess: () => qc.invalidateQueries(["products"]) });
   const toggleMut = useMutation({ mutationFn: (id) => api.toggleProductActive(id), onSuccess: () => qc.invalidateQueries(["products"]) });
   const unlistMut = useMutation({ mutationFn: (id) => api.toggleProductUnlisted(id), onSuccess: () => qc.invalidateQueries(["products"]) });
+  const translateMut = useMutation({
+    mutationFn: (payload) => api.translateProduct(payload),
+    onSuccess: (res) => {
+      const tr = res?.translations || {};
+      setForm((prev) => ({
+        ...prev,
+        translations: {
+          en: {
+            name: tr.en?.name ?? prev.translations?.en?.name ?? "",
+            description: tr.en?.description ?? prev.translations?.en?.description ?? "",
+            note: tr.en?.note ?? prev.translations?.en?.note ?? "",
+          },
+          zh: {
+            name: tr.zh?.name ?? prev.translations?.zh?.name ?? "",
+            description: tr.zh?.description ?? prev.translations?.zh?.description ?? "",
+            note: tr.zh?.note ?? prev.translations?.zh?.note ?? "",
+          },
+        },
+      }));
+    },
+  });
   const bulkAddMut = useMutation({
     mutationFn: () => api.bulkAddStock(stockProduct.id, stockLines),
     onSuccess: () => { setStockLines(""); qc.invalidateQueries(["stock-items", stockProduct.id]); qc.invalidateQueries(["products"]); },
@@ -130,13 +172,21 @@ export default function Products() {
   const stockTotalPages  = Math.ceil(stockTotal / 50) || 1;
   const stockLineCount   = stockLines.trim().split("\n").filter(Boolean).length;
 
-  function openCreate() { setForm(EMPTY_FORM); setModal({ product: null }); }
+  function openCreate() {
+    setDescLang("vi");
+    translateMut.reset();
+    setForm({ ...EMPTY_FORM, translations: normalizeFormTranslations() });
+    setModal({ product: null });
+  }
   function openEdit(p) {
+    setDescLang("vi");
+    translateMut.reset();
     setForm({
       name: p.name, description: p.description || "", price: p.price, costPrice: p.costPrice || "",
       currency: p.currency || "VND", deliveryMode: p.deliveryMode, payload: p.payload || "", note: p.note || "",
       categoryId: p.categoryId || "", minQty: p.minQty ?? "1", maxQty: p.maxQty || "", icon: p.icon || "📦",
       iconEmojiId: p.iconEmojiId || "",
+      translations: normalizeFormTranslations(p.translations),
     });
     setModal({ product: p });
   }
@@ -147,6 +197,16 @@ export default function Products() {
     setTimeout(() => setCopied(null), 1500);
   }
   const f = (k) => (e) => setForm((prev) => ({ ...prev, [k]: e.target.value }));
+  const fTrans = (lang, field) => (e) => {
+    const val = e.target.value;
+    setForm((prev) => ({
+      ...prev,
+      translations: {
+        ...prev.translations,
+        [lang]: { ...(prev.translations?.[lang] || {}), [field]: val },
+      },
+    }));
+  };
 
   return (
     <div className="space-y-4 pb-10">
@@ -265,7 +325,15 @@ export default function Products() {
                     >
                       <td className="px-3.5 py-3 max-w-[240px]">
                         <p className="font-medium text-slate-100 truncate text-xs">{p.name}</p>
-                        {p.code && <p className="text-[10px] text-slate-500 font-mono mt-0.5">{p.code}</p>}
+                        <div className="flex items-center gap-1.5 mt-0.5 flex-wrap">
+                          {p.code && <span className="text-[10px] text-slate-500 font-mono">{p.code}</span>}
+                          {(p.translations?.en?.name || p.translations?.en?.description || p.translations?.en?.note) && (
+                            <span className="text-[9px] font-mono px-1.5 py-0.2 rounded bg-sky-950/60 text-sky-300 border border-sky-800/40">EN</span>
+                          )}
+                          {(p.translations?.zh?.name || p.translations?.zh?.description || p.translations?.zh?.note) && (
+                            <span className="text-[9px] font-mono px-1.5 py-0.2 rounded bg-rose-950/60 text-rose-300 border border-rose-800/40">ZH</span>
+                          )}
+                        </div>
                       </td>
                       <td className="px-3 py-3 text-slate-400 text-xs">
                         {p.category?.name || <span className="text-slate-600">—</span>}
@@ -557,16 +625,117 @@ export default function Products() {
 
               <div className="border-t border-slate-800/60" />
 
-              {/* Mô tả */}
-              <div>
-                <span className="eyebrow text-slate-400 block mb-1">MÔ TẢ CHI TIẾT</span>
-                <textarea
-                  value={form.description}
-                  onChange={f("description")}
-                  rows={2}
-                  placeholder="Mô tả chi tiết sản phẩm..."
-                  className="w-full dev-input px-3 py-2 text-xs font-sans resize-none"
-                />
+              {/* Mô tả & Lưu ý đa ngôn ngữ (VI / EN / ZH) */}
+              <div className="space-y-2.5">
+                <div className="flex items-center justify-between gap-2 flex-wrap">
+                  <span className="eyebrow text-slate-400">NỘI DUNG ĐA NGÔN NGỮ (VI / EN / ZH)</span>
+                  <button
+                    type="button"
+                    disabled={translateMut.isPending || (!form.name?.trim() && !form.description?.trim() && !form.note?.trim())}
+                    onClick={() => translateMut.mutate({ name: form.name, description: form.description, note: form.note })}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-[11px] font-mono bg-indigo-500/15 text-indigo-300 border border-indigo-500/30 hover:bg-indigo-500/25 disabled:opacity-40 transition-colors cursor-pointer"
+                  >
+                    <Sparkles size={11} />
+                    <span>{translateMut.isPending ? "Đang dịch..." : "Tự dịch Anh / Trung"}</span>
+                  </button>
+                </div>
+
+                <div className="flex items-center gap-1.5 flex-wrap">
+                  {LANG_TABS.map((tab) => {
+                    const hasContent = tab.id === "vi"
+                      ? Boolean(form.description?.trim() || form.note?.trim())
+                      : Boolean(
+                          form.translations?.[tab.id]?.name?.trim() ||
+                          form.translations?.[tab.id]?.description?.trim() ||
+                          form.translations?.[tab.id]?.note?.trim()
+                        );
+                    return (
+                      <button
+                        key={tab.id}
+                        type="button"
+                        onClick={() => setDescLang(tab.id)}
+                        className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11px] font-mono border transition-colors cursor-pointer ${
+                          descLang === tab.id
+                            ? "bg-indigo-600/25 text-indigo-200 border-indigo-500/50"
+                            : "bg-slate-900/60 text-slate-400 border-slate-800 hover:text-slate-200"
+                        }`}
+                      >
+                        <span>{tab.label}</span>
+                        {hasContent && <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />}
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {translateMut.isError && (
+                  <p className="text-[11px] font-mono text-rose-400">
+                    {translateMut.error?.response?.data?.error || translateMut.error?.message || "Không thể dịch tự động"}
+                  </p>
+                )}
+                {translateMut.isSuccess && (
+                  <p className="text-[11px] font-mono text-emerald-400">
+                    Đã tự dịch sang EN / ZH. Bấm tab từng ngôn ngữ để kiểm tra lại rồi Lưu.
+                  </p>
+                )}
+
+                {descLang === "vi" ? (
+                  <>
+                    <div>
+                      <span className="eyebrow text-slate-400 block mb-1">MÔ TẢ CHI TIẾT (TIẾNG VIỆT)</span>
+                      <textarea
+                        value={form.description}
+                        onChange={f("description")}
+                        rows={3}
+                        placeholder="Mô tả chi tiết sản phẩm..."
+                        className="w-full dev-input px-3 py-2 text-xs font-sans resize-y"
+                      />
+                    </div>
+                    <div>
+                      <span className="eyebrow text-slate-400 block mb-1">LƯU Ý / BẢO HÀNH (TIẾNG VIỆT)</span>
+                      <textarea
+                        value={form.note}
+                        onChange={f("note")}
+                        rows={2}
+                        placeholder="Lưu ý bảo hành, điều kiện sử dụng..."
+                        className="w-full dev-input px-3 py-2 text-xs font-sans resize-y"
+                      />
+                    </div>
+                  </>
+                ) : (
+                  <>
+                    <div>
+                      <span className="eyebrow text-slate-400 block mb-1">
+                        TÊN SẢN PHẨM ({descLang.toUpperCase()} — ĐỂ TRỐNG DÙNG TÊN GỐC)
+                      </span>
+                      <input
+                        value={form.translations?.[descLang]?.name || ""}
+                        onChange={fTrans(descLang, "name")}
+                        placeholder={form.name || "Product name..."}
+                        className="w-full dev-input px-3 py-2 text-xs font-sans"
+                      />
+                    </div>
+                    <div>
+                      <span className="eyebrow text-slate-400 block mb-1">MÔ TẢ CHI TIẾT ({descLang.toUpperCase()})</span>
+                      <textarea
+                        value={form.translations?.[descLang]?.description || ""}
+                        onChange={fTrans(descLang, "description")}
+                        rows={3}
+                        placeholder={descLang === "en" ? "Product description in English..." : "商品详情描述（中文）..."}
+                        className="w-full dev-input px-3 py-2 text-xs font-sans resize-y"
+                      />
+                    </div>
+                    <div>
+                      <span className="eyebrow text-slate-400 block mb-1">LƯU Ý / BẢO HÀNH ({descLang.toUpperCase()})</span>
+                      <textarea
+                        value={form.translations?.[descLang]?.note || ""}
+                        onChange={fTrans(descLang, "note")}
+                        rows={2}
+                        placeholder={descLang === "en" ? "Warranty / usage notes in English..." : "质保 / 使用说明（中文）..."}
+                        className="w-full dev-input px-3 py-2 text-xs font-sans resize-y"
+                      />
+                    </div>
+                  </>
+                )}
               </div>
             </div>
 

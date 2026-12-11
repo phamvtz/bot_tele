@@ -17,6 +17,7 @@ import { getMiniAppUrlSync } from "../shop-config.js";
 import { formatTokens } from "../apikey-pricing.js";
 import { KEY_FILTERS } from "../apikey-renew.js";
 import { hasTrackedStockCount, isProductInStock } from "../api-provider.js";
+import { resolveProductCopy } from "../product-i18n.js";
 
 /**
  * Nút USDT dựng theo mạng ĐANG BẬT, không hardcode.
@@ -257,17 +258,18 @@ export function compactProductLabel(product, { stockById = new Map(), soldById =
     const pct = Number(flashPct) > 0 ? Number(flashPct) : 0;
     const prefix = pct ? "⚡ " : "";
     const suffix = pct ? ` −${pct}%` : "";
+    const rawName = resolveProductCopy(product, lang).name || product.name;
     const rawCount = stockById.get(product.id);
     if (hasTrackedStockCount(product, rawCount)) {
         const count = rawCount ?? 0;
         const stockTag = count > 0 ? `[${count}]` : `[${outOfStockLabel || uiLabel(lang, "outOfStock")}]`;
         const maxNameLen = Math.max(36, MAX_PRODUCT_BUTTON_CHARS - prefix.length - stockTag.length - 1 - suffix.length);
-        const name = truncateText(product.name, maxNameLen).toUpperCase();
+        const name = truncateText(rawName, maxNameLen).toUpperCase();
         return `${prefix}${stockTag} ${name}${suffix}`;
     }
 
     const maxNameLen = Math.max(40, MAX_PRODUCT_BUTTON_CHARS - prefix.length - suffix.length);
-    return `${prefix}${truncateText(product.name, maxNameLen).toUpperCase()}${suffix}`;
+    return `${prefix}${truncateText(rawName, maxNameLen).toUpperCase()}${suffix}`;
 }
 
 function buildCategoryButton(category) {
