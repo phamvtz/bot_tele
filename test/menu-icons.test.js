@@ -77,7 +77,7 @@ test("mọi icon dùng trong tin hype đều sửa được ở panel icon", asy
     // đổi được icon của chúng. iconOf() một key không có trong ICON_GROUPS thì
     // trả chuỗi rỗng và panel không hiện dòng nào để sửa.
     const src = await readFile(new URL("../src/broadcast.js", import.meta.url), "utf8");
-    const used = [...src.matchAll(/iconOf\("([A-Z0-9_]+)"\)/g)].map((m) => m[1]);
+    const used = [...src.matchAll(/(?:iconOf|broadcastIcon|configuredActionButton)\("([A-Z0-9_]+)"/g)].map((m) => m[1]);
     assert.ok(used.length >= 8, "không rút được key icon nào từ broadcast.js");
     for (const key of new Set(used)) {
         assert.ok(DEFAULT_ICONS[key], `broadcast dùng icon "${key}" nhưng panel admin không có dòng nào để sửa`);

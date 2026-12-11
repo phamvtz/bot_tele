@@ -3,8 +3,8 @@ import { getApiCallStockCounts } from "./api-provider-stock.js";
 import { broadcastStockNotify } from "./broadcast.js";
 import { filterProductsByVisibleCategories } from "./catalog-visibility.js";
 import { getHiddenCategoryIds } from "./category.js";
-import { escapeHtml } from "./bot-ui/format.js";
-import { iconOf } from "./menu-config.js";
+import { escapeHtml, renderTelegramEmoji } from "./bot-ui/format.js";
+import { DEFAULT_ICONS, getMenuIconIds, getMenuIcons, iconOf } from "./menu-config.js";
 
 export const RESTOCK_SNAPSHOT_SETTING_KEY = "api_stock_restock_snapshot";
 export const DEFAULT_API_STOCK_NOTIFY_INTERVAL_SEC = 30;
@@ -177,16 +177,34 @@ export async function notifyAdminsApiRestock({
     const host = getProviderLabel(product);
     const productUrl = botUsername ? `https://t.me/${botUsername}?start=product_${product.id}` : null;
 
-    let text = `${iconOf("STOCK_IMPORT_OK")} <b>Nguồn API vừa lên hàng!</b>\n\n`
-        + `${iconOf("STOCK_IMPORT_PRODUCT")} <b>Sản phẩm:</b> ${safeName}\n`
-        + `${iconOf("STOCK_IMPORT_ADDED")} <b>Thêm:</b> +${addedCount} (từ ${previousStock} → <b>${currentStock}</b>)\n`
-        + `${iconOf("STOCK_IMPORT_TOTAL")} <b>Tồn kho hiện tại:</b> <b>${currentStock}</b>`;
+    const [menuIcons, menuIconIds] = await Promise.all([
+        getMenuIcons().catch(() => ({})),
+        getMenuIconIds().catch(() => ({})),
+    ]);
+    const restockIcon = (action) => renderTelegramEmoji(
+        menuIcons?.[action] ?? iconOf(action) ?? DEFAULT_ICONS[action] ?? "",
+        menuIconIds?.[action] ?? null,
+    );
+
+    let text = `${restockIcon("STOCK_IMPORT_OK")} <b>Nguồn API vừa lên hàng!</b>\n\n`
+        + `${restockIcon("STOCK_IMPORT_PRODUCT")} <b>Sản phẩm:</b> ${safeName}\n`
+        + `${restockIcon("STOCK_IMPORT_ADDED")} <b>Thêm:</b> +${addedCount} (từ ${previousStock} → <b>${currentStock}</b>)\n`
+        + `${restockIcon("STOCK_IMPORT_TOTAL")} <b>Tồn kho hiện tại:</b> <b>${currentStock}</b>`;
     if (host) {
         text += `\n🌐 <b>Nguồn:</b> <code>${escapeHtml(host)}</code>`;
     }
 
+    const btnIconId = menuIconIds?.LIST_PRODUCTS;
     const replyMarkup = productUrl
-        ? { inline_keyboard: [[{ text: `${iconOf("LIST_PRODUCTS")} Xem sản phẩm`, url: productUrl }]] }
+        ? {
+            inline_keyboard: [[{
+                text: btnIconId
+                    ? "Xem sản phẩm"
+                    : `${menuIcons?.LIST_PRODUCTS ?? iconOf("LIST_PRODUCTS") ?? ""} Xem sản phẩm`.trim(),
+                url: productUrl,
+                ...(btnIconId ? { icon_custom_emoji_id: btnIconId } : {}),
+            }]],
+        }
         : undefined;
 
     const results = await Promise.allSettled(

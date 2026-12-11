@@ -201,6 +201,16 @@ function escapeHtml(str) {
 /**
  * Broadcast stock restock notification to all users with photo + caption if available
  */
+function configuredActionButton(action, label, target, icons = null, iconIds = null) {
+    const id = iconIds?.[action];
+    const fallbackIcon = icons?.[action] ?? iconOf(action) ?? DEFAULT_ICONS[action] ?? "";
+    return {
+        text: id ? label : `${fallbackIcon} ${label}`.trim(),
+        ...target,
+        ...(id ? { icon_custom_emoji_id: id } : {}),
+    };
+}
+
 export async function broadcastStockNotify(
     bot,
     productName,
@@ -216,22 +226,34 @@ export async function broadcastStockNotify(
     }
     const shopUrl = botUsername ? `https://t.me/${botUsername}?start=product_${productId}` : null;
 
+    const [[menuIcons, menuIconIds], users] = await Promise.all([
+        Promise.all([
+            getMenuIcons().catch(() => ({})),
+            getMenuIconIds().catch(() => ({})),
+        ]),
+        prisma.user.findMany({
+            where: { isBlocked: false },
+            select: { telegramId: true },
+        }),
+    ]);
+
     const safeName = escapeHtml(productName);
     const addedValue = showPlus ? `+${addedCount}` : `${addedCount}`;
     const addedSuffix = unitLabel ? ` ${escapeHtml(unitLabel)}` : "";
-    // Dùng bộ key riêng nhóm "Nhập kho" để admin đổi được từng icon trong panel
-    // (trước đây dùng chung RESTOCK/ORDER_PRODUCT/ADMIN_ADD/FIELD_SOLD nên sửa 1 icon
-    // sẽ ảnh hưởng cả tin nhắn khác).
-    const text = `${iconOf("RESTOCK_TITLE")} <b>Kho hàng vừa được bổ sung!</b>\n\n${iconOf("RESTOCK_PRODUCT")} <b>${safeName}</b>\n${iconOf("RESTOCK_ADDED")} Thêm: <b>${addedValue}</b>${addedSuffix}\n${iconOf("RESTOCK_TOTAL")} Tồn kho hiện tại: <b>${currentStock}</b>`;
+    // Dùng bộ key riêng nhóm "Nhập kho" + broadcastIcon để render cả custom emoji (<tg-emoji>)
+    // lẫn emoji thường khi CUSTOM_EMOJI_ICONS bật.
+    const text = `${broadcastIcon("RESTOCK_TITLE", menuIcons, menuIconIds)} <b>Kho hàng vừa được bổ sung!</b>\n\n`
+        + `${broadcastIcon("RESTOCK_PRODUCT", menuIcons, menuIconIds)} <b>${safeName}</b>\n`
+        + `${broadcastIcon("RESTOCK_ADDED", menuIcons, menuIconIds)} Thêm: <b>${addedValue}</b>${addedSuffix}\n`
+        + `${broadcastIcon("RESTOCK_TOTAL", menuIcons, menuIconIds)} Tồn kho hiện tại: <b>${currentStock}</b>`;
 
     const replyMarkup = shopUrl
-        ? { inline_keyboard: [[{ text: `${iconOf("LIST_PRODUCTS")} Mua ngay`, url: shopUrl }]] }
+        ? {
+            inline_keyboard: [[
+                configuredActionButton("LIST_PRODUCTS", "Mua ngay", { url: shopUrl }, menuIcons, menuIconIds),
+            ]],
+        }
         : undefined;
-
-    const users = await prisma.user.findMany({
-        where: { isBlocked: false },
-        select: { telegramId: true },
-    });
 
     // Đường dẫn local tương đối ("/uploads/...") không phải URL/file_id hợp lệ của Telegram.
     let usableImage = imageSource && !String(imageSource).trim().startsWith("/") ? imageSource : null;
@@ -509,14 +531,8 @@ async function _runBroadcastNewOrder(botLike, info) {
         getMenuIcons(),
         getMenuIconIds(),
     ]);
-    const configuredButton = (action, label, target) => {
-        const id = menuIconIds[action];
-        return {
-            text: id ? label : `${menuIcons[action] ?? DEFAULT_ICONS[action] ?? ""} ${label}`.trim(),
-            ...target,
-            ...(id ? { icon_custom_emoji_id: id } : {}),
-        };
-    };
+    const configuredButton = (action, label, target) =>
+        configuredActionButton(action, label, target, menuIcons, menuIconIds);
 
     let sentCount = 0;
     let failCount = 0;
@@ -659,14 +675,8 @@ async function _runBroadcastGiftRedeem(botLike, info) {
         getMenuIcons(),
         getMenuIconIds(),
     ]);
-    const configuredButton = (action, label, target) => {
-        const id = menuIconIds[action];
-        return {
-            text: id ? label : `${menuIcons[action] ?? DEFAULT_ICONS[action] ?? ""} ${label}`.trim(),
-            ...target,
-            ...(id ? { icon_custom_emoji_id: id } : {}),
-        };
-    };
+    const configuredButton = (action, label, target) =>
+        configuredActionButton(action, label, target, menuIcons, menuIconIds);
 
     let sentCount = 0;
     let failCount = 0;

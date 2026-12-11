@@ -17,7 +17,8 @@ import { getRevenueByDay } from "./stats.js";
 import { summarizeDailySpend, summarizeUserDailySpend, periodRevenueBounds, summarizePeriodOrders } from "./spend-stats.js";
 import { fetchSpendRows } from "./spend-store.js";
 import { SETTLED_ORDER_STATUSES } from "./lib/payment-events.js";
-import { invalidateMenuCache, ICON_GROUPS, DEFAULT_MENU_BUTTON_STYLES, normalizeMenuButtonStyles, iconOf } from "./menu-config.js";
+import { invalidateMenuCache, ICON_GROUPS, DEFAULT_ICONS, DEFAULT_MENU_BUTTON_STYLES, getMenuIcons, getMenuIconIds, normalizeMenuButtonStyles, iconOf } from "./menu-config.js";
+import { escapeHtml, renderTelegramEmoji } from "./bot-ui/format.js";
 import {
     DEFAULT_API_STOCK_NOTIFY_INTERVAL_SEC,
     DEFAULT_API_STOCK_NOTIFY_MIN_INCREASE,
@@ -2864,6 +2865,22 @@ router.get("/stock-items", async (req, res) => {
     } catch (e) { res.status(500).json({ error: e.message }); }
 });
 
+async function notifyAdminsStockImported({ product, productId, count, unitLabel, currentStock }) {
+    if (!_bot || !ADMIN_IDS.length) return;
+    const [menuIcons, menuIconIds] = await Promise.all([
+        getMenuIcons().catch(() => ({})),
+        getMenuIconIds().catch(() => ({})),
+    ]);
+    const impIcon = (k) => renderTelegramEmoji(menuIcons?.[k] ?? iconOf(k) ?? DEFAULT_ICONS[k] ?? "", menuIconIds?.[k] ?? null);
+    const adminText = `${impIcon("STOCK_IMPORT_OK")} <b>Nhập kho thành công</b>\n\n`
+        + `${impIcon("STOCK_IMPORT_PRODUCT")} Sản phẩm: ${escapeHtml(product?.name || productId)}\n`
+        + `${impIcon("STOCK_IMPORT_ADDED")} Đã thêm: ${count} ${unitLabel}\n`
+        + `${impIcon("STOCK_IMPORT_TOTAL")} Tồn kho: ${currentStock}`;
+    await Promise.allSettled(
+        ADMIN_IDS.map((id) => _bot.telegram.sendMessage(id, adminText, { parse_mode: "HTML" }))
+    );
+}
+
 router.post("/stock-items/bulk", async (req, res) => {
     try {
         const { productId, lines } = req.body;
@@ -2877,15 +2894,7 @@ router.post("/stock-items/bulk", async (req, res) => {
         await autoEnableOnStock(productId);
         const product = await prisma.product.findUnique({ where: { id: productId }, select: { name: true, imageFileId: true, imageUrl: true } });
         const currentStock = await prisma.stockItem.count({ where: { productId, isSold: false } });
-        if (_bot && ADMIN_IDS.length) {
-            await Promise.allSettled(
-                ADMIN_IDS.map((id) => _bot.telegram.sendMessage(
-                    id,
-                    `${iconOf("STOCK_IMPORT_OK")} *Nhập kho thành công*\n\n${iconOf("STOCK_IMPORT_PRODUCT")} Sản phẩm: ${product?.name || productId}\n${iconOf("STOCK_IMPORT_ADDED")} Đã thêm: ${result.count} mục\n${iconOf("STOCK_IMPORT_TOTAL")} Tồn kho: ${currentStock}`,
-                    { parse_mode: "Markdown" }
-                ))
-            );
-        }
+        await notifyAdminsStockImported({ product, productId, count: result.count, unitLabel: "mục", currentStock });
         if (_bot) {
             broadcastStockNotify(_bot, product?.name || productId, productId, result.count, currentStock, product?.imageFileId || product?.imageUrl || null)
                 .catch((e) => console.error("broadcastStockNotify error:", e.message));
@@ -2913,15 +2922,7 @@ router.post("/stock-items/bulk-items", async (req, res) => {
         await autoEnableOnStock(productId);
         const product = await prisma.product.findUnique({ where: { id: productId }, select: { name: true, imageFileId: true, imageUrl: true } });
         const currentStock = await prisma.stockItem.count({ where: { productId, isSold: false } });
-        if (_bot && ADMIN_IDS.length) {
-            await Promise.allSettled(
-                ADMIN_IDS.map((id) => _bot.telegram.sendMessage(
-                    id,
-                    `${iconOf("STOCK_IMPORT_OK")} *Nhập kho thành công*\n\n${iconOf("STOCK_IMPORT_PRODUCT")} Sản phẩm: ${product?.name || productId}\n${iconOf("STOCK_IMPORT_ADDED")} Đã thêm: ${result.count} file\n${iconOf("STOCK_IMPORT_TOTAL")} Tồn kho: ${currentStock}`,
-                    { parse_mode: "Markdown" }
-                ))
-            );
-        }
+        await notifyAdminsStockImported({ product, productId, count: result.count, unitLabel: "file", currentStock });
         if (_bot) {
             broadcastStockNotify(_bot, product?.name || productId, productId, result.count, currentStock, product?.imageFileId || product?.imageUrl || null)
                 .catch((e) => console.error("broadcastStockNotify error:", e.message));
