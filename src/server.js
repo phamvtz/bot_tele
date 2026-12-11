@@ -1777,26 +1777,25 @@ async function startRuntimeServices(WEBHOOK_PATH) {
       console.warn("Could not refresh user command menu:", getErrorMessage(e));
     }
 
-    // Gắn nút mở nhanh Mini App ở góc trái khung chat Telegram khi MINI_APP_URL được cấu hình
+    // Nút góc trái khung chat Telegram: mặc định là nút "Menu" (danh sách lệnh).
+    // Đặt MINI_APP_MENU_BUTTON=true nếu muốn đổi lại thành nút "🛍 Mở Shop" (web_app).
     // Telegraf setChatMenuButton nhận `menuButton` (camelCase), KHÔNG phải `menu_button`.
     try {
-      const miniAppUrl = await getMiniAppUrl();
-      if (miniAppUrl) {
-        await retryTelegramStartup(
-          "set chat menu button (Mini App)",
-          () => bot.telegram.setChatMenuButton({
-            menuButton: {
-              type: "web_app",
-              text: "🛍 Mở Shop",
-              web_app: { url: miniAppUrl },
-            },
-          }),
-          3,
-        );
-        console.log(`🛍 Mini App menu button configured: ${miniAppUrl}`);
-      }
+      const useMiniAppMenuButton = String(process.env.MINI_APP_MENU_BUTTON || "").toLowerCase() === "true";
+      const miniAppUrl = useMiniAppMenuButton ? await getMiniAppUrl() : null;
+      const targetMenuButton = miniAppUrl
+        ? { type: "web_app", text: "🛍 Mở Shop", web_app: { url: miniAppUrl } }
+        : { type: "commands" };
+      await retryTelegramStartup(
+        miniAppUrl ? "set chat menu button (Mini App)" : "set chat menu button (Menu commands)",
+        () => bot.telegram.setChatMenuButton({ menuButton: targetMenuButton }),
+        3,
+      );
+      console.log(miniAppUrl
+        ? `🛍 Mini App menu button configured: ${miniAppUrl}`
+        : "📋 Chat menu button configured: Menu (commands)");
     } catch (e) {
-      console.warn("Could not configure Mini App menu button:", getErrorMessage(e));
+      console.warn("Could not configure chat menu button:", getErrorMessage(e));
     }
 
     // Admin commands (includes admin panel)
