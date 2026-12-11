@@ -181,11 +181,15 @@ async function processOrder({ amount, upperContent, eventKey, telegram, activeOr
         sendLog("ORDER", `✅ *ĐƠN HÀNG ĐÃ THANH TOÁN*\n📦 Order ID: \`${order.id}\`\n💰 Số tiền: ${order.finalAmount.toLocaleString()}đ`);
         await clearPaymentMessages?.(order.chatId || order.odelegramId, `order:${order.id}`);
 
-        await deliverOrder({
-            prisma,
-            telegram,
-            order: { ...order, status: "PAID", paymentRef: eventKey },
-        });
+        try {
+            await deliverOrder({
+                prisma,
+                telegram,
+                order: { ...order, status: "PAID", paymentRef: eventKey },
+            });
+        } catch (error) {
+            console.error(`[bank] deliverOrder failed for paid order ${order.id}:`, error.message);
+        }
         return "matched";
     }
 

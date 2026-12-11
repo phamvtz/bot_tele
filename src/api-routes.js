@@ -17,7 +17,7 @@ import { getRevenueByDay } from "./stats.js";
 import { summarizeDailySpend, summarizeUserDailySpend, periodRevenueBounds, summarizePeriodOrders } from "./spend-stats.js";
 import { fetchSpendRows } from "./spend-store.js";
 import { SETTLED_ORDER_STATUSES } from "./lib/payment-events.js";
-import { invalidateMenuCache, ICON_GROUPS, iconOf } from "./menu-config.js";
+import { invalidateMenuCache, ICON_GROUPS, DEFAULT_MENU_BUTTON_STYLES, normalizeMenuButtonStyles, iconOf } from "./menu-config.js";
 import { adminRouter as sellerKeyRouter } from "./seller-api.js";
 import { invalidateShopConfig, getSepayApiKeySync } from "./shop-config.js";
 import { invalidateCategoryCache } from "./category.js";
@@ -629,6 +629,16 @@ router.post("/orders/:id/redeliver", async (req, res) => {
             }
             logAction("web-admin", "MANUAL_REDELIVER_RESEND", order.id, sent);
             return res.json({ ok: true, status: "DELIVERED", resent: true, ...sent });
+        }
+
+        if (String(order.deliveryRef || "").endsWith("_WIP")) {
+            return res.status(409).json({
+                ok: false,
+                blocked: true,
+                status: order.status,
+                deliveryRef: order.deliveryRef,
+                error: `Đơn đang bị khóa ${order.deliveryRef}${order.deliveryError ? ` — ${order.deliveryError}` : ""}. Hãy kiểm tra bên nhà cung cấp rồi bấm "Gỡ khóa WIP" trước khi Giao lại.`,
+            });
         }
 
         // Chưa có nội dung giao → giao mới (claim kho). Đồng thời mở lại cờ retry
@@ -1980,6 +1990,16 @@ router.post("/key-orders/:id/retry", async (req, res) => {
         if (!order) return res.status(404).json({ error: "Không tìm thấy đơn" });
         if (order.status === "CANCELED") return res.status(400).json({ error: "Đơn đã bị huỷ, không thể giao lại" });
 
+        if (!(order.deliveryContent && String(order.deliveryContent).trim()) && String(order.deliveryRef || "").endsWith("_WIP")) {
+            return res.status(409).json({
+                ok: false,
+                blocked: true,
+                status: order.status,
+                deliveryRef: order.deliveryRef,
+                error: `Đơn đang bị khóa ${order.deliveryRef}${order.deliveryError ? ` — ${order.deliveryError}` : ""}. Hãy kiểm tra bên nhà cung cấp rồi bấm "Gỡ khóa WIP" trước khi Giao lại.`,
+            });
+        }
+
         await prisma.order.update({
             where: { id: order.id },
             data: {
@@ -2097,7 +2117,12 @@ router.get("/settings/icon-keys", (_req, res) => {
         groups: ICON_GROUPS.map((g) => ({
             id: g.id,
             label: g.label,
-            items: g.items.map((i) => ({ key: i.key, label: i.label, def: i.icon })),
+            items: g.items.map((i) => ({
+                key: i.key,
+                label: i.label,
+                def: i.icon,
+                ...(DEFAULT_MENU_BUTTON_STYLES[i.key] ? { defaultStyle: DEFAULT_MENU_BUTTON_STYLES[i.key] } : {}),
+            })),
         })),
     });
 });
@@ -2253,6 +2278,10 @@ router.put("/settings", async (req, res) => {
                     .filter(([, value]) => value),
             ));
         }
+        if ("menu_button_styles" in updates) {
+            const rawStyles = JSON.parse(String(updates.menu_button_styles || "{}"));
+            updates.menu_button_styles = JSON.stringify(normalizeMenuButtonStyles(rawStyles));
+        }
         await Promise.all(
             Object.entries(updates).map(([key, value]) =>
                 prisma.setting.upsert({ where: { key }, update: { value: String(value) }, create: { key, value: String(value) } })
@@ -2260,7 +2289,7 @@ router.put("/settings", async (req, res) => {
         );
         // BTN_* = cờ ẩn/hiện nút menu chính. Không xoá cache ở đây thì admin gạt
         // công tắc xong bot vẫn hiện nút cũ cho tới lần restart sau.
-        const touchedMenu = "menu_buttons" in updates || "menu_button_ids" in updates
+        const touchedMenu = "menu_buttons" in updates || "menu_button_ids" in updates || "menu_button_styles" in updates
             || Object.keys(updates).some((k) => k.startsWith("BTN_"));
         if (touchedMenu) invalidateMenuCache();
         // Invalidate shop-config cache nếu có thay đổi key liên quan

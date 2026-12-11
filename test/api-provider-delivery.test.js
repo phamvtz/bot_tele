@@ -12,6 +12,7 @@ import {
     extractApiDeliveryContent,
     isDefinitiveApiCallRejection,
     isApiCallInsufficientBalanceError,
+    isApiCallProviderBusyError,
     extractProviderBalance,
     extractProviderUnitCost,
     parseApiCallConfig,
@@ -397,4 +398,117 @@ test("parseApiCallConfig, extractProviderBalance và extractProviderUnitCost h�
     assert.deepEqual(extractProviderUnitCost({ price: 4500, custom_price: null }, { apiFormat: "teleshop" }), { unitCost: 4500, unit: "VND" });
     assert.deepEqual(extractProviderUnitCost({ price_credits: 9, price_vnd: 45000 }, { apiFormat: "mrdev" }), { unitCost: 9, unit: "credits" });
     assert.deepEqual(extractProviderUnitCost({ cost: 120 }, { apiFormat: "standard" }), { unitCost: 120, unit: "" });
+});
+
+test("isDefinitiveApiCallRejection và isApiCallProviderBusyError nhận diện TeleShop 409 SUPPLIER_ORDER_PENDING", () => {
+    const teleshopBusy = {
+        httpStatus: 409,
+        responseJson: {
+            success: false,
+            error: "SUPPLIER_ORDER_PENDING",
+            message: "Đơn f73699b1-7c64-4822-8a51-c78f836525cb đang được xử lý. Không tạo đơn mới.",
+        },
+    };
+    assert.equal(isDefinitiveApiCallRejection(teleshopBusy), true);
+    assert.equal(isApiCallProviderBusyError(teleshopBusy), true);
+    assert.equal(isApiCallInsufficientBalanceError(teleshopBusy), false);
+
+    assert.equal(isApiCallProviderBusyError({ httpStatus: 429, responseJson: { error: "RATE_LIMITED" } }), true);
+    assert.equal(isApiCallProviderBusyError({ httpStatus: 409, responseJson: { success: false, error: "SUPPLIER_BUSY" } }), true);
+
+    assert.equal(isApiCallProviderBusyError({
+        httpStatus: 409,
+        responseJson: { success: false, error: "INSUFFICIENT_BALANCE" },
+    }), false);
+    assert.equal(isApiCallProviderBusyError({
+        httpStatus: 409,
+        responseJson: { success: false, error: "OUT_OF_STOCK" },
+    }), false);
+    assert.equal(isApiCallProviderBusyError({
+        httpStatus: 409,
+        responseJson: { success: false, error: "DUPLICATE_IDEMPOTENCY_KEY" },
+    }), false);
+    assert.equal(isApiCallProviderBusyError({ httpStatus: 500 }), false);
+    assert.equal(isApiCallProviderBusyError(new Error("Timeout (30s)")), false);
+});
+
+test("QwanHaiShop Telehub API v1 (telehub): detect format, config defaults, buy body, balance, unitCost & errors", () => {
+    assert.equal(detectProviderApiFormat({ apiFormat: "telehub" }), "telehub");
+    assert.equal(detectProviderApiFormat({ purchaseEndpoint: "/api/v1/telehub/buy" }), "telehub");
+    assert.equal(
+        detectProviderApiFormat({ apiFormat: "standard", purchaseEndpoint: "/api/v1/telehub/buy", listEndpoint: "/api/v1/telehub/products" }),
+        "telehub",
+    );
+
+    const cfg = parseApiCallConfig({
+        baseUrl: "https://shop.qwanhailuna.io.vn/",
+        listEndpoint: "/api/v1/telehub/products",
+        purchaseEndpoint: "/api/v1/telehub/buy",
+        providerProductId: "58",
+        authMode: "x-api-key",
+        apiKey: "QWANHAI_test_key",
+    });
+    assert.equal(cfg?.apiFormat, "telehub");
+    assert.equal(cfg?.idField, "id");
+    assert.equal(cfg?.stockField, "stock");
+    assert.equal(cfg?.balanceEndpoint, "/api/v1/telehub/user");
+
+    const buyReq = buildProviderPurchaseRequest({
+        config: cfg,
+        order: { id: "ord-qh-1", quantity: 2 },
+        orderCode: "ORDQH1",
+    });
+    assert.equal(buyReq.format, "telehub");
+    assert.equal(buyReq.url, "https://shop.qwanhailuna.io.vn/api/v1/telehub/buy");
+    assert.equal(buyReq.headers["X-Api-Key"], "QWANHAI_test_key");
+    assert.deepEqual(buyReq.body, { product_id: 58, quantity: 2, currency: "vnd" });
+
+    const content = extractApiDeliveryContent({
+        success: true,
+        message: "Mua hang thanh cong!",
+        data: {
+            order_id: 109,
+            accounts: ["mail1@gmail.com|p1|2fa1", "mail2@gmail.com|p2|2fa2"],
+            items: [{ sku: "QH1-1", account: "mail1@gmail.com|p1|2fa1" }],
+        },
+    });
+    assert.equal(content, "mail1@gmail.com|p1|2fa1\nmail2@gmail.com|p2|2fa2");
+
+    const bal = extractProviderBalance({
+        success: true,
+        data: {
+            full_name: "Blueky",
+            username: "mortal_vic",
+            telegram_id: 8548644671,
+            balance: 250000,
+            balance_usdt: 0,
+        },
+    }, { apiFormat: "telehub" });
+    assert.deepEqual(bal, {
+        balance: 250000,
+        unit: "VND",
+        acceptingOrders: true,
+        accountLabel: "mortal_vic",
+        topupUrl: "",
+        creditPriceVnd: null,
+    });
+
+    assert.deepEqual(
+        extractProviderUnitCost({ id: 58, price: 24999, price_vnd: 24999 }, { apiFormat: "telehub" }),
+        { unitCost: 24999, unit: "VND" },
+    );
+
+    // HTTP 400 không dấu từ QwanHai -> nhận diện hết số dư
+    assert.equal(isApiCallInsufficientBalanceError({
+        httpStatus: 400,
+        responseJson: { success: false, message: "So du khong du de thanh toan." },
+    }), true);
+
+    // HTTP 409 tranh chấp tồn kho từ QwanHai -> nhả WIP & retry
+    const race409 = {
+        httpStatus: 409,
+        responseJson: { success: false, message: "Hang vua duoc mua boi giao dich khac." },
+    };
+    assert.equal(isDefinitiveApiCallRejection(race409), true);
+    assert.equal(isApiCallProviderBusyError(race409), true);
 });

@@ -265,3 +265,59 @@ test("getApiCallStockCount dùng stale-while-revalidate sau khi hết TTL tươi
         invalidateApiCallStockCache();
     }
 });
+
+test("getApiCallStockCount hỗ trợ QwanHai Telehub API (/api/v1/telehub/products, X-Api-Key, numeric id & stock)", async () => {
+    invalidateApiCallStockCache();
+    let sawApiKey = "";
+    let currentStock = 38;
+
+    const server = http.createServer((req, res) => {
+        if (req.url === "/api/v1/telehub/products") {
+            sawApiKey = String(req.headers["x-api-key"] || "");
+            res.writeHead(200, { "Content-Type": "application/json" });
+            res.end(JSON.stringify({
+                success: true,
+                data: [
+                    { id: 58, name: "CHAT GPT GMAIL PIX W1H", price: 24999, stock: currentStock },
+                    { id: 57, name: "GPT PLUS GMAIL FW", price: 135000, stock: 0 },
+                ],
+            }));
+            return;
+        }
+        res.writeHead(404);
+        res.end();
+    });
+
+    await new Promise((r) => server.listen(0, "127.0.0.1", r));
+    const baseUrl = `http://127.0.0.1:${server.address().port}`;
+    const makeThProd = (id, providerProductId) => ({
+        id,
+        name: `TH-${providerProductId}`,
+        deliveryMode: "API_CALL",
+        price: 38000,
+        payload: JSON.stringify({
+            baseUrl,
+            listEndpoint: "/api/v1/telehub/products",
+            purchaseEndpoint: "/api/v1/telehub/buy",
+            providerProductId: String(providerProductId),
+            authMode: "x-api-key",
+            apiKey: "QWANHAI_mock_key",
+        }),
+    });
+
+    try {
+        const p58 = makeThProd("p-th-58", 58);
+        const p57 = makeThProd("p-th-57", 57);
+        const counts = await getApiCallStockCounts([p58, p57]);
+        assert.equal(sawApiKey, "QWANHAI_mock_key");
+        assert.equal(counts.get("p-th-58"), 38);
+        assert.equal(counts.get("p-th-57"), 0);
+
+        currentStock = 12;
+        invalidateApiCallStockCache(p58);
+        assert.equal(await getApiCallStockCount(p58), 12);
+    } finally {
+        invalidateApiCallStockCache();
+        await new Promise((r) => server.close(r));
+    }
+});

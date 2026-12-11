@@ -172,18 +172,25 @@ export default function ApiConnections() {
 
   function handleFormatChange(e) {
     const nextFmt = e.target.value;
+    const isDefaultList = (v) => !v || v === "/products" || v === "/api/v1/products" || v === "/api/v1/shop/products" || v === "/api/v1/telehub/products";
+    const isDefaultBuy = (v) => !v || v === "/orders" || v === "/api/v1/orders" || v === "/api/v1/shop/buy" || v === "/api/v1/telehub/buy";
     setForm((prev) => {
+      if (nextFmt === "telehub") {
+        return {
+          ...prev,
+          apiFormat: nextFmt,
+          authMode: "x-api-key",
+          listEndpoint: isDefaultList(prev.listEndpoint) ? "/api/v1/telehub/products" : prev.listEndpoint,
+          purchaseEndpoint: isDefaultBuy(prev.purchaseEndpoint) ? "/api/v1/telehub/buy" : prev.purchaseEndpoint,
+        };
+      }
       if (nextFmt === "mrdev") {
         return {
           ...prev,
           apiFormat: nextFmt,
           authMode: "x-api-key",
-          listEndpoint: !prev.listEndpoint || prev.listEndpoint === "/products" || prev.listEndpoint === "/api/v1/products"
-            ? "/api/v1/shop/products"
-            : prev.listEndpoint,
-          purchaseEndpoint: !prev.purchaseEndpoint || prev.purchaseEndpoint === "/orders" || prev.purchaseEndpoint === "/api/v1/orders"
-            ? "/api/v1/shop/buy"
-            : prev.purchaseEndpoint,
+          listEndpoint: isDefaultList(prev.listEndpoint) ? "/api/v1/shop/products" : prev.listEndpoint,
+          purchaseEndpoint: isDefaultBuy(prev.purchaseEndpoint) ? "/api/v1/shop/buy" : prev.purchaseEndpoint,
         };
       }
       if (nextFmt === "teleshop") {
@@ -191,23 +198,15 @@ export default function ApiConnections() {
           ...prev,
           apiFormat: nextFmt,
           authMode: "bearer",
-          listEndpoint: !prev.listEndpoint || prev.listEndpoint === "/products" || prev.listEndpoint === "/api/v1/shop/products"
-            ? "/api/v1/products"
-            : prev.listEndpoint,
-          purchaseEndpoint: !prev.purchaseEndpoint || prev.purchaseEndpoint === "/orders" || prev.purchaseEndpoint === "/api/v1/shop/buy"
-            ? "/api/v1/orders"
-            : prev.purchaseEndpoint,
+          listEndpoint: isDefaultList(prev.listEndpoint) ? "/api/v1/products" : prev.listEndpoint,
+          purchaseEndpoint: isDefaultBuy(prev.purchaseEndpoint) ? "/api/v1/orders" : prev.purchaseEndpoint,
         };
       }
       return {
         ...prev,
         apiFormat: nextFmt,
-        listEndpoint: prev.listEndpoint === "/api/v1/products" || prev.listEndpoint === "/api/v1/shop/products"
-          ? "/products"
-          : prev.listEndpoint,
-        purchaseEndpoint: prev.purchaseEndpoint === "/api/v1/orders" || prev.purchaseEndpoint === "/api/v1/shop/buy"
-          ? "/orders"
-          : prev.purchaseEndpoint,
+        listEndpoint: isDefaultList(prev.listEndpoint) ? "/products" : prev.listEndpoint,
+        purchaseEndpoint: isDefaultBuy(prev.purchaseEndpoint) ? "/orders" : prev.purchaseEndpoint,
       };
     });
   }
@@ -448,12 +447,16 @@ export default function ApiConnections() {
               <option value="standard">Mặc định (POST productId / quantity / orderId)</option>
               <option value="teleshop">TeleShop / ShopMail API v1 (/api/v1/products & /api/v1/orders)</option>
               <option value="mrdev">Gemini Shop / mrdev API v1 (/api/v1/shop/products & /api/v1/shop/buy)</option>
+              <option value="telehub">QwanHai / Telehub API v1 (/api/v1/telehub/products & /api/v1/telehub/buy)</option>
             </select>
             {form.apiFormat === "teleshop" && (
               <p className="text-[11px] text-cyan-400 mt-1">Tự gửi <code>product_code</code> + header <code>Idempotency-Key</code> và tách mỗi dòng tài khoản.</p>
             )}
             {form.apiFormat === "mrdev" && (
               <p className="text-[11px] text-cyan-400 mt-1">Tự gửi header <code>X-Api-Key</code>, body <code>{"{ product, quantity }"}</code>, đọc tồn kho <code>available_quantity</code> và trích mã CDK / link.</p>
+            )}
+            {form.apiFormat === "telehub" && (
+              <p className="text-[11px] text-cyan-400 mt-1">Tự gửi header <code>X-Api-Key</code>, body <code>{"{ product_id, quantity, currency }"}</code>, đọc tồn kho <code>stock</code> và trích mảng <code>accounts</code>.</p>
             )}
           </div>
           <div className="grid grid-cols-2 gap-3">

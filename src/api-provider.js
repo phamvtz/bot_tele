@@ -15,8 +15,17 @@ const INSUFFICIENT_BALANCE_ERROR_CODES = new Set([
     "NOT_ENOUGH_CREDITS",
     "BALANCE_INSUFFICIENT",
 ]);
+const PROVIDER_BUSY_ERROR_CODES = new Set([
+    "SUPPLIER_ORDER_PENDING",
+    "SUPPLIER_BUSY",
+    "PROVIDER_BUSY",
+    "CONCURRENT_ORDER",
+    "RATE_LIMITED",
+    "TOO_MANY_REQUESTS",
+]);
 const SAFE_409_ERROR_CODES = new Set([
     ...INSUFFICIENT_BALANCE_ERROR_CODES,
+    ...PROVIDER_BUSY_ERROR_CODES,
     "OUT_OF_STOCK",
     "INSUFFICIENT_STOCK",
     "PRODUCT_NOT_FOUND",
@@ -27,9 +36,9 @@ const SAFE_409_ERROR_CODES = new Set([
     "BAD_REQUEST",
     "UNAUTHORIZED",
     "FORBIDDEN",
-    "RATE_LIMITED",
 ]);
-const INSUFFICIENT_BALANCE_MSG_RE = /insufficient[_\s-]?(balance|funds|donate[_\s-]?credits?|credits?)|not[_\s-]?enough[_\s-]?(balance|funds|credits?)|low[_\s-]?balance|balance[_\s-]?insufficient|số\s*dư\s*không\s*đủ|không\s*đủ\s*(số\s*dư|tiền|credit)/i;
+const INSUFFICIENT_BALANCE_MSG_RE = /insufficient[_\s-]?(balance|funds|donate[_\s-]?credits?|credits?)|not[_\s-]?enough[_\s-]?(balance|funds|credits?)|low[_\s-]?balance|balance[_\s-]?insufficient|số\s*dư\s*không\s*đủ|không\s*đủ\s*(số\s*dư|tiền|credit)|so\s*du\s*khong\s*du|khong\s*du\s*(so\s*du|tien|credit)/i;
+const PROVIDER_BUSY_MSG_RE = /hang\s+vua\s+duoc\s+mua|hàng\s+vừa\s+được\s+mua/i;
 const AMBIGUOUS_ERROR_CODES = new Set([
     "DUPLICATE_ORDER",
     "DUPLICATE_IDEMPOTENCY_KEY",
@@ -97,16 +106,21 @@ export function extractProviderProductList(data) {
 }
 
 /**
- * Xác định giao thức API của provider ("standard" | "teleshop" | "mrdev").
+ * Xác định giao thức API của provider ("standard" | "teleshop" | "mrdev" | "telehub").
  */
 export function detectProviderApiFormat({ apiFormat = "", purchaseEndpoint = "", listEndpoint = "" } = {}) {
     const explicit = String(apiFormat || "").trim().toLowerCase();
+    const purchase = String(purchaseEndpoint || "");
+    const list = String(listEndpoint || "");
+
+    if (explicit === "telehub") return "telehub";
+    if (/\/api\/v1\/telehub\/buy\b/i.test(purchase)) return "telehub";
+    if (/\/api\/v1\/telehub\/products\b/i.test(list) && /\/buy\b/i.test(purchase)) return "telehub";
+
     if (explicit === "mrdev") return "mrdev";
     if (explicit === "teleshop") return "teleshop";
     if (explicit === "standard") return "standard";
 
-    const purchase = String(purchaseEndpoint || "");
-    const list = String(listEndpoint || "");
     if (/\/api\/v1\/shop\/buy\b/i.test(purchase)) return "mrdev";
     if (/\/api\/v1\/shop\/products\b/i.test(list) && /\/buy\b/i.test(purchase)) return "mrdev";
     if (/\/api\/v1\/orders\b/i.test(purchase)) return "teleshop";
@@ -168,10 +182,16 @@ export function parseApiCallConfig(productOrConfig) {
         listEndpoint,
     });
     const explicitIdField = String(raw.idField || "").trim();
-    const idField = explicitIdField || (apiFormat === "mrdev" ? "product" : "");
+    const idField = explicitIdField || (
+        apiFormat === "mrdev"
+            ? "product"
+            : apiFormat === "telehub"
+                ? "id"
+                : ""
+    );
     const explicitStockField = String(raw.stockField || "").trim();
     const stockField = explicitStockField || (
-        apiFormat === "teleshop"
+        apiFormat === "teleshop" || apiFormat === "telehub"
             ? "stock"
             : apiFormat === "mrdev"
                 ? "available_quantity"
@@ -183,7 +203,9 @@ export function parseApiCallConfig(productOrConfig) {
             ? "/api/v1/balance"
             : apiFormat === "mrdev"
                 ? "/api/v1/me"
-                : ""
+                : apiFormat === "telehub"
+                    ? "/api/v1/telehub/user"
+                    : ""
     );
 
     return {
@@ -199,6 +221,7 @@ export function parseApiCallConfig(productOrConfig) {
         purchaseEndpoint,
         balanceEndpoint,
         apiFormat,
+        currency: String(raw.currency || "VND").trim() || "VND",
         apiKey: String(raw.apiKey || "").trim(),
         authMode: String(raw.authMode || "bearer").trim() || "bearer",
         customHeaders: String(raw.customHeaders || ""),
@@ -290,6 +313,21 @@ export function buildProviderPurchaseRequest({ config = {}, order = {}, orderCod
     const headers = buildProviderHeaders({ ...config, includeJsonContentType: true });
     const format = detectProviderApiFormat(config);
     const quantity = Math.max(1, Math.floor(Number(order?.quantity) || 1));
+
+    if (format === "telehub") {
+        const rawId = config.providerProductId ?? foundProduct?.id ?? config.providerProductCode ?? "";
+        const productId = Number(String(rawId).trim());
+        if (!Number.isInteger(productId) || productId <= 0) {
+            throw new Error("Thiếu product_id hợp lệ để gọi Telehub API");
+        }
+        const currency = String(config.currency || "vnd").trim().toLowerCase() === "usdt" ? "usdt" : "vnd";
+        return {
+            format,
+            url,
+            headers,
+            body: { product_id: productId, quantity, currency },
+        };
+    }
 
     if (format === "mrdev") {
         const productKey = String(
@@ -438,7 +476,9 @@ export function isDefinitiveApiCallRejection(error) {
     if (status === 409 && json) {
         const statusLower = String(json.status || "").toLowerCase();
         const explicitFailure = json.success === false || json.ok === false || FAILURE_STATUSES.has(statusLower);
-        if (explicitFailure && SAFE_409_ERROR_CODES.has(rawCode)) return true;
+        if (explicitFailure && (SAFE_409_ERROR_CODES.has(rawCode) || PROVIDER_BUSY_MSG_RE.test(String(json.message || "")))) {
+            return true;
+        }
     }
     return false;
 }
@@ -459,6 +499,25 @@ export function isApiCallInsufficientBalanceError(error) {
         .filter(Boolean)
         .join(" ");
     return INSUFFICIENT_BALANCE_MSG_RE.test(combined);
+}
+
+/**
+ * Kiểm tra lỗi từ chối đồng bộ có phải do nhà cung cấp đang bận xử lý đơn trước đó
+ * (vd. TeleShop 409 SUPPLIER_ORDER_PENDING hoặc 429 RATE_LIMITED) hay không.
+ * Chắc chắn provider CHƯA tạo đơn mới nên an toàn để nhả WIP và retry.
+ */
+export function isApiCallProviderBusyError(error) {
+    if (!isDefinitiveApiCallRejection(error)) return false;
+    if (Number(error.httpStatus) === 429) return true;
+
+    const json = error.responseJson && typeof error.responseJson === "object" ? error.responseJson : null;
+    const rawCode = String(json?.error || json?.code || "").trim().toUpperCase();
+    if (PROVIDER_BUSY_ERROR_CODES.has(rawCode)) return true;
+
+    const combined = [json?.message, error.message, error.responseText]
+        .filter(Boolean)
+        .join(" ");
+    return PROVIDER_BUSY_MSG_RE.test(combined);
 }
 
 function toFiniteNumber(value) {
@@ -515,10 +574,16 @@ export function extractProviderBalance(data, { apiFormat = "standard" } = {}) {
 
     return {
         balance: bal,
-        unit: apiFormat === "teleshop" ? "VND" : "",
+        unit: apiFormat === "teleshop" || apiFormat === "telehub" ? "VND" : "",
         acceptingOrders: true,
         accountLabel: String(
-            data.user?.nap_name || data.user?.telegram_username || data.user?.display_name || data.username || "",
+            data.user?.nap_name
+            || data.user?.telegram_username
+            || data.user?.display_name
+            || data.data?.username
+            || data.data?.full_name
+            || data.username
+            || "",
         ).trim(),
         topupUrl: String(data.topup_url || data.user?.topup_url || "").trim(),
         creditPriceVnd: null,
@@ -536,6 +601,10 @@ export function extractProviderUnitCost(foundProduct, { apiFormat = "standard" }
     }
     if (apiFormat === "teleshop") {
         const n = Number(foundProduct.custom_price ?? foundProduct.price);
+        return Number.isFinite(n) && n > 0 ? { unitCost: n, unit: "VND" } : null;
+    }
+    if (apiFormat === "telehub") {
+        const n = Number(foundProduct.price_vnd ?? foundProduct.price);
         return Number.isFinite(n) && n > 0 ? { unitCost: n, unit: "VND" } : null;
     }
     const n = Number(foundProduct.price ?? foundProduct.cost ?? foundProduct.unit_price);

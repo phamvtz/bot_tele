@@ -469,6 +469,7 @@ export default function Orders() {
           <div className="bento-card border-slate-800 w-full max-w-lg max-h-[85vh] flex flex-col shadow-2xl animate-modal-in">
             {(() => {
               const d = fullDetail || detail;
+              const hasWipLock = String(d.deliveryRef || "").endsWith("_WIP") && !d.deliveryContent;
               return (
                 <>
                   <div className="px-5 py-3.5 border-b border-slate-800/80 flex items-center justify-between">
@@ -653,9 +654,14 @@ export default function Orders() {
                                 try {
                                   await api.clearOrderWip(d.id);
                                   alert("✅ Đã gỡ khóa WIP. Giờ bạn có thể bấm 🔁 GIAO LẠI.");
-                                  qc.invalidateQueries(["orders"]);
-                                  qc.invalidateQueries(["order-detail", d.id]);
-                                  setDetail((prev) => prev ? { ...prev, deliveryRef: null, deliveryError: null } : null);
+                                  qc.invalidateQueries({ queryKey: ["orders"] });
+                                  qc.invalidateQueries({ queryKey: ["order-detail", d.id] });
+                                  qc.setQueryData(["order-detail", d.id], (prev) => prev
+                                    ? { ...prev, deliveryRef: null, deliveryError: null, deliveryRetryBlockedAt: null, deliveryWaitReason: null }
+                                    : prev);
+                                  setDetail((prev) => prev
+                                    ? { ...prev, deliveryRef: null, deliveryError: null, deliveryRetryBlockedAt: null, deliveryWaitReason: null }
+                                    : null);
                                 } catch (e) {
                                   alert("❌ Lỗi gỡ WIP: " + (e.response?.data?.error || e.message));
                                 } finally {
@@ -699,24 +705,27 @@ export default function Orders() {
                     {["PAID", "DELIVERING"].includes(d.status) && (
                       <div className="flex gap-2 pt-2 border-t border-slate-800/80">
                         <button
-                          disabled={actionLoading === "redeliver"}
+                          disabled={actionLoading === "redeliver" || hasWipLock}
+                          title={hasWipLock ? "Đơn đang bị khóa WIP. Hãy bấm 'ĐÃ SOÁT — GỠ KHÓA WIP' trước khi Giao lại." : ""}
                           onClick={async () => {
                             if (!confirm(`Giao lại đơn #${formatOrderCode(d.id)}?`)) return;
                             setActionLoading("redeliver");
                             try {
                               const r = await api.redeliverOrder(d.id);
                               alert(`✅ Giao lại xong — trạng thái: ${r.status}`);
-                              qc.invalidateQueries(["orders"]); qc.invalidateQueries(["order-detail", d.id]);
+                              qc.invalidateQueries({ queryKey: ["orders"] });
+                              qc.invalidateQueries({ queryKey: ["order-detail", d.id] });
                               setDetail(prev => prev ? { ...prev, status: r.status } : null);
                             } catch (e) {
-                              qc.invalidateQueries(["orders"]); qc.invalidateQueries(["order-detail", d.id]);
+                              qc.invalidateQueries({ queryKey: ["orders"] });
+                              qc.invalidateQueries({ queryKey: ["order-detail", d.id] });
                               alert("❌ Giao lại thất bại: " + (e.response?.data?.error || e.message));
                             }
                             finally { setActionLoading(""); }
                           }}
-                          className="flex-1 py-2 border rounded-lg text-xs font-mono font-medium border-indigo-800/50 text-indigo-400 hover:bg-indigo-950/40 transition-colors disabled:opacity-50 cursor-pointer"
+                          className="flex-1 py-2 border rounded-lg text-xs font-mono font-medium border-indigo-800/50 text-indigo-400 hover:bg-indigo-950/40 transition-colors disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
                         >
-                          {actionLoading === "redeliver" ? "ĐANG GIAO..." : "🔁 GIAO LẠI"}
+                          {actionLoading === "redeliver" ? "ĐANG GIAO..." : hasWipLock ? "🔒 CẦN GỠ WIP TRƯỚC" : "🔁 GIAO LẠI"}
                         </button>
                         <button
                           disabled={actionLoading === "refund"}
@@ -727,7 +736,8 @@ export default function Orders() {
                             try {
                               const r = await api.refundOrder(d.id, note);
                               alert(`✅ Hoàn tiền ${r.refunded?.toLocaleString()}đ — số dư mới: ${r.newBalance?.toLocaleString()}đ`);
-                              qc.invalidateQueries(["orders"]); qc.invalidateQueries(["order-detail", d.id]);
+                              qc.invalidateQueries({ queryKey: ["orders"] });
+                              qc.invalidateQueries({ queryKey: ["order-detail", d.id] });
                               setDetail(null); setDetailId(null);
                             } catch (e) { alert("❌ Lỗi: " + (e.response?.data?.error || e.message)); }
                             finally { setActionLoading(""); }

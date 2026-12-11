@@ -90,7 +90,7 @@ export async function recoverPaidOrdersOnce({
         }
 
         try {
-            const delivery = await deliver({ prisma, telegram, order });
+            const delivery = await deliver({ prisma, telegram, order, silentCustomerFailure: true });
             retryState.delete(order.id);
             if (delivery?.skipped) result.skipped += 1;
             else result.delivered += 1;
