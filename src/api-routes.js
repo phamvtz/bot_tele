@@ -18,6 +18,13 @@ import { summarizeDailySpend, summarizeUserDailySpend, periodRevenueBounds, summ
 import { fetchSpendRows } from "./spend-store.js";
 import { SETTLED_ORDER_STATUSES } from "./lib/payment-events.js";
 import { invalidateMenuCache, ICON_GROUPS, DEFAULT_MENU_BUTTON_STYLES, normalizeMenuButtonStyles, iconOf } from "./menu-config.js";
+import {
+    DEFAULT_API_STOCK_NOTIFY_INTERVAL_SEC,
+    DEFAULT_API_STOCK_NOTIFY_MIN_INCREASE,
+    MIN_API_STOCK_NOTIFY_INTERVAL_SEC,
+    MAX_API_STOCK_NOTIFY_INTERVAL_SEC,
+    invalidateApiStockNotifyConfig,
+} from "./api-provider-restock.js";
 import { adminRouter as sellerKeyRouter } from "./seller-api.js";
 import { invalidateShopConfig, getSepayApiKeySync } from "./shop-config.js";
 import { invalidateCategoryCache } from "./category.js";
@@ -2092,6 +2099,9 @@ router.get("/settings", async (req, res) => {
             CRYPTOPAY_ENABLED: process.env.CRYPTOPAY_ENABLED || "true",
             CRYPTOPAY_ASSET: process.env.CRYPTOPAY_ASSET || "USDT",
             CRYPTOPAY_API_BASE: process.env.CRYPTOPAY_API_BASE || "",
+            API_STOCK_NOTIFY_ENABLED: process.env.API_STOCK_NOTIFY_ENABLED || "true",
+            API_STOCK_NOTIFY_MIN_INCREASE: process.env.API_STOCK_NOTIFY_MIN_INCREASE || String(DEFAULT_API_STOCK_NOTIFY_MIN_INCREASE),
+            API_STOCK_NOTIFY_INTERVAL_SEC: process.env.API_STOCK_NOTIFY_INTERVAL_SEC || String(DEFAULT_API_STOCK_NOTIFY_INTERVAL_SEC),
         };
         const settings = { ...envDefaults, ...dbSettings };
         if (!("ORDER_BOT_BROADCAST_ENABLED" in dbSettings) && "NEW_ORDER_BROADCAST" in dbSettings) {
@@ -2282,6 +2292,23 @@ router.put("/settings", async (req, res) => {
             const rawStyles = JSON.parse(String(updates.menu_button_styles || "{}"));
             updates.menu_button_styles = JSON.stringify(normalizeMenuButtonStyles(rawStyles));
         }
+        if ("API_STOCK_NOTIFY_ENABLED" in updates) {
+            updates.API_STOCK_NOTIFY_ENABLED = String(updates.API_STOCK_NOTIFY_ENABLED).trim().toLowerCase() === "false" ? "false" : "true";
+        }
+        if ("API_STOCK_NOTIFY_MIN_INCREASE" in updates) {
+            const n = Math.floor(Number(updates.API_STOCK_NOTIFY_MIN_INCREASE));
+            if (!Number.isFinite(n) || n < 1 || n > 100000) {
+                return res.status(400).json({ error: "Ngưỡng tăng tồn kho API phải là số nguyên từ 1 đến 100.000" });
+            }
+            updates.API_STOCK_NOTIFY_MIN_INCREASE = String(n);
+        }
+        if ("API_STOCK_NOTIFY_INTERVAL_SEC" in updates) {
+            const sec = Math.floor(Number(updates.API_STOCK_NOTIFY_INTERVAL_SEC));
+            if (!Number.isFinite(sec) || sec < MIN_API_STOCK_NOTIFY_INTERVAL_SEC || sec > MAX_API_STOCK_NOTIFY_INTERVAL_SEC) {
+                return res.status(400).json({ error: `Chu kỳ quét tồn kho API phải từ ${MIN_API_STOCK_NOTIFY_INTERVAL_SEC} đến ${MAX_API_STOCK_NOTIFY_INTERVAL_SEC} giây` });
+            }
+            updates.API_STOCK_NOTIFY_INTERVAL_SEC = String(sec);
+        }
         await Promise.all(
             Object.entries(updates).map(([key, value]) =>
                 prisma.setting.upsert({ where: { key }, update: { value: String(value) }, create: { key, value: String(value) } })
@@ -2292,6 +2319,9 @@ router.put("/settings", async (req, res) => {
         const touchedMenu = "menu_buttons" in updates || "menu_button_ids" in updates || "menu_button_styles" in updates
             || Object.keys(updates).some((k) => k.startsWith("BTN_"));
         if (touchedMenu) invalidateMenuCache();
+        if (["API_STOCK_NOTIFY_ENABLED", "API_STOCK_NOTIFY_MIN_INCREASE", "API_STOCK_NOTIFY_INTERVAL_SEC"].some((k) => k in updates)) {
+            invalidateApiStockNotifyConfig();
+        }
         // Invalidate shop-config cache nếu có thay đổi key liên quan
         const shopKeys = [
             "SHOP_BANK_NAME", "SHOP_BANK_ACCOUNT", "SHOP_BANK_ACCOUNT_NAME", "BANK_CODE",

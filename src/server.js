@@ -28,7 +28,8 @@ import { registerAdminCommands } from "./admin.js";
 import { deliverOrder } from "./delivery.js";
 import { createBackup, listBackups, scheduleBackups } from "./backup.js";
 import { checkAllStock, autoEnableOnStock } from "./inventory.js";
-import { getApiCallStockCounts, warmApiCallStock } from "./api-provider-stock.js";
+import { getApiCallStockCounts } from "./api-provider-stock.js";
+import { startApiStockRestockWatcher } from "./api-provider-restock.js";
 import { hasTrackedStockCount, isProductInStock } from "./api-provider.js";
 import { splitCategoriesByVisibility, filterProductsByVisibleCategories } from "./catalog-visibility.js";
 import { invalidateCategoryCache, getActiveCategories } from "./category.js";
@@ -85,6 +86,7 @@ let bankPolling = null;
 let cryptoPolling = null;
 let cryptopayPolling = null;
 let deliveryRecovery = null;
+let apiStockRestockWatcher = null;
 let flashSaleWorker = null;
 let referralScheduler = null;
 let httpServer = null;
@@ -132,6 +134,7 @@ async function shutdown(signal) {
   cryptoPolling?.stop?.();
   cryptopayPolling?.stop?.();
   deliveryRecovery?.stop?.();
+  apiStockRestockWatcher?.stop?.();
   // Dừng vòng gửi flash sale ở điểm an toàn kế tiếp. Con trỏ đã được ghi sau mỗi tin
   // nên lần khởi động sau nhặt tiếp đúng chỗ — không gửi lại, không bỏ sót (§3).
   flashSaleWorker?.stop?.();
@@ -1864,9 +1867,9 @@ async function startRuntimeServices(WEBHOOK_PATH) {
     await warmReferralConfig();
     startUsdVndRateUpdater();
     getActiveCategories().catch(() => {});
-    prisma.product.findMany({ where: { deliveryMode: "API_CALL", isActive: true } })
-      .then((prods) => warmApiCallStock(prods))
-      .catch(() => {});
+    if (!apiStockRestockWatcher) {
+      apiStockRestockWatcher = startApiStockRestockWatcher({ prisma, bot });
+    }
 
     // Schedule auto backup (mặc định tắt; chỉ chạy khi AUTO_BACKUP_ENABLED=true)
     if (process.env.AUTO_BACKUP_ENABLED === "true") {

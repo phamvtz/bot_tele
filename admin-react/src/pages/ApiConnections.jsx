@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { createPortal } from "react-dom";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
-import { Link2, Plus, Pencil, Trash2, RefreshCw, Download, X, CheckSquare, Square, AlertTriangle } from "lucide-react";
+import { Link2, Plus, Pencil, Trash2, RefreshCw, Download, X, CheckSquare, Square, AlertTriangle, Bell, Save } from "lucide-react";
 import { api } from "../api/endpoints";
 import Modal from "../components/Modal";
 import EmptyState from "../components/EmptyState";
@@ -53,14 +53,34 @@ export default function ApiConnections() {
   const [bulkPrice, setBulkPrice] = useState("");
   const [testingId, setTestingId] = useState(null);
   const [testResult, setTestResult] = useState({});
+  const [notifyDraft, setNotifyDraft] = useState({});
 
   const { data, isLoading } = useQuery({ queryKey: ["api-providers"], queryFn: api.apiProviders });
   const { data: catData } = useQuery({ queryKey: ["categories"], queryFn: api.categories });
+  const { data: settingsData } = useQuery({ queryKey: ["settings"], queryFn: api.settings });
   // Sản phẩm mồ côi: import từ provider đã bị xóa trước đây — vẫn hiện trên bot
   const { data: orphanData } = useQuery({ queryKey: ["api-provider-orphans"], queryFn: api.apiProviderOrphans });
   const providers = data?.providers || [];
   const categories = catData?.categories || catData || [];
   const orphans = orphanData?.products || [];
+  const settings = settingsData?.settings || {};
+  const notifyEnabled = (notifyDraft.API_STOCK_NOTIFY_ENABLED ?? settings.API_STOCK_NOTIFY_ENABLED ?? "true") !== "false";
+  const notifyMinIncrease = notifyDraft.API_STOCK_NOTIFY_MIN_INCREASE ?? settings.API_STOCK_NOTIFY_MIN_INCREASE ?? "1";
+  const notifyIntervalSec = notifyDraft.API_STOCK_NOTIFY_INTERVAL_SEC ?? settings.API_STOCK_NOTIFY_INTERVAL_SEC ?? "30";
+
+  const notifyMut = useMutation({
+    mutationFn: (patch) => api.updateSettings(patch),
+    onSuccess: (_res, patch) => {
+      qc.invalidateQueries(["settings"]);
+      setNotifyDraft((prev) => {
+        const next = { ...prev };
+        Object.keys(patch).forEach((k) => { delete next[k]; });
+        return next;
+      });
+      toast.success("✓ Đã lưu cấu hình thông báo lên hàng API");
+    },
+    onError: (e) => toast.error(`❌ ${e.response?.data?.error || e.message}`),
+  });
 
   const saveMut = useMutation({
     mutationFn: (d) => providerModal?.provider ? api.updateApiProvider(providerModal.provider.id, d) : api.createApiProvider(d),
@@ -291,6 +311,84 @@ export default function ApiConnections() {
               <p className="text-xs text-slate-400 tracking-tight">{d}</p>
             </div>
           ))}
+        </div>
+      </div>
+
+      {/* Tự động thông báo khi API nguồn lên hàng */}
+      <div className="bento-card p-4 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="space-y-0.5">
+            <div className="flex items-center gap-2">
+              <Bell size={14} className="text-cyan-400" />
+              <p className="text-xs font-mono font-bold text-slate-200 uppercase tracking-wider">
+                THÔNG BÁO KHI API NGUỒN LÊN HÀNG
+              </p>
+              <span className={`text-[10px] font-mono px-2 py-0.5 rounded-full border ${
+                notifyEnabled
+                  ? "bg-emerald-500/10 text-emerald-300 border-emerald-500/25"
+                  : "bg-slate-800 text-slate-400 border-slate-700"
+              }`}>
+                {notifyEnabled ? "ĐANG BẬT" : "ĐANG TẮT"}
+              </span>
+            </div>
+            <p className="text-xs text-slate-400 tracking-tight">
+              Áp dụng cho tất cả sản phẩm nối API đang mở bán công khai. Khi tồn kho từ API nguồn tăng đạt ngưỡng, bot tự gửi thông báo tới tất cả khách hàng và Admin.
+            </p>
+          </div>
+          <button
+            type="button"
+            disabled={notifyMut.isPending}
+            onClick={() => {
+              const next = notifyEnabled ? "false" : "true";
+              setNotifyDraft((p) => ({ ...p, API_STOCK_NOTIFY_ENABLED: next }));
+              notifyMut.mutate({ API_STOCK_NOTIFY_ENABLED: next });
+            }}
+            className={`relative inline-flex h-5 w-9 items-center rounded-full transition-colors flex-shrink-0 cursor-pointer ${
+              notifyEnabled ? "bg-indigo-600" : "bg-slate-800 border border-slate-700/60"
+            }`}
+          >
+            <span
+              className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white shadow transition-transform ${
+                notifyEnabled ? "translate-x-4" : "translate-x-0.5"
+              }`}
+            />
+          </button>
+        </div>
+
+        <div className="flex flex-wrap items-end gap-3 pt-1">
+          <div>
+            <label className="text-[11px] font-mono text-slate-400 block mb-1">TĂNG TỐI THIỂU ĐỂ BÁO</label>
+            <input
+              type="number"
+              min="1"
+              max="100000"
+              value={notifyMinIncrease}
+              onChange={(e) => setNotifyDraft((p) => ({ ...p, API_STOCK_NOTIFY_MIN_INCREASE: e.target.value }))}
+              className="dev-input w-32 px-3 py-1.5 text-xs font-mono"
+            />
+          </div>
+          <div>
+            <label className="text-[11px] font-mono text-slate-400 block mb-1">CHU KỲ QUÉT (GIÂY)</label>
+            <input
+              type="number"
+              min="15"
+              max="3600"
+              value={notifyIntervalSec}
+              onChange={(e) => setNotifyDraft((p) => ({ ...p, API_STOCK_NOTIFY_INTERVAL_SEC: e.target.value }))}
+              className="dev-input w-32 px-3 py-1.5 text-xs font-mono"
+            />
+          </div>
+          <button
+            type="button"
+            disabled={notifyMut.isPending}
+            onClick={() => notifyMut.mutate({
+              API_STOCK_NOTIFY_MIN_INCREASE: String(notifyMinIncrease || "1"),
+              API_STOCK_NOTIFY_INTERVAL_SEC: String(notifyIntervalSec || "30"),
+            })}
+            className="flex items-center gap-1.5 px-3.5 py-1.5 bg-indigo-600 hover:bg-indigo-500 text-white rounded-md text-xs font-mono font-medium transition-colors disabled:opacity-50 cursor-pointer"
+          >
+            <Save size={12} /> {notifyMut.isPending ? "ĐANG LƯU..." : "LƯU CẤU HÌNH"}
+          </button>
         </div>
       </div>
 

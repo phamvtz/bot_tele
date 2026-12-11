@@ -201,7 +201,15 @@ function escapeHtml(str) {
 /**
  * Broadcast stock restock notification to all users with photo + caption if available
  */
-export async function broadcastStockNotify(bot, productName, productId, addedCount, currentStock, imageSource = null) {
+export async function broadcastStockNotify(
+    bot,
+    productName,
+    productId,
+    addedCount,
+    currentStock,
+    imageSource = null,
+    { unitLabel = "dòng", showPlus = false } = {},
+) {
     let botUsername = bot.botInfo?.username || process.env.TELEGRAM_BOT_USERNAME || "";
     if (!botUsername) {
         try { const me = await bot.telegram.getMe(); botUsername = me.username || ""; } catch (_) {}
@@ -209,10 +217,12 @@ export async function broadcastStockNotify(bot, productName, productId, addedCou
     const shopUrl = botUsername ? `https://t.me/${botUsername}?start=product_${productId}` : null;
 
     const safeName = escapeHtml(productName);
+    const addedValue = showPlus ? `+${addedCount}` : `${addedCount}`;
+    const addedSuffix = unitLabel ? ` ${escapeHtml(unitLabel)}` : "";
     // Dùng bộ key riêng nhóm "Nhập kho" để admin đổi được từng icon trong panel
     // (trước đây dùng chung RESTOCK/ORDER_PRODUCT/ADMIN_ADD/FIELD_SOLD nên sửa 1 icon
     // sẽ ảnh hưởng cả tin nhắn khác).
-    const text = `${iconOf("RESTOCK_TITLE")} <b>Kho hàng vừa được bổ sung!</b>\n\n${iconOf("RESTOCK_PRODUCT")} <b>${safeName}</b>\n${iconOf("RESTOCK_ADDED")} Thêm: <b>${addedCount}</b> dòng\n${iconOf("RESTOCK_TOTAL")} Tồn kho hiện tại: <b>${currentStock}</b>`;
+    const text = `${iconOf("RESTOCK_TITLE")} <b>Kho hàng vừa được bổ sung!</b>\n\n${iconOf("RESTOCK_PRODUCT")} <b>${safeName}</b>\n${iconOf("RESTOCK_ADDED")} Thêm: <b>${addedValue}</b>${addedSuffix}\n${iconOf("RESTOCK_TOTAL")} Tồn kho hiện tại: <b>${currentStock}</b>`;
 
     const replyMarkup = shopUrl
         ? { inline_keyboard: [[{ text: `${iconOf("LIST_PRODUCTS")} Mua ngay`, url: shopUrl }]] }
@@ -223,26 +233,41 @@ export async function broadcastStockNotify(bot, productName, productId, addedCou
         select: { telegramId: true },
     });
 
-    console.log(`[broadcastStockNotify] Bắt đầu gửi tới ${users.length} users — SP: ${productName} — ảnh: ${imageSource ? "có" : "không"}`);
+    // Đường dẫn local tương đối ("/uploads/...") không phải URL/file_id hợp lệ của Telegram.
+    let usableImage = imageSource && !String(imageSource).trim().startsWith("/") ? imageSource : null;
+    console.log(`[broadcastStockNotify] Bắt đầu gửi tới ${users.length} users — SP: ${productName} — ảnh: ${usableImage ? "có" : "không"}`);
 
     let sentCount = 0;
     let failCount = 0;
     let firstError = null;
 
-    for (const user of users) {
-        try {
-            if (imageSource) {
-                await bot.telegram.sendPhoto(user.telegramId, imageSource, {
+    const deliverOne = async (telegramId) => {
+        if (usableImage) {
+            try {
+                await bot.telegram.sendPhoto(telegramId, usableImage, {
                     caption: text,
                     parse_mode: "HTML",
                     ...(replyMarkup ? { reply_markup: replyMarkup } : {}),
                 });
-            } else {
-                await bot.telegram.sendMessage(user.telegramId, text, {
-                    parse_mode: "HTML",
-                    ...(replyMarkup ? { reply_markup: replyMarkup } : {}),
-                });
+                return;
+            } catch (photoErr) {
+                const code = photoErr?.code ?? photoErr?.response?.error_code;
+                if (code === 400) {
+                    usableImage = null;
+                } else {
+                    throw photoErr;
+                }
             }
+        }
+        await bot.telegram.sendMessage(telegramId, text, {
+            parse_mode: "HTML",
+            ...(replyMarkup ? { reply_markup: replyMarkup } : {}),
+        });
+    };
+
+    for (const user of users) {
+        try {
+            await deliverOne(user.telegramId);
             sentCount++;
             await sleep(50);
         } catch (error) {
@@ -251,17 +276,7 @@ export async function broadcastStockNotify(bot, productName, productId, addedCou
                 const retryAfter = (error.parameters?.retry_after || 5) * 1000;
                 await sleep(retryAfter);
                 try {
-                    if (imageSource) {
-                        await bot.telegram.sendPhoto(user.telegramId, imageSource, {
-                            caption: text, parse_mode: "HTML",
-                            ...(replyMarkup ? { reply_markup: replyMarkup } : {}),
-                        });
-                    } else {
-                        await bot.telegram.sendMessage(user.telegramId, text, {
-                            parse_mode: "HTML",
-                            ...(replyMarkup ? { reply_markup: replyMarkup } : {}),
-                        });
-                    }
+                    await deliverOne(user.telegramId);
                     sentCount++;
                 } catch (_) { failCount++; }
                 continue;
