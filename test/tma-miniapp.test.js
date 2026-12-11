@@ -6,13 +6,14 @@ import prisma from "../src/lib/prisma.js";
 import {
     verifyTelegramInitData,
     signTmaSessionToken,
+    signReplyMiniAppToken,
     verifyTmaSessionToken,
     createTmaAuthMiddleware,
     createChannelGateMiddleware,
     invalidateChannelGateCache,
 } from "../src/middleware/tmaAuth.js";
 import { createTmaApiRouter } from "../src/tma-api.js";
-import { buildMainMenuKeyboard } from "../src/bot-ui/keyboards.js";
+import { buildMainMenuKeyboard, buildReplyKeyboard } from "../src/bot-ui/keyboards.js";
 import { invalidateShopConfig } from "../src/shop-config.js";
 
 // Tránh các hàm sync helper nền (như refreshHiddenMenuActions) mở kết nối Mongo thật khi chạy unit test
@@ -385,5 +386,59 @@ test("GET /api/tma/apikey/my-keys đọc đúng d.key và d.st từ decorateKeys
         });
     } finally {
         prisma.issuedApiKey.findMany = prevFindMany;
+    }
+});
+
+test("signReplyMiniAppToken ổn định theo tuần, xác thực qua Bearer session và gắn vào nút Mini App bàn phím dưới", async () => {
+    const t0 = Date.UTC(2026, 11, 11, 6, 0, 0); // trong cùng bucket 7 ngày
+    const t1 = t0 + 60_000;
+    const tok0 = signReplyMiniAppToken("1152334182", TEST_BOT_TOKEN, t0);
+    const tok1 = signReplyMiniAppToken("1152334182", TEST_BOT_TOKEN, t1);
+    assert.ok(tok0.startsWith("tma_sess_v1."));
+    assert.equal(tok0, tok1, "token phải giữ nguyên trong cùng tuần để tránh hash bàn phím thay đổi");
+
+    const verified = verifyTmaSessionToken(tok0, TEST_BOT_TOKEN, { now: t0 + 20 * 86_400_000 });
+    assert.equal(verified.ok, true);
+    assert.equal(verified.telegramId, "1152334182");
+
+    assert.equal(signReplyMiniAppToken("", TEST_BOT_TOKEN), "");
+    assert.equal(signReplyMiniAppToken("1152334182", ""), "");
+
+    const prevUrl = process.env.MINI_APP_URL;
+    try {
+        process.env.MINI_APP_URL = "https://shop.example.com/app";
+        invalidateShopConfig();
+        const kb = buildReplyKeyboard({ lang: "vi", miniAppSessionToken: tok0 }).reply_markup.keyboard;
+        const url = new URL(kb[0][0].web_app.url);
+        assert.equal(url.origin + url.pathname, "https://shop.example.com/app");
+        assert.equal(url.searchParams.get("tma_sess"), tok0);
+
+        const app = express();
+        app.use(createTmaAuthMiddleware({
+            getBotToken: () => TEST_BOT_TOKEN,
+            prisma: {
+                user: {
+                    async findUnique({ where }) {
+                        return where.telegramId === "1152334182"
+                            ? { id: "u-reply", telegramId: "1152334182", isBanned: false }
+                            : null;
+                    },
+                },
+            },
+        }));
+        app.get("/check", (req, res) => res.json({ ok: true, id: req.tmaUser.telegramId }));
+
+        await withServer(app, async (base) => {
+            const res = await fetch(`${base}/check`, {
+                headers: { Authorization: `Bearer ${tok0}` },
+            });
+            assert.equal(res.status, 200);
+            const body = await res.json();
+            assert.equal(body.id, "1152334182");
+        });
+    } finally {
+        if (prevUrl === undefined) delete process.env.MINI_APP_URL;
+        else process.env.MINI_APP_URL = prevUrl;
+        invalidateShopConfig();
     }
 });

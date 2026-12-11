@@ -6,7 +6,13 @@ import {
   getWebApp,
   openTelegramUrl,
 } from "./lib/telegram.js";
-import { tmaFetch, onChannelGateRequired, getSavedSessionToken } from "./lib/api.js";
+import {
+  tmaFetch,
+  onChannelGateRequired,
+  getSavedSessionToken,
+  clearSavedSessionToken,
+  consumeUrlSessionToken,
+} from "./lib/api.js";
 import { tr } from "./lib/i18n.js";
 import { ToastProvider, useToast } from "./components/Toast.jsx";
 import BottomNav from "./components/BottomNav.jsx";
@@ -69,7 +75,8 @@ function MiniAppShell() {
   const bootstrap = useCallback(async () => {
     setBooting(true);
     const rawInit = getRawInitData();
-    const savedSess = getSavedSessionToken();
+    const urlSess = consumeUrlSessionToken();
+    const savedSess = urlSess || getSavedSessionToken();
 
     if (!rawInit && !savedSess) {
       setOutsideTelegram(true);
@@ -114,7 +121,12 @@ function MiniAppShell() {
       }
     } catch (err) {
       if (err.status === 401) {
+        clearSavedSessionToken();
         setOutsideTelegram(true);
+        try {
+          const pub = await fetch("/api/shop/catalog").then((r) => r.json());
+          if (pub?.shop?.botUsername) setPublicBotUsername(pub.shop.botUsername);
+        } catch {}
       } else {
         showToast(err.message, "error");
       }

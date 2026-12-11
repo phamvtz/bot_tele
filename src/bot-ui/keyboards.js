@@ -413,7 +413,27 @@ export function buildMainMenuKeyboard({ isAdmin = false, icons = {}, iconIds = {
     return Markup.inlineKeyboard(buildRows(lang || "vi"));
 }
 
-export function buildReplyKeyboard({ isAdmin = false, icons = {}, iconIds = null, buttonStyles = null, lang = "vi" } = {}) {
+export function appendReplyMiniAppToken(url, token) {
+    const rawUrl = String(url || "").trim();
+    const tok = String(token || "").trim();
+    if (!rawUrl || !tok) return rawUrl;
+    try {
+        const parsed = new URL(rawUrl);
+        parsed.searchParams.set("tma_sess", tok);
+        return parsed.toString();
+    } catch {
+        return rawUrl;
+    }
+}
+
+export function buildReplyKeyboard({
+    isAdmin = false,
+    icons = {},
+    iconIds = null,
+    buttonStyles = null,
+    miniAppSessionToken = "",
+    lang = "vi",
+} = {}) {
     // Icon động (custom emoji Premium): KeyboardButton.icon_custom_emoji_id hiện emoji
     // trước text, nên khi có ID thì text phải BỎ emoji tĩnh đi (không thì hiện 2 icon).
     // Dispatcher text trong bot.js đã nhận cả label trần để nút vẫn bấm được.
@@ -459,8 +479,9 @@ export function buildReplyKeyboard({ isAdmin = false, icons = {}, iconIds = null
         const rows = [];
         const miniAppUrl = getMiniAppUrlSync();
         if (miniAppUrl && vis("OPEN_MINI_APP")) {
+            const replyMiniAppUrl = appendReplyMiniAppToken(miniAppUrl, miniAppSessionToken);
             rows.push([
-                replyWebAppBtn("OPEN_MINI_APP", lg ? uiLabel(lg, "openMiniApp") : "Mở Cửa Hàng Mini App", miniAppUrl),
+                replyWebAppBtn("OPEN_MINI_APP", lg ? uiLabel(lg, "openMiniApp") : "Mở Cửa Hàng Mini App", replyMiniAppUrl),
             ]);
         }
         if (vis("LIST_PRODUCTS")) {

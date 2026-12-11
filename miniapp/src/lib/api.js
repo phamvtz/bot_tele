@@ -22,6 +22,32 @@ export function saveSessionToken(token) {
   } catch {}
 }
 
+export function clearSavedSessionToken() {
+  try {
+    sessionStorage.removeItem(SESSION_STORAGE_KEY);
+  } catch {}
+}
+
+/**
+ * Đọc `tma_sess` trên URL (được gắn riêng cho nút Mini App ở bàn phím dưới
+ * vì Telegram không truyền `initData` với KeyboardButton.web_app), lưu vào
+ * sessionStorage rồi xóa khỏi thanh địa chỉ ngay.
+ */
+export function consumeUrlSessionToken() {
+  if (typeof window === "undefined") return "";
+  try {
+    const url = new URL(window.location.href);
+    const token = String(url.searchParams.get("tma_sess") || "").trim();
+    if (!token) return "";
+    saveSessionToken(token);
+    url.searchParams.delete("tma_sess");
+    window.history.replaceState(null, "", `${url.pathname}${url.search}${url.hash}`);
+    return token;
+  } catch {
+    return "";
+  }
+}
+
 export async function tmaFetch(path, { method = "GET", body, signal } = {}) {
   const initData = getRawInitData();
   const sessionToken = getSavedSessionToken();

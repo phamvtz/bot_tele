@@ -6,6 +6,8 @@ import { parseReferralStartParam } from "../referral-math.js";
 
 const DEFAULT_MAX_AGE_SEC = Number(process.env.TMA_AUTH_MAX_AGE_SEC || 86_400);
 const DEFAULT_SESSION_TTL_SEC = Number(process.env.TMA_SESSION_TTL_SEC || 7 * 86_400);
+const REPLY_MINIAPP_BUCKET_MS = 7 * 86_400_000;
+const REPLY_MINIAPP_TTL_SEC = 30 * 86_400;
 const FUTURE_SKEW_SEC = 300;
 const SESSION_PREFIX = "tma_sess_v1";
 
@@ -122,6 +124,23 @@ export function signTmaSessionToken(
     const key = createHmac("sha256", "TmaSessionV1").update(token).digest();
     const sig = createHmac("sha256", key).update(`${SESSION_PREFIX}.${encoded}`).digest("hex");
     return `${SESSION_PREFIX}.${encoded}.${sig}`;
+}
+
+/**
+ * Ký token phiên ổn định theo chu kỳ 7 ngày (hạn 30 ngày) cho nút `web_app` trên
+ * bàn phím reply, vì Telegram không gửi `initData` khi mở Mini App từ KeyboardButton.
+ * Chia bucket theo tuần giữ nguyên URL giữa các lần bấm → hash bàn phím ổn định.
+ */
+export function signReplyMiniAppToken(telegramId, botToken, now = Date.now()) {
+    const tid = String(telegramId || "").trim();
+    const token = String(botToken || "").trim();
+    if (!/^\d+$/.test(tid) || !token) return "";
+    const bucketStart = Math.floor(now / REPLY_MINIAPP_BUCKET_MS) * REPLY_MINIAPP_BUCKET_MS;
+    return signTmaSessionToken(
+        { telegramId: tid },
+        token,
+        { ttlSec: REPLY_MINIAPP_TTL_SEC, now: bucketStart },
+    );
 }
 
 export function verifyTmaSessionToken(rawToken, botToken, { now = Date.now() } = {}) {

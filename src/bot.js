@@ -60,7 +60,7 @@ import { getOrCreateUser, getReferralStats, getReferralLink, grantReferralReward
 import { parseReferralStartParam } from "./referral-math.js";
 import { createReferralBotModule } from "./bot-referral.js";
 import { webLoginStore } from "./web-login.js";
-import { signTmaSessionToken } from "./middleware/tmaAuth.js";
+import { signTmaSessionToken, signReplyMiniAppToken } from "./middleware/tmaAuth.js";
 import { renderCategoryList, renderProductsInCategory, renderAllProducts, getHiddenCategoryIds, invalidateCategoryCache } from "./category.js";
 import { filterProductsByVisibleCategories, isProductHiddenByCategory } from "./catalog-visibility.js";
 import {
@@ -1744,7 +1744,16 @@ export function createBot({ paymentProvider }) {
             iconIdsCache || getMenuIconIds(),
             buttonStylesCache || getMenuButtonStyles(),
         ]);
-        return buildReplyKeyboard({ isAdmin: isAdmin(userId), icons, iconIds, buttonStyles, lang });
+        const botToken = process.env.BOT_TOKEN || process.env.TELEGRAM_BOT_TOKEN || "";
+        const miniAppSessionToken = signReplyMiniAppToken(userId, botToken);
+        return buildReplyKeyboard({
+            isAdmin: isAdmin(userId),
+            icons,
+            iconIds,
+            buttonStyles,
+            miniAppSessionToken,
+            lang,
+        });
     };
 
     const _adminSet = new Set((process.env.ADMIN_IDS || "").split(",").filter(Boolean));
