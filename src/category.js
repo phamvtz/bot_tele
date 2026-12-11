@@ -1,17 +1,17 @@
 import { Markup } from "telegraf";
 import prisma from "./lib/prisma.js";
-import { buildCategoriesKeyboard, buildProductsKeyboard, navBtn } from "./bot-ui/keyboards.js";
+import { buildCategoriesKeyboard, buildProductsKeyboard, compactProductLabel, navBtn } from "./bot-ui/keyboards.js";
 import {
     categoriesMessage,
     emptyCategoriesMessage,
     emptyProductsMessage,
     productsMessage,
 } from "./bot-ui/messages.js";
-import { truncateText, escapeHtml, DIVIDER } from "./bot-ui/format.js";
+import { escapeHtml, DIVIDER } from "./bot-ui/format.js";
 import { getProductEmojis } from "./emoji-map.js";
-import { getStockCount } from "./inventory.js";
-import { getApiCallStockCounts } from "./api-provider-stock.js";
-import { hasTrackedStockCount } from "./api-provider.js";
+import { getStockCount, invalidateStockCache } from "./inventory.js";
+import { getApiCallStockCounts, invalidateApiCallStockCache } from "./api-provider-stock.js";
+import { isProductInStock } from "./api-provider.js";
 import { splitCategoriesByVisibility, filterProductsByVisibleCategories } from "./catalog-visibility.js";
 import { iconOf } from "./menu-config.js";
 import { applyFlashToProducts, applyOfferToProduct, getActiveFlashOffers } from "./flash-sale.js";
@@ -24,9 +24,9 @@ const PRODUCT_PAGE_SIZE = 6;
 const CACHE_TTL = 1800000; // 30 phút
 
 const CATEGORY_COPY = {
-    vi: { all: "Tất cả sản phẩm", empty: "Hiện shop chưa có sản phẩm đang mở bán.", retry: "Hãy quay lại sau hoặc liên hệ hỗ trợ.", onSale: "gói đang mở bán", choose: "Chọn gói bên dưới để đặt hàng", previous: "Trước", next: "Sau", categories: "Danh mục", menu: "Menu", page: "Trang", out: "Hết", missing: "Danh mục không tồn tại hoặc đã bị tắt." },
-    en: { all: "All products", empty: "There are no products on sale yet.", retry: "Please check back later or contact support.", onSale: "products on sale", choose: "Choose a product below to place an order", previous: "Previous", next: "Next", categories: "Categories", menu: "Menu", page: "Page", out: "Out", missing: "This category does not exist or is disabled." },
-    zh: { all: "全部商品", empty: "商店暂时没有在售商品。", retry: "请稍后再来或联系客服。", onSale: "件商品在售", choose: "请选择下方商品下单", previous: "上一页", next: "下一页", categories: "分类", menu: "菜单", page: "页", out: "缺货", missing: "此分类不存在或已停用。" },
+    vi: { all: "Tất cả sản phẩm", empty: "Hiện shop chưa có sản phẩm đang mở bán.", retry: "Hãy quay lại sau hoặc liên hệ hỗ trợ.", onSale: "gói đang mở bán", choose: "Chọn gói bên dưới để đặt hàng", previous: "Trước", next: "Sau", refresh: "Làm mới", categories: "Danh mục", menu: "Menu", page: "Trang", out: "Hết", missing: "Danh mục không tồn tại hoặc đã bị tắt." },
+    en: { all: "All products", empty: "There are no products on sale yet.", retry: "Please check back later or contact support.", onSale: "products on sale", choose: "Choose a product below to place an order", previous: "Previous", next: "Next", refresh: "Refresh", categories: "Categories", menu: "Menu", page: "Page", out: "Out", missing: "This category does not exist or is disabled." },
+    zh: { all: "全部商品", empty: "商店暂时没有在售商品。", retry: "请稍后再来或联系客服。", onSale: "件商品在售", choose: "请选择下方商品下单", previous: "上一页", next: "下一页", refresh: "刷新", categories: "分类", menu: "菜单", page: "页", out: "缺货", missing: "此分类不存在或已停用。" },
 };
 
 function categoryCopy(lang = "vi") {
@@ -91,10 +91,15 @@ export async function getCategoryById(id) {
 // countDocuments ở tầng Mongo. TRÁNH groupBy vì adapter Mongo groupBy phải findMany
 // TOÀN BỘ StockItem doc (kể cả field content nặng) rồi đếm trong JS — rất tốn mỗi
 // lần khách xem danh sách. Đếm song song, tận dụng cache chung + invalidate khi bán.
-async function getStockCounts(products) {
+async function getStockCounts(products, { forceRefresh = false } = {}) {
     const stockProducts = products.filter(p => p.deliveryMode === "STOCK_LINES");
     const apiProducts = products.filter(p => p.deliveryMode === "API_CALL");
     if (!stockProducts.length && !apiProducts.length) return new Map();
+
+    if (forceRefresh) {
+        for (const p of stockProducts) invalidateStockCache(p.id);
+        for (const p of apiProducts) invalidateApiCallStockCache(p);
+    }
 
     const [stockCounts, apiCounts] = await Promise.all([
         stockProducts.length
@@ -173,14 +178,14 @@ async function getAllActiveProducts() {
     return result;
 }
 
-export async function renderAllProducts(page = 1, { lang = "vi", telegramId = null, isAdmin = false } = {}) {
+export async function renderAllProducts(page = 1, { lang = "vi", telegramId = null, isAdmin = false, forceRefresh = false } = {}) {
     const products = await getAllActiveProducts();
     const copy = categoryCopy(lang);
 
     if (!products.length) {
         return {
             text: `<b>${copy.all}</b>\n\n${copy.empty}\n${copy.retry}`,
-            keyboard: Markup.inlineKeyboard([[navBtn("BACK_HOME", copy.menu, "BACK_HOME")]]),
+            keyboard: Markup.inlineKeyboard([[navBtn("BACK_HOME", copy.menu, "BACK_HOME", "primary")]]),
             parseMode: "HTML",
         };
     }
@@ -192,34 +197,32 @@ export async function renderAllProducts(page = 1, { lang = "vi", telegramId = nu
     const pageSlice = products.slice(start, start + ALL_PRODUCTS_PAGE_SIZE);
     const [flashById, stockById] = await Promise.all([
         flashOffersById(pageSlice, { telegramId, isAdmin }),
-        getStockCounts(pageSlice),
+        getStockCounts(pageSlice, { forceRefresh }),
     ]);
     const visibleProducts = pageSlice.map((p) => (p ? applyOfferToProduct(p, flashById.get(String(p.id)) || null) : p));
 
-    const rows = visibleProducts.map((product) => {
-        const pct = Number(flashById.get(product.id)?.discountPct) || 0;
-        let label;
-        const rawCount = stockById.get(product.id);
-        if (hasTrackedStockCount(product, rawCount)) {
-            const count = rawCount ?? 0;
-            const stockTag = count > 0 ? `[${count}]` : `[${copy.out}]`;
-            label = `${pct ? "⚡ " : ""}${stockTag} ${truncateText(product.name, pct ? 24 : 28).toUpperCase()}${pct ? ` −${pct}%` : ""}`;
-        } else {
-            label = `${pct ? "⚡ " : ""}${truncateText(product.name, pct ? 28 : 32).toUpperCase()}${pct ? ` −${pct}%` : ""}`;
-        }
-        return [{ text: label, callback_data: `product:${product.id}` }];
-    });
+    const rows = visibleProducts.map((product) => [{
+        text: compactProductLabel(product, {
+            stockById,
+            lang,
+            flashPct: flashById.get(product.id)?.discountPct || 0,
+            outOfStockLabel: copy.out,
+        }),
+        callback_data: `product:${product.id}`,
+        style: isProductInStock(product, stockById.get(product.id)) ? "success" : "danger",
+    }]);
 
     if (totalPages > 1) {
         const nav = [];
-        if (safePage > 1) nav.push(navBtn("NAV_PREV", copy.previous, `all_products:${safePage - 1}`));
-        if (safePage < totalPages) nav.push(navBtn("NAV_NEXT", copy.next, `all_products:${safePage + 1}`));
+        if (safePage > 1) nav.push(navBtn("NAV_PREV", copy.previous, `all_products:${safePage - 1}`, "primary"));
+        if (safePage < totalPages) nav.push(navBtn("NAV_NEXT", copy.next, `all_products:${safePage + 1}`, "primary"));
         if (nav.length) rows.push(nav);
     }
 
+    rows.push([navBtn("ORDER_REFRESH", copy.refresh, `all_products_refresh:${safePage}`, "success")]);
     rows.push([
-        navBtn("NAV_CATS", copy.categories, "LIST_PRODUCTS"),
-        navBtn("BACK_HOME", copy.menu, "BACK_HOME"),
+        navBtn("NAV_CATS", copy.categories, "LIST_PRODUCTS", "primary"),
+        navBtn("BACK_HOME", copy.menu, "BACK_HOME", "primary"),
     ]);
 
     const pageTag = totalPages > 1 ? `  ·  ${copy.page} <b>${safePage}/${totalPages}</b>` : "";
@@ -230,7 +233,7 @@ export async function renderAllProducts(page = 1, { lang = "vi", telegramId = nu
     };
 }
 
-export async function renderProductsInCategory(categoryId, page = 1, { lang = "vi", telegramId = null, isAdmin = false } = {}) {
+export async function renderProductsInCategory(categoryId, page = 1, { lang = "vi", telegramId = null, isAdmin = false, forceRefresh = false } = {}) {
     const category = await getCategoryById(categoryId);
     if (!category) {
         return {
@@ -256,7 +259,7 @@ export async function renderProductsInCategory(categoryId, page = 1, { lang = "v
     // soldById từng được fetch ở đây nhưng KHÔNG dùng trong render (compactProductLabel
     // chỉ đọc stockById; productsMessage không nhận soldById) → bỏ để tiết kiệm 1 query.
     const [stockById, emojiById, flashById] = await Promise.all([
-        getStockCounts(pageSlice),
+        getStockCounts(pageSlice, { forceRefresh }),
         getProductEmojis(pageSlice),
         flashOffersById(pageSlice, { telegramId, isAdmin }),
     ]);

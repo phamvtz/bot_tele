@@ -18,7 +18,7 @@ import { escapeHtml } from "./bot-ui/format.js";
 import { buildAdminMenuKeyboard, buildReplyKeyboard } from "./bot-ui/keyboards.js";
 import { generateApiKey } from "./seller-api.js";
 import { resolvePublicBaseUrl } from "./shop-config.js";
-import { getMenuIcons, getMenuIconIds, setMenuIcon, resetAllMenuIcons, iconOf, invalidateMenuCache, BUTTON_LABELS, DEFAULT_ICONS, ICON_GROUPS, getWelcomeGreeting, setWelcomeGreeting, DEFAULT_WELCOME_GREETING, getProductDisplaySettings, setProductDisplaySettings } from "./menu-config.js";
+import { getMenuIcons, getMenuIconIds, getMenuButtonStyles, setMenuIcon, resetAllMenuIcons, iconOf, invalidateMenuCache, BUTTON_LABELS, DEFAULT_ICONS, ICON_GROUPS, getWelcomeGreeting, setWelcomeGreeting, DEFAULT_WELCOME_GREETING, getProductDisplaySettings, setProductDisplaySettings } from "./menu-config.js";
 import { extractIconPayloadFromText } from "./icon-utils.js";
 import { invalidateEmojiCache } from "./emoji-map.js";
 import { createCache } from "./lib/cache.js";
@@ -2256,10 +2256,10 @@ export function registerAdminCommands(bot) {
             await setMenuIcon(menuAction, iconPayload.icon, iconPayload.iconEmojiId);
             invalidateMenuCache();
             const label = BUTTON_LABELS[menuAction] ?? menuAction;
-            const [newIcons, newIconIds] = await Promise.all([getMenuIcons(), getMenuIconIds()]);
+            const [newIcons, newIconIds, buttonStyles] = await Promise.all([getMenuIcons(), getMenuIconIds(), getMenuButtonStyles()]);
             await ctx.reply(
                 `${iconOf("STATUS_SUCCESS")} Đã đổi icon <b>${label}</b>: ${iconPayload.icon}`,
-                { parse_mode: "HTML", ...buildReplyKeyboard({ isAdmin: true, icons: newIcons, iconIds: newIconIds }) }
+                { parse_mode: "HTML", ...buildReplyKeyboard({ isAdmin: true, icons: newIcons, iconIds: newIconIds, buttonStyles }) }
             );
             // Về đúng nhóm vừa sửa, không bắt admin đi lại từ danh sách nhóm.
             await sendScreenForAction(ctx, menuAction, false);
@@ -2505,12 +2505,12 @@ export function registerAdminCommands(bot) {
         if (!label) return;
         await setMenuIcon(action, DEFAULT_ICONS[action] ?? "", null);
         invalidateMenuCache();
-        const [newIcons, newIconIds] = await Promise.all([getMenuIcons(), getMenuIconIds()]);
+        const [newIcons, newIconIds, buttonStyles] = await Promise.all([getMenuIcons(), getMenuIconIds(), getMenuButtonStyles()]);
         await ctx.answerCbQuery(`↩ Đã reset icon ${label}`);
         await sendScreenForAction(ctx, action, true);
         await ctx.reply(
             `↩ Đã reset icon nút <b>${label}</b> về mặc định.`,
-            { parse_mode: "HTML", ...buildReplyKeyboard({ isAdmin: true, icons: newIcons, iconIds: newIconIds }) }
+            { parse_mode: "HTML", ...buildReplyKeyboard({ isAdmin: true, icons: newIcons, iconIds: newIconIds, buttonStyles }) }
         );
     });
 
@@ -2518,11 +2518,11 @@ export function registerAdminCommands(bot) {
         await ctx.answerCbQuery();
         await resetAllMenuIcons();
         invalidateMenuCache();
-        const [newIcons, newIconIds] = await Promise.all([getMenuIcons(), getMenuIconIds()]);
+        const [newIcons, newIconIds, buttonStyles] = await Promise.all([getMenuIcons(), getMenuIconIds(), getMenuButtonStyles()]);
         await sendMenuConfigScreen(ctx, true);
         await ctx.reply(
             `${iconOf("ADMIN_RESET")} Đã reset <b>tất cả icon</b> về mặc định.`,
-            { parse_mode: "HTML", ...buildReplyKeyboard({ isAdmin: true, icons: newIcons, iconIds: newIconIds }) }
+            { parse_mode: "HTML", ...buildReplyKeyboard({ isAdmin: true, icons: newIcons, iconIds: newIconIds, buttonStyles }) }
         );
     });
 
@@ -2580,10 +2580,10 @@ export function registerAdminCommands(bot) {
             await setMenuIcon(menuAction, iconPayload.icon, iconPayload.iconEmojiId);
             invalidateMenuCache();
             const label = BUTTON_LABELS[menuAction] ?? menuAction;
-            const [newIcons, newIconIds] = await Promise.all([getMenuIcons(), getMenuIconIds()]);
+            const [newIcons, newIconIds, buttonStyles] = await Promise.all([getMenuIcons(), getMenuIconIds(), getMenuButtonStyles()]);
             await ctx.reply(
                 `${iconOf("STATUS_SUCCESS")} Đã đổi icon nút <b>${label}</b> thành: ${iconPayload.icon}`,
-                { parse_mode: "HTML", ...buildReplyKeyboard({ isAdmin: true, icons: newIcons, iconIds: newIconIds }) }
+                { parse_mode: "HTML", ...buildReplyKeyboard({ isAdmin: true, icons: newIcons, iconIds: newIconIds, buttonStyles }) }
             );
             // Về đúng nhóm vừa sửa, không bắt admin đi lại từ danh sách nhóm.
             await sendScreenForAction(ctx, menuAction, false);

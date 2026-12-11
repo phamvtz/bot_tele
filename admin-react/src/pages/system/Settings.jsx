@@ -30,6 +30,14 @@ function EmojiThumb({ fileId, emoji, size = 28 }) {
 
 const EMPTY_GROUPS = [];
 
+const BUTTON_STYLE_OPTIONS = [
+  { value: "primary", label: "Xanh dương", dotClass: "bg-sky-500", previewClass: "bg-sky-600/80 ring-1 ring-sky-400/50 text-white" },
+  { value: "success", label: "Xanh lá", dotClass: "bg-emerald-500", previewClass: "bg-emerald-600/80 ring-1 ring-emerald-400/50 text-white" },
+  { value: "danger", label: "Đỏ", dotClass: "bg-rose-500", previewClass: "bg-rose-600/80 ring-1 ring-rose-400/50 text-white" },
+  { value: "none", label: "Không màu", dotClass: "bg-slate-600", previewClass: "bg-white/[0.06]" },
+];
+const BUTTON_STYLE_META = Object.fromEntries(BUTTON_STYLE_OPTIONS.map((o) => [o.value, o]));
+
 
 function parseSettingMap(value) {
   try {
@@ -76,6 +84,7 @@ export default function Settings() {
   const [form, setForm] = useState({});
   const [iconEmojis, setIconEmojis] = useState({});
   const [iconIds, setIconIds] = useState({});
+  const [buttonStyles, setButtonStyles] = useState({});
   const [iconCheckResult, setIconCheckResult] = useState(null);
   useEffect(() => {
     if (data) {
@@ -84,6 +93,7 @@ export default function Settings() {
       setForm(data.settings || {});
       setIconEmojis(parseSettingMap(data.settings?.menu_buttons));
       setIconIds(parseSettingMap(data.settings?.menu_button_ids));
+      setButtonStyles(parseSettingMap(data.settings?.menu_button_styles));
     }
   }, [data]);
 
@@ -128,6 +138,7 @@ export default function Settings() {
   // === Emoji pack ===
   const [packName, setPackName] = useState("");
   const [onlyMissing, setOnlyMissing] = useState(false);
+  const [onlyMenuButtons, setOnlyMenuButtons] = useState(false);
   const [pack, setPack] = useState(null);
   const [pickerKey, setPickerKey] = useState(null); // key đang chọn emoji
   const [autoMapInfo, setAutoMapInfo] = useState(null);
@@ -137,12 +148,23 @@ export default function Settings() {
     () => iconGroups.flatMap((g) => g.items.map((i) => i.key)).filter((k) => !iconIds[k]?.trim()),
     [iconGroups, iconIds],
   );
+  const menuStyleCount = useMemo(
+    () => iconGroups.flatMap((g) => g.items).filter((i) => i.defaultStyle).length,
+    [iconGroups],
+  );
   const visibleGroups = useMemo(() => {
-    if (!onlyMissing) return iconGroups;
+    if (!onlyMissing && !onlyMenuButtons) return iconGroups;
     return iconGroups
-      .map((g) => ({ ...g, items: g.items.filter((i) => !iconIds[i.key]?.trim()) }))
+      .map((g) => ({
+        ...g,
+        items: g.items.filter((i) => {
+          if (onlyMenuButtons && !i.defaultStyle) return false;
+          if (onlyMissing && iconIds[i.key]?.trim()) return false;
+          return true;
+        }),
+      }))
       .filter((g) => g.items.length > 0);
-  }, [iconGroups, iconIds, onlyMissing]);
+  }, [iconGroups, iconIds, onlyMissing, onlyMenuButtons]);
 
   const packMut = useMutation({
     mutationFn: api.emojiPack,
@@ -191,9 +213,22 @@ export default function Settings() {
 
   function saveIcons() {
     const cleanIds = Object.fromEntries(Object.entries(iconIds).filter(([, v]) => v?.trim()));
+    const cleanStyles = Object.fromEntries(
+      Object.entries(buttonStyles).filter(([, v]) => v && BUTTON_STYLE_META[v]),
+    );
     saveMut.mutate({
       menu_buttons: JSON.stringify(iconEmojis),
       menu_button_ids: JSON.stringify(cleanIds),
+      menu_button_styles: JSON.stringify(cleanStyles),
+    });
+  }
+
+  function setButtonStyle(key, value, defaultStyle) {
+    setButtonStyles((p) => {
+      const next = { ...p };
+      if (!value || value === defaultStyle) delete next[key];
+      else next[key] = value;
+      return next;
     });
   }
 
@@ -206,6 +241,7 @@ export default function Settings() {
   function resetIcon(key) {
     setIconEmojis(p => { const n = { ...p }; delete n[key]; return n; });
     setIconIds(p => { const n = { ...p }; delete n[key]; return n; });
+    setButtonStyles(p => { const n = { ...p }; delete n[key]; return n; });
     setIconCheckResult(null);
   }
 
@@ -671,14 +707,30 @@ export default function Settings() {
               {/* Header */}
               <div className="flex items-start justify-between gap-4">
                 <div>
-                  <h2 className="text-sm font-semibold text-white mb-1">Icons menu bot ({Object.keys(iconLabels).length})</h2>
+                  <h2 className="text-sm font-semibold text-white mb-1">Icons & Màu nút menu bot ({Object.keys(iconLabels).length})</h2>
                   <p className="text-xs text-gray-500 leading-relaxed">
-                    Đổi emoji và thêm ID để dùng icon động Telegram.<br />
+                    Đổi emoji, thêm ID icon động và chọn màu nền nút (Xanh dương / Xanh lá / Đỏ / Không màu) cho bàn phím dưới và menu chính.<br />
                     Lấy ID: nạp emoji pack ở dưới, hoặc gửi custom emoji vào bot → bot trả về ID ngay.<br />
-                    <span className="text-gray-600">Icon ✨ là icon động — hiển thị đúng trong Telegram.</span>
+                    <span className="text-gray-600">Icon ✨ là icon động — màu nút hiển thị trên Telegram bản hỗ trợ Bot API mới.</span>
                   </p>
                 </div>
                 <div className="flex flex-wrap justify-end gap-2">
+                  <button onClick={() => setOnlyMenuButtons((v) => !v)}
+                    className={`flex-shrink-0 flex items-center gap-1.5 px-4 py-2 rounded-lg text-sm font-medium border transition-colors ${
+                      onlyMenuButtons
+                        ? "bg-sky-500/20 text-sky-200 border-sky-500/40 hover:bg-sky-500/30"
+                        : "bg-white/[0.06] text-gray-200 border-white/[0.08] hover:bg-white/[0.1]"
+                    }`}>
+                    <Filter size={13} />
+                    {onlyMenuButtons ? `Đang lọc: ${menuStyleCount} nút Menu` : `Nút Menu & Màu (${menuStyleCount})`}
+                  </button>
+                  {Object.keys(buttonStyles).length > 0 && (
+                    <button onClick={() => setButtonStyles({})}
+                      className="flex-shrink-0 flex items-center gap-1.5 px-3 py-2 bg-white/[0.06] text-gray-300 border border-white/[0.08] rounded-lg text-sm font-medium hover:bg-white/[0.1] transition-colors"
+                      title="Khôi phục màu nút menu về mặc định">
+                      ↩ Reset màu
+                    </button>
+                  )}
                   <button onClick={() => setOnlyMissing((v) => !v)}
                     className={`flex-shrink-0 flex items-center gap-1.5 px-4 py-2 rounded-lg text-sm font-medium border transition-colors ${
                       onlyMissing
@@ -800,20 +852,25 @@ export default function Settings() {
                 <div key={group.id || group.label}>
                   <h3 className="text-xs font-semibold text-gray-400 uppercase tracking-wider mb-2 px-1">{group.label}</h3>
                   <div className="rounded-xl border border-white/[0.06] overflow-hidden">
-                    {group.items.map(({ key, label, def }, idx) => {
-                      const hasCustom = !!(iconIds[key]?.trim() || (iconEmojis[key] && iconEmojis[key] !== def));
+                    {group.items.map(({ key, label, def, defaultStyle }, idx) => {
+                      const activeStyle = defaultStyle ? (buttonStyles[key] || defaultStyle) : null;
+                      const styleMeta = activeStyle ? BUTTON_STYLE_META[activeStyle] : null;
+                      const styleChanged = Boolean(defaultStyle && buttonStyles[key] && buttonStyles[key] !== defaultStyle);
+                      const hasCustom = !!(iconIds[key]?.trim() || (iconEmojis[key] && iconEmojis[key] !== def) || styleChanged);
                       const checkedIcon = iconCheckResult?.items?.find((item) => item.key === key);
                       const activeSticker = iconIds[key]?.trim()
                         ? pack?.stickers?.find((s) => s.id === iconIds[key].trim())
                         : null;
                       return (
                         <div key={key}
-                          className={`flex items-center gap-3 px-4 py-3 ${idx < group.items.length - 1 ? "border-b border-white/[0.04]" : ""} hover:bg-white/[0.025] transition-colors`}>
+                          className={`flex flex-wrap md:flex-nowrap items-center gap-3 px-4 py-3 ${idx < group.items.length - 1 ? "border-b border-white/[0.04]" : ""} hover:bg-white/[0.025] transition-colors`}>
                           {/* Preview */}
                           <div className={`relative w-9 h-9 rounded-lg flex items-center justify-center text-lg flex-shrink-0 transition-all ${
-                            iconIds[key]?.trim()
-                              ? "bg-primary-500/10 ring-1 ring-primary-500/40 shadow-[0_0_8px_rgba(139,92,246,0.3)]"
-                              : "bg-white/[0.06]"
+                            styleMeta
+                              ? styleMeta.previewClass
+                              : iconIds[key]?.trim()
+                                ? "bg-primary-500/10 ring-1 ring-primary-500/40 shadow-[0_0_8px_rgba(139,92,246,0.3)]"
+                                : "bg-white/[0.06]"
                           }`}>
                             {activeSticker?.thumbFileId
                               ? <EmojiThumb fileId={activeSticker.thumbFileId} emoji={iconEmojis[key] ?? def} size={26} />
@@ -823,18 +880,23 @@ export default function Settings() {
                             )}
                           </div>
                           {/* Label */}
-                          <div className="w-32 flex-shrink-0">
+                          <div className="w-36 flex-shrink-0">
                             <p className="text-sm text-gray-300">{label}</p>
-                            {iconIds[key]?.trim()
-                              ? checkedIcon
-                                ? <span className={`text-[10px] ${checkedIcon.valid ? "text-emerald-400" : "text-red-400"}`}>
-                                    {checkedIcon.valid ? "✓ Đã tải được" : "Không tải được"}
-                                  </span>
-                                : <span className="text-[10px] text-primary-400">✨ Icon động</span>
-                              : (iconEmojis[key] && iconEmojis[key] !== def)
-                                ? <span className="text-[10px] text-yellow-500">● Đã đổi emoji</span>
-                                : null
-                            }
+                            <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                              {iconIds[key]?.trim()
+                                ? checkedIcon
+                                  ? <span className={`text-[10px] ${checkedIcon.valid ? "text-emerald-400" : "text-red-400"}`}>
+                                      {checkedIcon.valid ? "✓ Đã tải được" : "Không tải được"}
+                                    </span>
+                                  : <span className="text-[10px] text-primary-400">✨ Icon động</span>
+                                : (iconEmojis[key] && iconEmojis[key] !== def)
+                                  ? <span className="text-[10px] text-yellow-500">● Đã đổi emoji</span>
+                                  : null
+                              }
+                              {styleChanged && (
+                                <span className="text-[10px] text-sky-400">● Đã đổi màu</span>
+                              )}
+                            </div>
                           </div>
                           {/* Emoji input */}
                           <input
@@ -862,15 +924,38 @@ export default function Settings() {
                               setIconCheckResult(null);
                             }}
                             placeholder="ID icon động (để trống nếu không dùng)"
-                            className="glass-input rounded-lg px-3 py-1.5 text-xs text-gray-300 font-mono flex-1 min-w-0"
+                            className="glass-input rounded-lg px-3 py-1.5 text-xs text-gray-300 font-mono flex-1 min-w-[140px]"
                           />
+                          {/* Button style picker */}
+                          {defaultStyle && (
+                            <div className="flex items-center gap-1.5 flex-shrink-0 px-2 py-1 rounded-lg bg-white/[0.03] border border-white/[0.07]"
+                              title={`Màu nút: ${styleMeta?.label || "Mặc định"}`}>
+                              {BUTTON_STYLE_OPTIONS.map((opt) => {
+                                const selected = activeStyle === opt.value;
+                                return (
+                                  <button
+                                    key={opt.value}
+                                    type="button"
+                                    onClick={() => setButtonStyle(key, opt.value, defaultStyle)}
+                                    title={`${opt.label}${opt.value === defaultStyle ? " (mặc định)" : ""}`}
+                                    aria-label={`Đặt màu ${opt.label} cho ${label}`}
+                                    className={`w-4 h-4 rounded-full transition-transform ${opt.dotClass} ${
+                                      selected
+                                        ? "ring-2 ring-white ring-offset-1 ring-offset-slate-900 scale-110"
+                                        : "opacity-55 hover:opacity-100 hover:scale-105"
+                                    }`}
+                                  />
+                                );
+                              })}
+                            </div>
+                          )}
                           {/* Reset */}
                           {hasCustom ? (
                             <button onClick={() => resetIcon(key)}
                               className="flex-shrink-0 text-xs px-2 py-1 rounded-md text-gray-500 hover:text-white hover:bg-white/[0.08] transition-colors"
                               title="Reset về mặc định">↩</button>
                           ) : (
-                            <div className="w-10 flex-shrink-0" />
+                            <div className="w-8 flex-shrink-0" />
                           )}
                         </div>
                       );

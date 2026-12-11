@@ -1,13 +1,22 @@
 import { Markup } from "telegraf";
 import { formatCurrency, truncateText } from "./format.js";
-import { DEFAULT_ICONS, getMenuIconsSync, getMenuIconIdsSync, CUSTOM_EMOJI_ENABLED, isMenuActionVisibleSync } from "../menu-config.js";
+import {
+    DEFAULT_ICONS,
+    VALID_BUTTON_STYLES,
+    getMenuIconsSync,
+    getMenuIconIdsSync,
+    getMenuButtonStylesSync,
+    resolveMenuButtonStyles,
+    CUSTOM_EMOJI_ENABLED,
+    isMenuActionVisibleSync,
+} from "../menu-config.js";
 import { getEnabledCryptoNetworks, cryptoNetworkLabel } from "../payment/crypto.js";
 import { isCryptoPayConfigured } from "../payment/cryptopay.js";
 import { isGpt2apiEnabledSync } from "../gpt2api.js";
 import { getMiniAppUrlSync } from "../shop-config.js";
 import { formatTokens } from "../apikey-pricing.js";
 import { KEY_FILTERS } from "../apikey-renew.js";
-import { hasTrackedStockCount } from "../api-provider.js";
+import { hasTrackedStockCount, isProductInStock } from "../api-provider.js";
 
 /**
  * Nút USDT dựng theo mạng ĐANG BẬT, không hardcode.
@@ -238,22 +247,27 @@ function productPrice(product) {
     return product.price > 0 ? formatCurrency(product.price, product.currency) : "Liên hệ";
 }
 
-function compactProductLabel(product, { stockById = new Map(), soldById = new Map(), emojiById = new Map(), lang = "vi", flashPct = 0 } = {}) {
+const MAX_PRODUCT_BUTTON_CHARS = 62;
+
+export function compactProductLabel(product, { stockById = new Map(), soldById = new Map(), emojiById = new Map(), lang = "vi", flashPct = 0, outOfStockLabel = null } = {}) {
     // Nhãn nút KHÔNG parse HTML và bị Telegram giới hạn, nên dấu hiệu flash sale ở
     // đây chỉ là ⚡ đầu nhãn và −N% cuối nhãn; giá gạch-ngang đầy đủ nằm ở màn chi
-    // tiết sản phẩm. Cắt tên ngắn hơn khi có dấu để nhãn không dài quá 64 ký tự.
+    // tiết sản phẩm. Tính phần tên còn lại theo độ dài tag tồn kho / flash để hiển
+    // thị đầy đủ tên dài (~46-58 ký tự) mà vẫn gọn trong giới hạn nút Telegram.
     const pct = Number(flashPct) > 0 ? Number(flashPct) : 0;
     const prefix = pct ? "⚡ " : "";
     const suffix = pct ? ` −${pct}%` : "";
     const rawCount = stockById.get(product.id);
     if (hasTrackedStockCount(product, rawCount)) {
         const count = rawCount ?? 0;
-        const name = truncateText(product.name, pct ? 24 : 28).toUpperCase();
-        const stockTag = count > 0 ? `[${count}]` : `[${uiLabel(lang, "outOfStock")}]`;
+        const stockTag = count > 0 ? `[${count}]` : `[${outOfStockLabel || uiLabel(lang, "outOfStock")}]`;
+        const maxNameLen = Math.max(36, MAX_PRODUCT_BUTTON_CHARS - prefix.length - stockTag.length - 1 - suffix.length);
+        const name = truncateText(product.name, maxNameLen).toUpperCase();
         return `${prefix}${stockTag} ${name}${suffix}`;
     }
 
-    return `${prefix}${truncateText(product.name, pct ? 28 : 32).toUpperCase()}${suffix}`;
+    const maxNameLen = Math.max(40, MAX_PRODUCT_BUTTON_CHARS - prefix.length - suffix.length);
+    return `${prefix}${truncateText(product.name, maxNameLen).toUpperCase()}${suffix}`;
 }
 
 function buildCategoryButton(category) {
@@ -262,12 +276,13 @@ function buildCategoryButton(category) {
     // Chỉ bỏ icon tĩnh khi icon động thật sự render được (xem CUSTOM_EMOJI_ENABLED).
     const emojiId = CUSTOM_EMOJI_ENABLED ? category.iconEmojiId : null;
     const text = emojiId
-        ? `${truncateText(category.name, 24)} · ${count}`
-        : `${category.icon || fallbackIcon} ${truncateText(category.name, 24)} · ${count}`;
+        ? `${truncateText(category.name, 36)} · ${count}`
+        : `${category.icon || fallbackIcon} ${truncateText(category.name, 36)} · ${count}`;
 
     return {
         text,
         callback_data: `category:${category.id}`,
+        style: "primary",
         ...(emojiId ? { icon_custom_emoji_id: emojiId } : {}),
     };
 }
@@ -285,7 +300,7 @@ export function stripLeadingEmoji(label) {
 }
 
 // Builds a nav button using current cached icon config (supports custom animated emoji)
-export function navBtn(action, label, callbackData) {
+export function navBtn(action, label, callbackData, style = null) {
     const icons = getMenuIconsSync();
     const iconIds = getMenuIconIdsSync();
     const id = iconIds[action];
@@ -295,10 +310,11 @@ export function navBtn(action, label, callbackData) {
         callback_data: callbackData ?? action,
     };
     if (id) btn.icon_custom_emoji_id = id;
+    if (style && VALID_BUTTON_STYLES.has(style)) btn.style = style;
     return btn;
 }
 
-export function iconUrlBtn(action, label, url) {
+export function iconUrlBtn(action, label, url, style = null) {
     const icons = getMenuIconsSync();
     const iconIds = getMenuIconIdsSync();
     const id = iconIds[action];
@@ -308,10 +324,11 @@ export function iconUrlBtn(action, label, url) {
         url,
     };
     if (id) btn.icon_custom_emoji_id = id;
+    if (style && VALID_BUTTON_STYLES.has(style)) btn.style = style;
     return btn;
 }
 
-export function iconWebAppBtn(action, label, url) {
+export function iconWebAppBtn(action, label, url, style = null) {
     const icons = getMenuIconsSync();
     const iconIds = getMenuIconIdsSync();
     const id = iconIds[action];
@@ -321,14 +338,18 @@ export function iconWebAppBtn(action, label, url) {
         web_app: { url },
     };
     if (id) btn.icon_custom_emoji_id = id;
+    if (style && VALID_BUTTON_STYLES.has(style)) btn.style = style;
     return btn;
 }
 
-export function buildMainMenuKeyboard({ isAdmin = false, icons = {}, iconIds = {}, lang = "vi" } = {}) {
+export function buildMainMenuKeyboard({ isAdmin = false, icons = {}, iconIds = {}, buttonStyles = null, lang = "vi" } = {}) {
+    const styles = buttonStyles ? resolveMenuButtonStyles(buttonStyles) : getMenuButtonStylesSync();
     const b = (action, label) => {
         const id = iconIds[action];
+        const style = styles[action];
         const btn = { text: id ? label : `${ic(action, icons)} ${label}`.trim(), callback_data: action };
         if (id) btn.icon_custom_emoji_id = id;
+        if (style) btn.style = style;
         return btn;
     };
     // Link ngoài: Channel + Liên hệ Admin (lấy từ ENV). Dùng iconUrlBtn để theo đúng
@@ -346,8 +367,8 @@ export function buildMainMenuKeyboard({ isAdmin = false, icons = {}, iconIds = {
 
     const linkRow = (lg) => {
         const row = [];
-        if (channelUrl && vis("JOIN_GROUP")) row.push(iconUrlBtn("JOIN_GROUP", uiLabel(lg, "channel"), channelUrl));
-        if (adminUser && vis("CONTACT_ADMIN")) row.push(iconUrlBtn("CONTACT_ADMIN", uiLabel(lg, "contactAdmin"), `https://t.me/${adminUser}`));
+        if (channelUrl && vis("JOIN_GROUP")) row.push(iconUrlBtn("JOIN_GROUP", uiLabel(lg, "channel"), channelUrl, styles.JOIN_GROUP));
+        if (adminUser && vis("CONTACT_ADMIN")) row.push(iconUrlBtn("CONTACT_ADMIN", uiLabel(lg, "contactAdmin"), `https://t.me/${adminUser}`, styles.CONTACT_ADMIN));
         return row;
     };
 
@@ -362,7 +383,7 @@ export function buildMainMenuKeyboard({ isAdmin = false, icons = {}, iconIds = {
         const rows = [];
         const miniAppUrl = getMiniAppUrlSync();
         if (miniAppUrl && vis("OPEN_MINI_APP")) {
-            rows.push([iconWebAppBtn("OPEN_MINI_APP", uiLabel(lg, "openMiniApp"), miniAppUrl)]);
+            rows.push([iconWebAppBtn("OPEN_MINI_APP", uiLabel(lg, "openMiniApp"), miniAppUrl, styles.OPEN_MINI_APP)]);
         }
         pushRow(rows, vis("LIST_PRODUCTS") && b("LIST_PRODUCTS", uiLabel(lg, "buy"))); // Mua hàng — full width
         if (isGpt2apiEnabledSync()) {
@@ -392,7 +413,7 @@ export function buildMainMenuKeyboard({ isAdmin = false, icons = {}, iconIds = {
     return Markup.inlineKeyboard(buildRows(lang || "vi"));
 }
 
-export function buildReplyKeyboard({ isAdmin = false, icons = {}, iconIds = null, lang = "vi" } = {}) {
+export function buildReplyKeyboard({ isAdmin = false, icons = {}, iconIds = null, buttonStyles = null, lang = "vi" } = {}) {
     // Icon động (custom emoji Premium): KeyboardButton.icon_custom_emoji_id hiện emoji
     // trước text, nên khi có ID thì text phải BỎ emoji tĩnh đi (không thì hiện 2 icon).
     // Dispatcher text trong bot.js đã nhận cả label trần để nút vẫn bấm được.
@@ -403,19 +424,28 @@ export function buildReplyKeyboard({ isAdmin = false, icons = {}, iconIds = null
     // getMenuIconIdsSync() trả {} nên bàn phím sẽ mất icon động và Telegram cache
     // bàn phím hỏng đó trên máy user.
     const ids = iconIds || getMenuIconIdsSync();
+    const styles = buttonStyles ? resolveMenuButtonStyles(buttonStyles) : getMenuButtonStylesSync();
     const t = (action, label) => {
         const id = ids[action];
-        if (id) return { text: label, icon_custom_emoji_id: id };
-        return `${ic(action, icons)} ${label}`.trim();
+        const style = styles[action];
+        const text = id ? label : `${ic(action, icons)} ${label}`.trim();
+        if (!id && !style) return text;
+        return {
+            text,
+            ...(id ? { icon_custom_emoji_id: id } : {}),
+            ...(style ? { style } : {}),
+        };
     };
     const replyWebAppBtn = (action, label, url) => {
         const id = ids[action];
+        const style = styles[action];
         const cleanLabel = stripLeadingEmoji(label);
         const btn = {
             text: id ? cleanLabel : `${ic(action, icons)} ${cleanLabel}`.trim(),
             web_app: { url },
         };
         if (id) btn.icon_custom_emoji_id = id;
+        if (style) btn.style = style;
         return btn;
     };
     // Menu dưới: Mở Mini App / Mua hàng / Tạo API key / Hỗ trợ / Ví / API key của tôi / Nhập GIFTCODE / Ngôn ngữ.
@@ -481,12 +511,12 @@ export function buildCategoriesKeyboard(categories, { page = 1, totalPages = 1, 
 
     if (totalPages > 1) {
         const nav = [];
-        if (page > 1) nav.push(navBtn("NAV_PREV", uiLabel(lang, "previous"), `category_page:${page - 1}`));
-        if (page < totalPages) nav.push(navBtn("NAV_NEXT", uiLabel(lang, "next"), `category_page:${page + 1}`));
+        if (page > 1) nav.push(navBtn("NAV_PREV", uiLabel(lang, "previous"), `category_page:${page - 1}`, "primary"));
+        if (page < totalPages) nav.push(navBtn("NAV_NEXT", uiLabel(lang, "next"), `category_page:${page + 1}`, "primary"));
         if (nav.length) rows.push(nav);
     }
 
-    rows.push([navBtn("BACK_HOME", uiLabel(lang, "menu"), "BACK_HOME")]);
+    rows.push([navBtn("BACK_HOME", uiLabel(lang, "menu"), "BACK_HOME", "primary")]);
 
     return Markup.inlineKeyboard(rows);
 }
@@ -498,6 +528,7 @@ export function buildProductsKeyboard(products, { categoryId, page = 1, totalPag
         const btn = {
             text: compactProductLabel(product, { stockById, soldById, emojiById, lang, flashPct: flashById.get(product.id)?.discountPct || 0 }),
             callback_data: `product:${product.id}`,
+            style: isProductInStock(product, stockById.get(product.id)) ? "success" : "danger",
         };
         const emoji = emojiById.get(product.id);
         if (CUSTOM_EMOJI_ENABLED && emoji?.id) btn.icon_custom_emoji_id = emoji.id;
@@ -506,14 +537,18 @@ export function buildProductsKeyboard(products, { categoryId, page = 1, totalPag
 
     if (totalPages > 1) {
         const nav = [];
-        if (page > 1) nav.push(navBtn("NAV_PREV", uiLabel(lang, "previous"), `products:${categoryId}:${page - 1}`));
-        if (page < totalPages) nav.push(navBtn("NAV_NEXT", uiLabel(lang, "next"), `products:${categoryId}:${page + 1}`));
+        if (page > 1) nav.push(navBtn("NAV_PREV", uiLabel(lang, "previous"), `products:${categoryId}:${page - 1}`, "primary"));
+        if (page < totalPages) nav.push(navBtn("NAV_NEXT", uiLabel(lang, "next"), `products:${categoryId}:${page + 1}`, "primary"));
         if (nav.length) rows.push(nav);
     }
 
+    if (categoryId) {
+        rows.push([navBtn("ORDER_REFRESH", uiLabel(lang, "refresh"), `products_refresh:${categoryId}:${page}`, "success")]);
+    }
+
     rows.push([
-        navBtn("NAV_CATS", uiLabel(lang, "categories"), "LIST_PRODUCTS"),
-        navBtn("BACK_HOME", uiLabel(lang, "menu"), "BACK_HOME"),
+        navBtn("NAV_CATS", uiLabel(lang, "categories"), "LIST_PRODUCTS", "primary"),
+        navBtn("BACK_HOME", uiLabel(lang, "menu"), "BACK_HOME", "primary"),
     ]);
 
     return Markup.inlineKeyboard(rows);
@@ -522,10 +557,10 @@ export function buildProductsKeyboard(products, { categoryId, page = 1, totalPag
 export function buildProductDetailKeyboard({ productId, inStock = true, categoryId = null, stockCount = null, deliveryMode = "TEXT", promptMode = false, lang = "vi" } = {}) {
     if (!inStock) {
         return Markup.inlineKeyboard([
-            [navBtn("OUT_OF_STOCK", uiLabel(lang, "outOfStock"), "NO_PRODUCTS")],
+            [navBtn("OUT_OF_STOCK", uiLabel(lang, "outOfStock"), "NO_PRODUCTS", "danger")],
             [
-                navBtn("NAV_CATS", uiLabel(lang, "otherPackages"), categoryId ? `products:${categoryId}:1` : "LIST_PRODUCTS"),
-                navBtn("BACK_HOME", uiLabel(lang, "menu"), "BACK_HOME"),
+                navBtn("NAV_CATS", uiLabel(lang, "otherPackages"), categoryId ? `products:${categoryId}:1` : "LIST_PRODUCTS", "primary"),
+                navBtn("BACK_HOME", uiLabel(lang, "menu"), "BACK_HOME", "primary"),
             ],
         ]);
     }
@@ -534,8 +569,8 @@ export function buildProductDetailKeyboard({ productId, inStock = true, category
     if (promptMode) {
         return Markup.inlineKeyboard([
             [
-                navBtn("NAV_CATS", uiLabel(lang, "otherPackages"), categoryId ? `products:${categoryId}:1` : "LIST_PRODUCTS"),
-                navBtn("BACK_HOME", uiLabel(lang, "menu"), "BACK_HOME"),
+                navBtn("NAV_CATS", uiLabel(lang, "otherPackages"), categoryId ? `products:${categoryId}:1` : "LIST_PRODUCTS", "primary"),
+                navBtn("BACK_HOME", uiLabel(lang, "menu"), "BACK_HOME", "primary"),
             ],
         ]);
     }
@@ -554,15 +589,15 @@ export function buildProductDetailKeyboard({ productId, inStock = true, category
     const rows = [];
     for (let i = 0; i < quickQtys.length; i += 5) {
         rows.push(
-            quickQtys.slice(i, i + 5).map((n) => navBtn("BUY_QUANTITY", String(n), `buy_now:${productId}:${n}`))
+            quickQtys.slice(i, i + 5).map((n) => navBtn("BUY_QUANTITY", String(n), `buy_now:${productId}:${n}`, "success"))
         );
     }
     if (hasMore) {
-        rows.push([navBtn("CUSTOM_QUANTITY", uiLabel(lang, "customQuantity"), `CUSTOM_QTY:${productId}`)]);
+        rows.push([navBtn("CUSTOM_QUANTITY", uiLabel(lang, "customQuantity"), `CUSTOM_QTY:${productId}`, "success")]);
     }
     rows.push([
-        navBtn("NAV_CATS", uiLabel(lang, "otherPackages"), categoryId ? `products:${categoryId}:1` : "LIST_PRODUCTS"),
-        navBtn("BACK_HOME", uiLabel(lang, "menu"), "BACK_HOME"),
+        navBtn("NAV_CATS", uiLabel(lang, "otherPackages"), categoryId ? `products:${categoryId}:1` : "LIST_PRODUCTS", "primary"),
+        navBtn("BACK_HOME", uiLabel(lang, "menu"), "BACK_HOME", "primary"),
     ]);
 
     return Markup.inlineKeyboard(rows);

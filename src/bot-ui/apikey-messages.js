@@ -5,11 +5,9 @@
  * escape HTML) mà không cần Telegram hay DB.
  */
 
-import { escapeHtml } from "./format.js";
+import { DIVIDER, escapeHtml } from "./format.js";
 import { formatTokens } from "../apikey-pricing.js";
 import { toDisplayTokens, decorateKeys, arrangeKeys } from "../apikey-renew.js";
-
-const DIVIDER = "━━━━━━━━━━━━━━━━";
 
 const L = {
     vi: {

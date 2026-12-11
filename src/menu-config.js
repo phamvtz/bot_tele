@@ -450,8 +450,33 @@ export const DEFAULT_WELCOME_GREETING = "Chào {name}. Đây là bảng điều 
 export const DEFAULT_WELCOME_SUBTITLE = "Chọn một thao tác bên dưới để tiếp tục.";
 export const DEFAULT_SHOP_NAME = "Shop Bot Tele";
 
+export const VALID_BUTTON_STYLES = new Set(["primary", "success", "danger"]);
+
+/**
+ * Màu nút Telegram (Bot API 9.4+ `style`: "primary" = xanh dương,
+ * "success" = xanh lá, "danger" = đỏ). Dùng cho bàn phím dưới và menu chính.
+ */
+export const DEFAULT_MENU_BUTTON_STYLES = {
+    OPEN_MINI_APP: "primary",
+    LIST_PRODUCTS: "primary",
+    APIKEY_BUY: "primary",
+    REDEEM_GIFTCODE: "primary",
+    ALL_PRODUCTS: "primary",
+    WALLET: "success",
+    MY_ORDERS: "primary",
+    ACCOUNT: "primary",
+    REFERRAL: "primary",
+    HELP: "danger",
+    JOIN_GROUP: "primary",
+    CONTACT_ADMIN: "primary",
+    LANGUAGE: "primary",
+    APIKEY_MY_KEYS: "primary",
+    ADMIN_PANEL: "primary",
+};
+
 let _cache = null;
 let _cacheIds = null;
+let _cacheStyles = null;
 let _cacheWelcome = null;
 let _cacheShopName = null;
 
@@ -485,6 +510,43 @@ export async function getMenuIconIds() {
         _cacheIds = {};
     }
     return _cacheIds;
+}
+
+export function normalizeMenuButtonStyles(raw) {
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) return {};
+    const out = {};
+    for (const [key, value] of Object.entries(raw)) {
+        if (!(key in DEFAULT_MENU_BUTTON_STYLES)) continue;
+        const v = String(value || "").trim().toLowerCase();
+        if (v === "none" || VALID_BUTTON_STYLES.has(v)) out[key] = v;
+    }
+    return out;
+}
+
+export function resolveMenuButtonStyles(overrides = _cacheStyles) {
+    const src = overrides && typeof overrides === "object" ? overrides : {};
+    const out = {};
+    for (const [action, def] of Object.entries(DEFAULT_MENU_BUTTON_STYLES)) {
+        const raw = typeof src[action] === "string" ? src[action].trim().toLowerCase() : "";
+        if (raw === "none") continue;
+        out[action] = VALID_BUTTON_STYLES.has(raw) ? raw : def;
+    }
+    return out;
+}
+
+export async function getMenuButtonStyles() {
+    if (_cacheStyles !== null) return resolveMenuButtonStyles(_cacheStyles);
+    try {
+        const setting = await prisma.setting.findUnique({ where: { key: "menu_button_styles" } });
+        _cacheStyles = setting ? normalizeMenuButtonStyles(JSON.parse(setting.value)) : {};
+    } catch {
+        _cacheStyles = {};
+    }
+    return resolveMenuButtonStyles(_cacheStyles);
+}
+
+export function getMenuButtonStylesSync() {
+    return resolveMenuButtonStyles(_cacheStyles);
 }
 
 export async function getWelcomeGreeting() {
@@ -619,6 +681,7 @@ export async function warmMenuButtonFlags() {
 export function invalidateMenuCache() {
     _cache = null;
     _cacheIds = null;
+    _cacheStyles = null;
     _cacheWelcome = null;
     _cacheShopName = null;
     _displayCache = null;

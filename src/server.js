@@ -33,7 +33,7 @@ import { hasTrackedStockCount, isProductInStock } from "./api-provider.js";
 import { splitCategoriesByVisibility, filterProductsByVisibleCategories } from "./catalog-visibility.js";
 import { invalidateCategoryCache, getActiveCategories } from "./category.js";
 import { initVipLevels, invalidateVipLevelsCache, parseVipLevelUpdate } from "./vip.js";
-import { getProductDisplaySettings, getMenuIcons, getMenuIconIds, warmMenuButtonFlags, iconOf } from "./menu-config.js";
+import { getProductDisplaySettings, getMenuIcons, getMenuIconIds, getMenuButtonStyles, warmMenuButtonFlags, iconOf } from "./menu-config.js";
 import { warmShopConfig, getSepayApiKey, getMiniAppUrl } from "./shop-config.js";
 import adminApiRouter, { setBotInstance } from "./api-routes.js";
 import { cleanOldExports, exportOrdersCSV, exportProductsCSV, exportRevenueCSV, exportUsersCSV } from "./export.js";
@@ -1847,7 +1847,7 @@ async function startRuntimeServices(WEBHOOK_PATH) {
     // Cờ ẩn/hiện nút menu cũng phải nóng trước: buildMainMenuKeyboard đọc ĐỒNG BỘ
     // và mặc định "hiện" khi cache nguội, nên người bấm /start đầu tiên sẽ thấy cả
     // những nút admin đã ẩn nếu không nạp ở đây.
-    await Promise.all([getMenuIcons(), getMenuIconIds(), warmMenuButtonFlags()]);
+    await Promise.all([getMenuIcons(), getMenuIconIds(), getMenuButtonStyles(), warmMenuButtonFlags()]);
 
     // Warm up shop runtime config cache (bank, channels, expire, presets)
     await warmShopConfig();

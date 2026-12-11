@@ -69,7 +69,7 @@ import {
 } from "./flash-sale.js";
 import { buildFlashSaleDeepLink } from "./telegram-links.js";
 import { buildClaimText, buildSkipText, buildDoneText, flashButtons, flashViewOf, flashListLabel, flashPricePair } from "./flash-sale-text.js";
-import { getMenuIcons, getMenuIconIds, getMenuIconsSync, getMenuIconIdsSync, isMenuActionVisibleSync, iconOf, iconPair, BUTTON_LABELS, DEFAULT_ICONS, getWelcomeGreeting } from "./menu-config.js";
+import { getMenuIcons, getMenuIconIds, getMenuButtonStyles, getMenuIconsSync, getMenuIconIdsSync, isMenuActionVisibleSync, iconOf, iconPair, BUTTON_LABELS, DEFAULT_ICONS, getWelcomeGreeting } from "./menu-config.js";
 import { showAdminPanel, hasAdminSession } from "./admin.js";
 import { createCheckout, getPaymentMessage, getExpireMinutes } from "./payment/provider.js";
 import { generateQRUrl, fetchVietQrImageBuffer } from "./payment/vietqr.js";
@@ -1729,21 +1729,22 @@ export function createBot({ paymentProvider }) {
     // cleanReply = alias for sendMenu (backward compatibility)
     const cleanReply = sendMenu;
 
-    // Helper to build dynamic main menu â€” nháº­n productCount tá»« ngoÃ i, khÃ´ng query thÃªm
+    // Helper to build dynamic main menu — nhận productCount từ ngoài, không query thêm
     const buildMainMenu = async (ctx) => {
-        const [icons, iconIds] = await Promise.all([getMenuIcons(), getMenuIconIds()]);
-        return buildMainMenuKeyboard({ isAdmin: isAdmin(ctx.from.id), icons, iconIds, lang: getLang(ctx) });
+        const [icons, iconIds, buttonStyles] = await Promise.all([getMenuIcons(), getMenuIconIds(), getMenuButtonStyles()]);
+        return buildMainMenuKeyboard({ isAdmin: isAdmin(ctx.from.id), icons, iconIds, buttonStyles, lang: getLang(ctx) });
     };
 
     // Share icon fetch between buildMainMenu and getUserKeyboard when called together
     // Phải await cả iconIds — bàn phím reply dùng icon_custom_emoji_id, đọc cache
     // đồng bộ lúc nguội sẽ ra {} và Telegram cache bàn phím thiếu icon trên máy user.
-    const getUserKeyboard = async (userId, iconsCache, lang = "vi", iconIdsCache) => {
-        const [icons, iconIds] = await Promise.all([
+    const getUserKeyboard = async (userId, iconsCache, lang = "vi", iconIdsCache, buttonStylesCache) => {
+        const [icons, iconIds, buttonStyles] = await Promise.all([
             iconsCache || getMenuIcons(),
             iconIdsCache || getMenuIconIds(),
+            buttonStylesCache || getMenuButtonStyles(),
         ]);
-        return buildReplyKeyboard({ isAdmin: isAdmin(userId), icons, iconIds, lang });
+        return buildReplyKeyboard({ isAdmin: isAdmin(userId), icons, iconIds, buttonStyles, lang });
     };
 
     const _adminSet = new Set((process.env.ADMIN_IDS || "").split(",").filter(Boolean));
@@ -2361,7 +2362,7 @@ export function createBot({ paymentProvider }) {
             : `<b>${index + 1}.</b> ${escapeHtml(product.name)}\n${formatUsdPrimary(product.price, product.currency, { lang, rate: liveUsdVndRate() })}`));
         await editMenu(ctx, `<b>${uiText.newPackages}</b>\n${DIVIDER}\n${lines.join("\n\n")}`, {
             ...Markup.inlineKeyboard([
-                ...products.map((product) => [Markup.button.callback(`${truncateText(product.name, 34)}`, `product:${product.id}`)]),
+                ...products.map((product) => [Markup.button.callback(`${truncateText(product.name, 56)}`, `product:${product.id}`)]),
                 [Markup.button.callback(uiText.products, "LIST_PRODUCTS")],
                 [Markup.button.callback(uiText.menu, "BACK_HOME")],
             ]),
@@ -2377,6 +2378,14 @@ export function createBot({ paymentProvider }) {
     bot.action(/^all_products:(\d+)$/i, async (ctx) => {
         await answerCallback(ctx);
         const ui = await renderAllProducts(Number(ctx.match[1]), { lang: getLang(ctx), ...flashCtx(ctx) });
+        await editMenu(ctx, ui.text, { parse_mode: "HTML", ...ui.keyboard });
+    });
+
+    bot.action(/^all_products_refresh:(\d+)$/i, async (ctx) => {
+        const lang = getLang(ctx);
+        const toast = lang === "en" ? "🔄 Stock refreshed" : lang === "zh" ? "🔄 库存已刷新" : "🔄 Đã làm mới tồn kho";
+        await answerCallback(ctx, toast);
+        const ui = await renderAllProducts(Number(ctx.match[1]), { lang, ...flashCtx(ctx), forceRefresh: true });
         await editMenu(ctx, ui.text, { parse_mode: "HTML", ...ui.keyboard });
     });
 
@@ -2719,9 +2728,10 @@ export function createBot({ paymentProvider }) {
             : lang === "zh"
                 ? "🛍 <b>打开迷你商店</b>\n点击下方按钮直接在 Telegram 内打开迷你商店。"
                 : "🛍 <b>Mở Cửa Hàng Mini App</b>\nBấm nút bên dưới để mở giao diện cửa hàng trực quan ngay trong Telegram.";
+        const styles = await getMenuButtonStyles();
         await ctx.reply(promptText, {
             parse_mode: "HTML",
-            ...Markup.inlineKeyboard([[iconWebAppBtn("OPEN_MINI_APP", label, miniAppUrl)]]),
+            ...Markup.inlineKeyboard([[iconWebAppBtn("OPEN_MINI_APP", label, miniAppUrl, styles.OPEN_MINI_APP)]]),
         });
     };
 
@@ -5626,6 +5636,16 @@ ${lines.join("\n\n")}`, {
         const categoryId = ctx.match[1];
         const page = Number(ctx.match[2]);
         const ui = await renderProductsInCategory(categoryId, page, { lang: getLang(ctx), ...flashCtx(ctx) });
+        await editMenu(ctx, ui.text, ui.keyboard);
+    });
+
+    bot.action(/^products_refresh:(.+):(\d+)$/i, async (ctx) => {
+        const lang = getLang(ctx);
+        const toast = lang === "en" ? "🔄 Stock refreshed" : lang === "zh" ? "🔄 库存已刷新" : "🔄 Đã làm mới tồn kho";
+        await answerCallback(ctx, toast);
+        const categoryId = ctx.match[1];
+        const page = Number(ctx.match[2]);
+        const ui = await renderProductsInCategory(categoryId, page, { lang, ...flashCtx(ctx), forceRefresh: true });
         await editMenu(ctx, ui.text, ui.keyboard);
     });
 

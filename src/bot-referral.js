@@ -34,13 +34,12 @@ import {
 import { deliverOrder } from "./delivery.js";
 import { deliverInviteGrantsMessages, sendGrantedKeyOrTopupDm } from "./referral-scheduler.js";
 import { formatTokens } from "./apikey-pricing.js";
-import { escapeHtml, renderTelegramEmoji } from "./bot-ui/format.js";
+import { DIVIDER, escapeHtml, renderTelegramEmoji } from "./bot-ui/format.js";
 import { DEFAULT_ICONS, getMenuIconsSync, getMenuIconIdsSync } from "./menu-config.js";
 import { answerCallback, sendChatAction } from "./bot-ui/safe.js";
 import { sendLog } from "./lib/logger.js";
 import { sendBroadcast } from "./broadcast.js";
 
-const DIVIDER = "━━━━━━━━━━━━━━━━";
 const LEADING_ICON_RE = /^[\p{Extended_Pictographic}\u2000-\u3300\uE000-\uF8FF\uFE00-\uFE0F\s←→⬆️⬇️🔄💬✔️✓✅❌👛🔙🔜]+\s*/u;
 
 function stripLeadingIcon(label) {

@@ -1,4 +1,4 @@
-export const DIVIDER = "━━━━━━━━━━━━━━━━";
+export const DIVIDER = "━━━━━━━━━━━━━━━━━━━━━━━━";
 
 /**
  * Sync getter — đọc từ cache đã pre-warm.
