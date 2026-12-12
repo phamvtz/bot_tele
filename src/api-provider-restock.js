@@ -11,6 +11,9 @@ export const DEFAULT_API_STOCK_NOTIFY_INTERVAL_SEC = 30;
 export const MIN_API_STOCK_NOTIFY_INTERVAL_SEC = 15;
 export const MAX_API_STOCK_NOTIFY_INTERVAL_SEC = 3600;
 export const DEFAULT_API_STOCK_NOTIFY_MIN_INCREASE = 1;
+export const DEFAULT_API_STOCK_NOTIFY_COOLDOWN_SEC = 180;
+export const MIN_API_STOCK_NOTIFY_COOLDOWN_SEC = 0;
+export const MAX_API_STOCK_NOTIFY_COOLDOWN_SEC = 86400;
 
 const CONFIG_CACHE_TTL_MS = 10_000;
 let _configCache = null;
@@ -38,6 +41,7 @@ export async function getApiStockNotifyConfig({ prisma, env = process.env, now =
         "API_STOCK_NOTIFY_ENABLED",
         "API_STOCK_NOTIFY_MIN_INCREASE",
         "API_STOCK_NOTIFY_INTERVAL_SEC",
+        "API_STOCK_NOTIFY_COOLDOWN_SEC",
     ];
     const dbMap = {};
     if (prisma?.setting?.findMany) {
@@ -63,8 +67,14 @@ export async function getApiStockNotifyConfig({ prisma, env = process.env, now =
         MAX_API_STOCK_NOTIFY_INTERVAL_SEC,
         DEFAULT_API_STOCK_NOTIFY_INTERVAL_SEC,
     );
+    const cooldownSec = clampInt(
+        dbMap.API_STOCK_NOTIFY_COOLDOWN_SEC ?? env.API_STOCK_NOTIFY_COOLDOWN_SEC,
+        MIN_API_STOCK_NOTIFY_COOLDOWN_SEC,
+        MAX_API_STOCK_NOTIFY_COOLDOWN_SEC,
+        DEFAULT_API_STOCK_NOTIFY_COOLDOWN_SEC,
+    );
 
-    _configCache = { enabled, minIncrease, intervalSec };
+    _configCache = { enabled, minIncrease, intervalSec, cooldownSec };
     _configCacheAt = ts;
     return _configCache;
 }
@@ -232,13 +242,14 @@ async function resolveBotUsername(bot) {
 export async function pollApiStockRestockOnce({
     prisma,
     bot,
-    fetchStockCounts = (prods) => getApiCallStockCounts(prods, { fresh: true }),
+    fetchStockCounts = (prods) => getApiCallStockCounts(prods, { fresh: true, timeoutMs: 10_000, logErrors: true }),
     getHiddenCategories = () => getHiddenCategoryIds().catch(() => new Set()),
     broadcastNotify = broadcastStockNotify,
     notifyAdmins = notifyAdminsApiRestock,
     enqueueBroadcast = null,
     now = () => Date.now(),
     snapshotState = null,
+    dispatchState = null,
     env = process.env,
 } = {}) {
     if (!prisma?.product?.findMany) return { checked: 0, restocked: [] };
@@ -309,10 +320,79 @@ export async function pollApiStockRestockOnce({
         }
     }
 
-    if (restocked.length && bot) {
+    let toDispatchNow = restocked;
+    const ts = now();
+    if (dispatchState) {
+        const cooldownMs = Math.max(0, Number(cfg.cooldownSec) || 0) * 1000;
+        toDispatchNow = [];
+
+        for (const rawItem of restocked) {
+            let item = rawItem;
+            const pid = item.product.id;
+
+            if (dispatchState.queuedByProductId?.has(pid)) {
+                const queuedEntry = dispatchState.queuedByProductId.get(pid);
+                const q = queuedEntry?.item || queuedEntry;
+                q.addedCount += item.addedCount;
+                q.currentStock = item.currentStock;
+                q.product = item.product;
+                console.log(`[api-restock] Gộp đợt đang chờ broadcast "${item.product.name}" (+${item.addedCount} -> tổng +${q.addedCount}, tồn ${item.currentStock})`);
+                continue;
+            }
+
+            const lastAt = dispatchState.lastDispatchedAt?.get(pid) || 0;
+            const inCooldown = cooldownMs > 0 && lastAt > 0 && (ts - lastAt) < cooldownMs;
+            const isActive = dispatchState.activeProductId === pid;
+
+            if (isActive || inCooldown) {
+                const existingDeferred = dispatchState.deferred?.get(pid);
+                if (existingDeferred) {
+                    existingDeferred.addedCount += item.addedCount;
+                    existingDeferred.currentStock = item.currentStock;
+                    existingDeferred.product = item.product;
+                } else {
+                    dispatchState.deferred?.set(pid, { ...item });
+                }
+                const d = dispatchState.deferred?.get(pid) || item;
+                console.log(`[api-restock] Gom đợt cooldown "${item.product.name}" (+${item.addedCount} -> tổng chờ +${d.addedCount}, tồn ${item.currentStock})`);
+                continue;
+            }
+
+            if (dispatchState.deferred?.has(pid)) {
+                const d = dispatchState.deferred.get(pid);
+                dispatchState.deferred.delete(pid);
+                item = {
+                    ...item,
+                    previousStock: d.previousStock,
+                    addedCount: d.addedCount + item.addedCount,
+                };
+            }
+            toDispatchNow.push(item);
+        }
+
+        for (const [pid, entry] of Array.from(dispatchState.deferred?.entries() || [])) {
+            if (dispatchState.activeProductId === pid || dispatchState.queuedByProductId?.has(pid)) continue;
+            const lastAt = dispatchState.lastDispatchedAt?.get(pid) || 0;
+            if (cooldownMs > 0 && lastAt > 0 && (ts - lastAt) < cooldownMs) continue;
+
+            dispatchState.deferred.delete(pid);
+            const latest = stockById instanceof Map ? stockById.get(pid) : stockById?.[pid];
+            if (latest !== null && latest !== undefined && Number.isFinite(Number(latest))) {
+                entry.currentStock = Math.max(0, Math.floor(Number(latest)));
+            }
+            if (entry.currentStock > 0) {
+                toDispatchNow.push(entry);
+            }
+        }
+    }
+
+    if (toDispatchNow.length && bot) {
         const botUsername = await resolveBotUsername(bot);
         const adminIds = getAdminIds(env);
-        for (const item of restocked) {
+        for (const item of toDispatchNow) {
+            if (dispatchState?.lastDispatchedAt) {
+                dispatchState.lastDispatchedAt.set(item.product.id, ts);
+            }
             const { product, previousStock, currentStock, addedCount } = item;
             console.log(`[api-restock] Lên hàng API: "${product.name}" (+${addedCount}: ${previousStock} -> ${currentStock})`);
             await notifyAdmins({
@@ -325,20 +405,24 @@ export async function pollApiStockRestockOnce({
                 adminIds,
             }).catch((e) => console.error("[api-restock] notify admin error:", e.message));
 
-            const runCustomerBroadcast = () => broadcastNotify(
+            const runCustomerBroadcast = (targetItem = item) => broadcastNotify(
                 bot,
-                product.name,
-                product.id,
-                addedCount,
-                currentStock,
-                product.imageFileId || product.imageUrl || null,
+                targetItem.product.name,
+                targetItem.product.id,
+                targetItem.addedCount,
+                targetItem.currentStock,
+                targetItem.product.imageFileId || targetItem.product.imageUrl || null,
                 { unitLabel: "", showPlus: true },
             ).catch((e) => console.error("[api-restock] broadcastStockNotify error:", e.message));
 
             if (typeof enqueueBroadcast === "function") {
-                enqueueBroadcast(runCustomerBroadcast);
+                if (dispatchState && enqueueBroadcast.length >= 2) {
+                    enqueueBroadcast(item, runCustomerBroadcast);
+                } else {
+                    enqueueBroadcast(() => runCustomerBroadcast(item));
+                }
             } else {
-                await runCustomerBroadcast();
+                await runCustomerBroadcast(item);
             }
         }
     }
@@ -346,7 +430,104 @@ export async function pollApiStockRestockOnce({
     return {
         checked: products.length,
         restocked,
+        dispatched: toDispatchNow,
         intervalSec: cfg.intervalSec,
+        cooldownSec: cfg.cooldownSec,
+    };
+}
+
+export async function getApiStockRestockStatus({
+    prisma,
+    fetchStockCounts = (prods) => getApiCallStockCounts(prods, { fresh: true, timeoutMs: 10_000, logErrors: true }),
+    getHiddenCategories = () => getHiddenCategoryIds().catch(() => new Set()),
+    env = process.env,
+} = {}) {
+    const cfg = await getApiStockNotifyConfig({ prisma, env });
+    if (!prisma?.product?.findMany) {
+        return { config: cfg, total: 0, trackedCount: 0, products: [] };
+    }
+
+    const [rawProducts, hiddenCategoryIds, snapRow] = await Promise.all([
+        prisma.product.findMany({
+            where: { deliveryMode: "API_CALL" },
+            select: {
+                id: true,
+                name: true,
+                categoryId: true,
+                deliveryMode: true,
+                payload: true,
+                isActive: true,
+                unlisted: true,
+            },
+        }),
+        getHiddenCategories(),
+        prisma?.setting?.findUnique
+            ? prisma.setting.findUnique({ where: { key: RESTOCK_SNAPSHOT_SETTING_KEY } }).catch(() => null)
+            : null,
+    ]);
+
+    const snapshot = parseStockSnapshot(snapRow?.value);
+    const parsedEntries = (rawProducts || []).map((p) => {
+        const cfgObj = parseApiCallConfig(p);
+        const categoryHidden = Boolean(p.categoryId && hiddenCategoryIds?.has(p.categoryId));
+        const hasConfig = Boolean(
+            cfgObj?.baseUrl
+            && cfgObj?.listEndpoint
+            && (cfgObj?.providerProductId || cfgObj?.providerProductCode),
+        );
+        return { product: p, cfgObj, categoryHidden, hasConfig };
+    });
+
+    const validConfigProducts = parsedEntries.filter((e) => e.hasConfig).map((e) => e.product);
+    const stockById = validConfigProducts.length
+        ? await fetchStockCounts(validConfigProducts).catch(() => new Map())
+        : new Map();
+
+    const products = parsedEntries.map(({ product, cfgObj, categoryHidden, hasConfig }) => {
+        const liveRaw = stockById instanceof Map ? stockById.get(product.id) : stockById?.[product.id];
+        const liveStock = liveRaw !== null && liveRaw !== undefined && Number.isFinite(Number(liveRaw))
+            ? Math.max(0, Math.floor(Number(liveRaw)))
+            : null;
+        const snapEntry = snapshot[product.id];
+        const snapshotStock = snapEntry && Number.isFinite(Number(snapEntry.stock))
+            ? Math.max(0, Math.floor(Number(snapEntry.stock)))
+            : null;
+        const snapshotUpdatedAt = snapEntry?.updatedAt || null;
+
+        let skipReason = null;
+        if (!product.isActive) skipReason = "inactive";
+        else if (product.unlisted === true) skipReason = "unlisted";
+        else if (categoryHidden) skipReason = "hidden_category";
+        else if (!hasConfig) skipReason = "missing_config";
+        else if (liveStock === null) skipReason = "stock_unavailable";
+
+        return {
+            id: product.id,
+            name: product.name,
+            isActive: Boolean(product.isActive),
+            unlisted: Boolean(product.unlisted),
+            categoryId: product.categoryId || null,
+            categoryHidden,
+            host: getProviderLabel(product),
+            apiFormat: cfgObj?.apiFormat || "",
+            listEndpoint: cfgObj?.listEndpoint || "",
+            stockField: cfgObj?.stockField || "",
+            providerProductId: cfgObj?.providerProductId || "",
+            providerProductCode: cfgObj?.providerProductCode || "",
+            liveStock,
+            snapshotStock,
+            snapshotUpdatedAt,
+            tracked: skipReason === null,
+            skipReason,
+        };
+    });
+
+    const trackedCount = products.filter((p) => p.tracked).length;
+    return {
+        config: cfg,
+        total: products.length,
+        trackedCount,
+        products,
     };
 }
 
@@ -362,16 +543,58 @@ export function startApiStockRestockWatcher({
     let stopped = false;
     let timer = null;
     let running = false;
-    let broadcastQueue = Promise.resolve();
+    let draining = false;
     const snapshotState = { loaded: false, data: {} };
+    const dispatchState = {
+        lastDispatchedAt: new Map(),
+        deferred: new Map(),
+        activeProductId: null,
+        queuedByProductId: new Map(),
+    };
 
-    const enqueueBroadcast = (task) => {
-        broadcastQueue = broadcastQueue
-            .then(async () => {
-                if (stopped) return;
-                await task();
-            })
-            .catch(() => {});
+    const drainQueue = async () => {
+        if (draining || stopped) return;
+        draining = true;
+        try {
+            while (!stopped && dispatchState.queuedByProductId.size > 0) {
+                const nextEntry = dispatchState.queuedByProductId.entries().next();
+                if (nextEntry.done) break;
+                const [pid, entry] = nextEntry.value;
+                dispatchState.queuedByProductId.delete(pid);
+                dispatchState.activeProductId = typeof pid === "string" ? pid : null;
+                try {
+                    await entry.makeRunner(entry.item);
+                } catch {}
+                finally {
+                    dispatchState.activeProductId = null;
+                }
+            }
+        } finally {
+            dispatchState.activeProductId = null;
+            draining = false;
+        }
+    };
+
+    const enqueueBroadcast = (taskOrItem, maybeRunner) => {
+        if (typeof taskOrItem === "function") {
+            dispatchState.queuedByProductId.set(Symbol("task"), { item: null, makeRunner: taskOrItem });
+            drainQueue().catch(() => {});
+            return;
+        }
+        const pid = taskOrItem?.product?.id;
+        if (!pid || typeof maybeRunner !== "function") return;
+        const existing = dispatchState.queuedByProductId.get(pid);
+        if (existing) {
+            existing.item.addedCount += taskOrItem.addedCount;
+            existing.item.currentStock = taskOrItem.currentStock;
+            existing.item.product = taskOrItem.product;
+        } else {
+            dispatchState.queuedByProductId.set(pid, {
+                item: { ...taskOrItem },
+                makeRunner: maybeRunner,
+            });
+        }
+        drainQueue().catch(() => {});
     };
 
     const scheduleNext = (delayMs) => {
@@ -395,6 +618,7 @@ export function startApiStockRestockWatcher({
                 notifyAdmins,
                 enqueueBroadcast,
                 snapshotState,
+                dispatchState,
             });
             if (res?.intervalSec) {
                 nextIntervalMs = res.intervalSec * 1000;

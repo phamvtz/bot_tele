@@ -74,6 +74,7 @@ export const api = {
 
   // API Providers
   apiProviders: () => client.get("/api-providers").then((r) => r.data),
+  apiRestockStatus: () => client.get("/api-restock/status").then((r) => r.data),
   createApiProvider: (data) => client.post("/api-providers", data).then((r) => r.data),
   updateApiProvider: (id, data) => client.put(`/api-providers/${id}`, data).then((r) => r.data),
   deleteApiProvider: (id, products = "keep") => client.delete(`/api-providers/${id}?products=${products}`).then((r) => r.data),

@@ -204,6 +204,10 @@ test("parseApiCallConfig, extractProviderStockCount và isProductInStock đồng
     assert.equal(extractProviderStockCount({ code: "LAYMAIL", active: 0, stock: 50 }, { stockField: "stock" }), 0);
     assert.equal(extractProviderStockCount({ code: "LAYMAIL", active: 1, stock: 7 }, { stockField: "stock" }), 7);
     assert.equal(extractProviderStockCount({ code: "X", active: 1, stock: true }, { stockField: "stock" }), null);
+    assert.equal(extractProviderStockCount({ code: "X", quantity: "14" }), 14);
+    assert.equal(extractProviderStockCount({ code: "X", available: 9 }, { stockField: "" }), 9);
+    assert.equal(extractProviderStockCount({ code: "X", qty: 3 }, { stockField: "missing_field" }), 3);
+    assert.equal(extractProviderStockCount({ code: "X", available_quantity: 22 }, { stockField: "stock" }), 22);
 
     assert.equal(hasTrackedStockCount(prod, 0), true);
     assert.equal(hasTrackedStockCount(prod, null), false);

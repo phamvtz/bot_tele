@@ -47,6 +47,7 @@ const AMBIGUOUS_ERROR_CODES = new Set([
     "ORDER_EXISTS",
 ]);
 const IDEMPOTENCY_ALLOWED_RE = /[^A-Za-z0-9_.:-]/g;
+const FALLBACK_STOCK_FIELDS = ["available_quantity", "stock", "quantity", "available", "qty", "remain", "remaining"];
 
 /**
  * Xây HTTP headers gửi sang nhà cung cấp API, hỗ trợ authMode + customHeaders.
@@ -228,6 +229,15 @@ export function parseApiCallConfig(productOrConfig) {
     };
 }
 
+function parseStockValue(sv) {
+    if (sv === null || sv === false || sv === "false") return 0;
+    if (typeof sv === "boolean") return sv ? null : 0;
+
+    const text = String(sv).trim();
+    if (text === "" || Number.isNaN(Number(text))) return null;
+    return Math.max(0, Math.floor(Number(text)));
+}
+
 /**
  * Rút ra số lượng tồn kho nguyên (`>= 0`) từ item tìm được trong catalog provider,
  * hoặc `null` nếu provider không cung cấp số liệu tồn kho (vd. boolean true / không cấu hình stockField).
@@ -238,15 +248,16 @@ export function extractProviderStockCount(found, { stockField = "" } = {}) {
     if (found.in_stock === false || found.in_stock === 0) return 0;
 
     const key = String(stockField || "").trim();
-    if (!key || !(key in found)) return null;
+    if (key && key in found) {
+        return parseStockValue(found[key]);
+    }
 
-    const sv = found[key];
-    if (sv === null || sv === false || sv === "false") return 0;
-    if (typeof sv === "boolean") return sv ? null : 0;
-
-    const text = String(sv).trim();
-    if (text === "" || Number.isNaN(Number(text))) return null;
-    return Math.max(0, Math.floor(Number(text)));
+    for (const fallbackKey of FALLBACK_STOCK_FIELDS) {
+        if (!(fallbackKey in found)) continue;
+        const parsed = parseStockValue(found[fallbackKey]);
+        if (parsed !== null) return parsed;
+    }
+    return null;
 }
 
 /**

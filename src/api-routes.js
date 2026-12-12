@@ -22,9 +22,13 @@ import { escapeHtml, renderTelegramEmoji } from "./bot-ui/format.js";
 import {
     DEFAULT_API_STOCK_NOTIFY_INTERVAL_SEC,
     DEFAULT_API_STOCK_NOTIFY_MIN_INCREASE,
+    DEFAULT_API_STOCK_NOTIFY_COOLDOWN_SEC,
     MIN_API_STOCK_NOTIFY_INTERVAL_SEC,
     MAX_API_STOCK_NOTIFY_INTERVAL_SEC,
+    MIN_API_STOCK_NOTIFY_COOLDOWN_SEC,
+    MAX_API_STOCK_NOTIFY_COOLDOWN_SEC,
     invalidateApiStockNotifyConfig,
+    getApiStockRestockStatus,
 } from "./api-provider-restock.js";
 import { adminRouter as sellerKeyRouter } from "./seller-api.js";
 import { invalidateShopConfig, getSepayApiKeySync } from "./shop-config.js";
@@ -2131,6 +2135,7 @@ router.get("/settings", async (req, res) => {
             API_STOCK_NOTIFY_ENABLED: process.env.API_STOCK_NOTIFY_ENABLED || "true",
             API_STOCK_NOTIFY_MIN_INCREASE: process.env.API_STOCK_NOTIFY_MIN_INCREASE || String(DEFAULT_API_STOCK_NOTIFY_MIN_INCREASE),
             API_STOCK_NOTIFY_INTERVAL_SEC: process.env.API_STOCK_NOTIFY_INTERVAL_SEC || String(DEFAULT_API_STOCK_NOTIFY_INTERVAL_SEC),
+            API_STOCK_NOTIFY_COOLDOWN_SEC: process.env.API_STOCK_NOTIFY_COOLDOWN_SEC || String(DEFAULT_API_STOCK_NOTIFY_COOLDOWN_SEC),
         };
         const settings = { ...envDefaults, ...dbSettings };
         if (!("ORDER_BOT_BROADCAST_ENABLED" in dbSettings) && "NEW_ORDER_BROADCAST" in dbSettings) {
@@ -2338,6 +2343,13 @@ router.put("/settings", async (req, res) => {
             }
             updates.API_STOCK_NOTIFY_INTERVAL_SEC = String(sec);
         }
+        if ("API_STOCK_NOTIFY_COOLDOWN_SEC" in updates) {
+            const sec = Math.floor(Number(updates.API_STOCK_NOTIFY_COOLDOWN_SEC));
+            if (!Number.isFinite(sec) || sec < MIN_API_STOCK_NOTIFY_COOLDOWN_SEC || sec > MAX_API_STOCK_NOTIFY_COOLDOWN_SEC) {
+                return res.status(400).json({ error: `Thời gian gom đợt / chống spam thông báo phải từ ${MIN_API_STOCK_NOTIFY_COOLDOWN_SEC} đến ${MAX_API_STOCK_NOTIFY_COOLDOWN_SEC} giây` });
+            }
+            updates.API_STOCK_NOTIFY_COOLDOWN_SEC = String(sec);
+        }
         await Promise.all(
             Object.entries(updates).map(([key, value]) =>
                 prisma.setting.upsert({ where: { key }, update: { value: String(value) }, create: { key, value: String(value) } })
@@ -2348,7 +2360,7 @@ router.put("/settings", async (req, res) => {
         const touchedMenu = "menu_buttons" in updates || "menu_button_ids" in updates || "menu_button_styles" in updates
             || Object.keys(updates).some((k) => k.startsWith("BTN_"));
         if (touchedMenu) invalidateMenuCache();
-        if (["API_STOCK_NOTIFY_ENABLED", "API_STOCK_NOTIFY_MIN_INCREASE", "API_STOCK_NOTIFY_INTERVAL_SEC"].some((k) => k in updates)) {
+        if (["API_STOCK_NOTIFY_ENABLED", "API_STOCK_NOTIFY_MIN_INCREASE", "API_STOCK_NOTIFY_INTERVAL_SEC", "API_STOCK_NOTIFY_COOLDOWN_SEC"].some((k) => k in updates)) {
             invalidateApiStockNotifyConfig();
         }
         // Invalidate shop-config cache nếu có thay đổi key liên quan
@@ -2394,6 +2406,16 @@ async function saveProviders(p, providers) {
     await p.setting.upsert({ where: { key: "api_providers" }, update: { value: JSON.stringify(providers) }, create: { key: "api_providers", value: JSON.stringify(providers) } });
 }
 
+router.get("/api-restock/status", async (req, res) => {
+    try {
+        const status = await getApiStockRestockStatus({ prisma });
+        res.json(status);
+    } catch (e) {
+        console.error("[api-restock/status]", e);
+        res.status(500).json({ error: e.message });
+    }
+});
+
 router.get("/api-providers", async (req, res) => {
     try { res.json({ providers: (await getProviders(prisma)).map(maskProviderForClient) }); }
     catch (e) { res.status(500).json({ error: e.message }); }
@@ -2434,7 +2456,38 @@ router.put("/api-providers/:id", async (req, res) => {
         // apiKey trống = giữ key cũ (FE không nhận lại key thật nên ô nhập luôn rỗng).
         providers[idx] = mergeProviderUpdate(providers[idx], req.body);
         await saveProviders(prisma, providers);
-        res.json(maskProviderForClient(providers[idx]));
+
+        const provider = providers[idx];
+        const resolvedFormat = detectProviderApiFormat(provider);
+        const linkedProducts = await findProviderProducts(provider.id);
+        let syncedProducts = 0;
+        for (const prod of linkedProducts) {
+            let payloadObj = {};
+            try { payloadObj = JSON.parse(prod.payload || "{}"); } catch {}
+            const nextPayload = {
+                ...payloadObj,
+                providerId: provider.id,
+                ...(payloadObj.providerProductId !== undefined ? { providerProductId: payloadObj.providerProductId } : {}),
+                ...(payloadObj.providerProductCode !== undefined ? { providerProductCode: payloadObj.providerProductCode } : {}),
+                ...(payloadObj.idField !== undefined ? { idField: payloadObj.idField } : {}),
+                ...(payloadObj.stockField !== undefined ? { stockField: payloadObj.stockField } : {}),
+                baseUrl: provider.baseUrl || "",
+                apiKey: provider.apiKey || "",
+                authMode: provider.authMode || "bearer",
+                apiFormat: resolvedFormat,
+                listEndpoint: provider.listEndpoint || "",
+                purchaseEndpoint: provider.purchaseEndpoint || "",
+                ...(provider.balanceEndpoint ? { balanceEndpoint: String(provider.balanceEndpoint).trim() } : {}),
+                customHeaders: provider.customHeaders || "",
+            };
+            const nextPayloadStr = JSON.stringify(nextPayload);
+            if (nextPayloadStr !== prod.payload) {
+                await prisma.product.update({ where: { id: prod.id }, data: { payload: nextPayloadStr } });
+                syncedProducts++;
+            }
+        }
+        invalidateApiCallStockCache();
+        res.json({ ...maskProviderForClient(provider), syncedProducts });
     } catch (e) { console.error("[api-providers PUT]", e); res.status(500).json({ error: e.message }); }
 });
 

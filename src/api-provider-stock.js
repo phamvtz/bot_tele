@@ -72,6 +72,8 @@ async function fetchProviderCatalog(cfg, {
     ttlMs = POSITIVE_TTL_MS,
     negativeTtlMs = NEGATIVE_TTL_MS,
     staleTtlMs = STALE_TTL_MS,
+    timeoutMs = REQUEST_TIMEOUT_MS,
+    logErrors = false,
     fresh = false,
 } = {}) {
     if (!cfg?.baseUrl || !cfg?.listEndpoint) return null;
@@ -85,7 +87,7 @@ async function fetchProviderCatalog(cfg, {
             try {
                 const url = appendProviderQueryAuth(`${cfg.baseUrl}${cfg.listEndpoint}`, cfg);
                 const headers = buildProviderHeaders({ ...cfg, includeJsonContentType: false });
-                const json = await fetchJson(url, headers, REQUEST_TIMEOUT_MS);
+                const json = await fetchJson(url, headers, timeoutMs);
                 const products = extractProviderProductList(json);
                 _providerCatalogCache.set(key, {
                     products,
@@ -93,7 +95,10 @@ async function fetchProviderCatalog(cfg, {
                     ttl: Number.isFinite(Number(ttlMs)) ? Math.max(0, Number(ttlMs)) : POSITIVE_TTL_MS,
                 });
                 return products;
-            } catch {
+            } catch (err) {
+                if (logErrors) {
+                    console.warn(`[api-stock] fetch failed (${cfg.baseUrl}${cfg.listEndpoint}): ${err?.message || err}`);
+                }
                 const existing = _providerCatalogCache.get(key);
                 if (!existing || existing.products === null) {
                     _providerCatalogCache.set(key, {

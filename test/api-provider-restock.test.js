@@ -88,6 +88,7 @@ const {
     RESTOCK_SNAPSHOT_SETTING_KEY,
     evaluateApiStockSnapshots,
     getApiStockNotifyConfig,
+    getApiStockRestockStatus,
     invalidateApiStockNotifyConfig,
     notifyAdminsApiRestock,
     pollApiStockRestockOnce,
@@ -176,7 +177,7 @@ test("pollApiStockRestockOnce: lọc danh mục ẩn, gửi cả khách hàng v�
     process.env.ADMIN_IDS = "9001,9002";
     try {
         const cfg = await getApiStockNotifyConfig({ prisma: prismaStub });
-        assert.deepEqual(cfg, { enabled: true, minIncrease: 1, intervalSec: 30 });
+        assert.deepEqual(cfg, { enabled: true, minIncrease: 1, intervalSec: 30, cooldownSec: 180 });
 
         // Lượt 1: baseline = 0
         const first = await pollApiStockRestockOnce({
@@ -307,4 +308,342 @@ test("notifyAdminsApiRestock gửi đủ ADMIN_IDS khi tồn kho tăng", async (
     assert.equal(res.sentCount, 2);
     assert.match(sent[0].text, /provider\.example\.com/);
     assert.match(sent[0].text, /từ 2 → <b>10<\/b>/);
+});
+
+test("pollApiStockRestockOnce + dispatchState: gom đợt cooldown sản phẩm A không làm đói hàng đợi sản phẩm B và tự xả sau cooldown", async () => {
+    mockSettings.clear();
+    mockSettings.set("API_STOCK_NOTIFY_COOLDOWN_SEC", "180");
+    invalidateApiStockNotifyConfig();
+
+    const prodA = {
+        id: "prod-gmail",
+        name: "GMAIL API",
+        categoryId: "cat-visible",
+        deliveryMode: "API_CALL",
+        payload: JSON.stringify({
+            baseUrl: "https://provider-a.example.com",
+            listEndpoint: "/api/v1/products",
+            providerProductCode: "gmail",
+            stockField: "stock",
+        }),
+        isActive: true,
+        unlisted: false,
+    };
+    const prodB = {
+        id: "prod-gpt",
+        name: "CHAT GPT API",
+        categoryId: "cat-visible",
+        deliveryMode: "API_CALL",
+        payload: JSON.stringify({
+            baseUrl: "https://provider-b.example.com",
+            listEndpoint: "/api/v1/telehub/products",
+            providerProductId: "48",
+            stockField: "stock",
+        }),
+        isActive: true,
+        unlisted: false,
+    };
+
+    const backupProducts = mockProducts.slice();
+    mockProducts.splice(0, mockProducts.length, prodA, prodB);
+
+    const prevAdminIds = process.env.ADMIN_IDS;
+    process.env.ADMIN_IDS = "9001";
+    try {
+        let fakeNow = 1_000_000;
+        const adminLog = [];
+        const broadcasts = [];
+        const bot = {
+            botInfo: { username: "ShopBot" },
+            telegram: {
+                async sendMessage(_id, text) {
+                    adminLog.push(text);
+                    return { message_id: 1 };
+                },
+            },
+        };
+        const broadcastMock = async (_bot, productName, productId, addedCount, currentStock) => {
+            broadcasts.push({ productName, productId, addedCount, currentStock });
+            return { sentCount: 1, failCount: 0, total: 1 };
+        };
+
+        const dispatchState = {
+            lastDispatchedAt: new Map(),
+            deferred: new Map(),
+            activeProductId: null,
+            queuedByProductId: new Map(),
+        };
+        const fifoQueue = [];
+        const enqueueBroadcast = (item, makeRunner) => {
+            fifoQueue.push({ item, makeRunner });
+            dispatchState.queuedByProductId.set(item.product.id, { item, makeRunner });
+        };
+
+        // Baseline: A=0, B=0
+        await pollApiStockRestockOnce({
+            prisma: prismaStub,
+            bot,
+            fetchStockCounts: async () => new Map([["prod-gmail", 0], ["prod-gpt", 0]]),
+            getHiddenCategories: async () => new Set(),
+            broadcastNotify: broadcastMock,
+            enqueueBroadcast,
+            dispatchState,
+            now: () => fakeNow,
+        });
+        assert.equal(fifoQueue.length, 0);
+
+        // t=+30s: A tăng 0 -> 10 (phát ngay + vào cooldown)
+        fakeNow += 30_000;
+        await pollApiStockRestockOnce({
+            prisma: prismaStub,
+            bot,
+            fetchStockCounts: async () => new Map([["prod-gmail", 10], ["prod-gpt", 0]]),
+            getHiddenCategories: async () => new Set(),
+            broadcastNotify: broadcastMock,
+            enqueueBroadcast,
+            dispatchState,
+            now: () => fakeNow,
+        });
+        assert.equal(fifoQueue.length, 1);
+        assert.equal(fifoQueue[0].item.product.id, "prod-gmail");
+        assert.equal(fifoQueue[0].item.addedCount, 10);
+
+        // Giả lập A đang được broadcast (đã pop khỏi queue -> active)
+        const activeJob = fifoQueue.shift();
+        dispatchState.queuedByProductId.delete("prod-gmail");
+        dispatchState.activeProductId = "prod-gmail";
+
+        // t=+60s: A lại tăng liên tục 10 -> 25 và 25 -> 40 trong cooldown; B tăng 0 -> 5
+        fakeNow += 30_000;
+        await pollApiStockRestockOnce({
+            prisma: prismaStub,
+            bot,
+            fetchStockCounts: async () => new Map([["prod-gmail", 25], ["prod-gpt", 5]]),
+            getHiddenCategories: async () => new Set(),
+            broadcastNotify: broadcastMock,
+            enqueueBroadcast,
+            dispatchState,
+            now: () => fakeNow,
+        });
+
+        fakeNow += 30_000;
+        await pollApiStockRestockOnce({
+            prisma: prismaStub,
+            bot,
+            fetchStockCounts: async () => new Map([["prod-gmail", 40], ["prod-gpt", 5]]),
+            getHiddenCategories: async () => new Set(),
+            broadcastNotify: broadcastMock,
+            enqueueBroadcast,
+            dispatchState,
+            now: () => fakeNow,
+        });
+
+        // B phải lên thẳng hàng đợi không bị 2 đợt gom của A chen trước
+        assert.equal(fifoQueue.length, 1);
+        assert.equal(fifoQueue[0].item.product.id, "prod-gpt");
+        assert.equal(fifoQueue[0].item.addedCount, 5);
+        assert.equal(dispatchState.deferred.get("prod-gmail")?.addedCount, 30);
+
+        // Hoàn tất job A và B
+        await activeJob.makeRunner(activeJob.item);
+        dispatchState.activeProductId = null;
+        const jobB = fifoQueue.shift();
+        dispatchState.queuedByProductId.delete("prod-gpt");
+        await jobB.makeRunner(jobB.item);
+
+        // t > cooldown (180s kể từ lúc A phát ở t=1_030_000 -> tới 1_220_000): tự xả đợt gom của A (+30, tồn 38 sau khi bán 2)
+        fakeNow = 1_220_000;
+        await pollApiStockRestockOnce({
+            prisma: prismaStub,
+            bot,
+            fetchStockCounts: async () => new Map([["prod-gmail", 38], ["prod-gpt", 5]]),
+            getHiddenCategories: async () => new Set(),
+            broadcastNotify: broadcastMock,
+            enqueueBroadcast,
+            dispatchState,
+            now: () => fakeNow,
+        });
+
+        assert.equal(fifoQueue.length, 1);
+        assert.equal(fifoQueue[0].item.product.id, "prod-gmail");
+        assert.equal(fifoQueue[0].item.addedCount, 30);
+        assert.equal(fifoQueue[0].item.currentStock, 38);
+        const flushed = fifoQueue.shift();
+        dispatchState.queuedByProductId.delete("prod-gmail");
+        await flushed.makeRunner(flushed.item);
+
+        assert.deepEqual(broadcasts.map((b) => [b.productId, b.addedCount, b.currentStock]), [
+            ["prod-gmail", 10, 10],
+            ["prod-gpt", 5, 5],
+            ["prod-gmail", 30, 38],
+        ]);
+        assert.equal(adminLog.length, 3);
+    } finally {
+        mockProducts.splice(0, mockProducts.length, ...backupProducts);
+        if (prevAdminIds === undefined) delete process.env.ADMIN_IDS;
+        else process.env.ADMIN_IDS = prevAdminIds;
+    }
+});
+
+test("pollApiStockRestockOnce + dispatchState: bỏ qua xả đợt gom nếu tồn kho live đã về 0 trước khi hết cooldown", async () => {
+    mockSettings.clear();
+    mockSettings.set("API_STOCK_NOTIFY_COOLDOWN_SEC", "180");
+    invalidateApiStockNotifyConfig();
+
+    const prodA = {
+        id: "prod-drop-zero",
+        name: "DROP ZERO API",
+        categoryId: "cat-visible",
+        deliveryMode: "API_CALL",
+        payload: JSON.stringify({
+            baseUrl: "https://provider.example.com",
+            listEndpoint: "/api/v1/products",
+            providerProductCode: "drop0",
+            stockField: "stock",
+        }),
+        isActive: true,
+        unlisted: false,
+    };
+
+    const backupProducts = mockProducts.slice();
+    mockProducts.splice(0, mockProducts.length, prodA);
+    const prevAdminIds = process.env.ADMIN_IDS;
+    process.env.ADMIN_IDS = "9001";
+
+    try {
+        let fakeNow = 2_000_000;
+        const broadcasts = [];
+        const bot = {
+            botInfo: { username: "ShopBot" },
+            telegram: { async sendMessage() { return {}; } },
+        };
+        const broadcastMock = async (_bot, productName, productId, addedCount, currentStock) => {
+            broadcasts.push({ productName, productId, addedCount, currentStock });
+            return { sentCount: 1, failCount: 0, total: 1 };
+        };
+        const dispatchState = {
+            lastDispatchedAt: new Map(),
+            deferred: new Map(),
+            activeProductId: null,
+            queuedByProductId: new Map(),
+        };
+
+        // Baseline 0 -> +5 phát ngay
+        await pollApiStockRestockOnce({
+            prisma: prismaStub,
+            bot,
+            fetchStockCounts: async () => new Map([["prod-drop-zero", 0]]),
+            getHiddenCategories: async () => new Set(),
+            broadcastNotify: broadcastMock,
+            dispatchState,
+            now: () => fakeNow,
+        });
+        fakeNow += 30_000;
+        await pollApiStockRestockOnce({
+            prisma: prismaStub,
+            bot,
+            fetchStockCounts: async () => new Map([["prod-drop-zero", 5]]),
+            getHiddenCategories: async () => new Set(),
+            broadcastNotify: broadcastMock,
+            dispatchState,
+            now: () => fakeNow,
+        });
+        assert.equal(broadcasts.length, 1);
+
+        // Tăng thêm trong cooldown -> deferred
+        fakeNow += 30_000;
+        await pollApiStockRestockOnce({
+            prisma: prismaStub,
+            bot,
+            fetchStockCounts: async () => new Map([["prod-drop-zero", 12]]),
+            getHiddenCategories: async () => new Set(),
+            broadcastNotify: broadcastMock,
+            dispatchState,
+            now: () => fakeNow,
+        });
+        assert.equal(dispatchState.deferred.has("prod-drop-zero"), true);
+
+        // Hết cooldown nhưng tồn kho đã bán sạch về 0 -> bỏ qua, không báo tồn 0
+        fakeNow += 200_000;
+        await pollApiStockRestockOnce({
+            prisma: prismaStub,
+            bot,
+            fetchStockCounts: async () => new Map([["prod-drop-zero", 0]]),
+            getHiddenCategories: async () => new Set(),
+            broadcastNotify: broadcastMock,
+            dispatchState,
+            now: () => fakeNow,
+        });
+        assert.equal(dispatchState.deferred.has("prod-drop-zero"), false);
+        assert.equal(broadcasts.length, 1);
+    } finally {
+        mockProducts.splice(0, mockProducts.length, ...backupProducts);
+        if (prevAdminIds === undefined) delete process.env.ADMIN_IDS;
+        else process.env.ADMIN_IDS = prevAdminIds;
+    }
+});
+
+test("getApiStockRestockStatus phân loại đúng tracked và 5 skipReason", async () => {
+    mockSettings.clear();
+    mockSettings.set(RESTOCK_SNAPSHOT_SETTING_KEY, JSON.stringify({
+        "p-tracked": { stock: 12, updatedAt: 1700000000000 },
+    }));
+    invalidateApiStockNotifyConfig();
+
+    const makeProd = (id, name, { isActive = true, unlisted = false, categoryId = "cat-ok", payload } = {}) => ({
+        id,
+        name,
+        isActive,
+        unlisted,
+        categoryId,
+        deliveryMode: "API_CALL",
+        payload: JSON.stringify(payload ?? {
+            baseUrl: "https://provider.example.com",
+            listEndpoint: "/api/v1/products",
+            providerProductCode: id,
+            stockField: "stock",
+        }),
+    });
+
+    const backupProducts = mockProducts.slice();
+    mockProducts.splice(
+        0,
+        mockProducts.length,
+        makeProd("p-tracked", "Tracked Product"),
+        makeProd("p-inactive", "Inactive Product", { isActive: false }),
+        makeProd("p-unlisted", "Unlisted Product", { unlisted: true }),
+        makeProd("p-hidden-cat", "Hidden Cat Product", { categoryId: "cat-hidden" }),
+        makeProd("p-missing-cfg", "Missing Config Product", { payload: { baseUrl: "https://provider.example.com" } }),
+        makeProd("p-no-stock", "No Stock Product"),
+    );
+
+    try {
+        const res = await getApiStockRestockStatus({
+            prisma: prismaStub,
+            getHiddenCategories: async () => new Set(["cat-hidden"]),
+            fetchStockCounts: async () => new Map([
+                ["p-tracked", 15],
+                ["p-inactive", 10],
+                ["p-unlisted", 5],
+                ["p-hidden-cat", 8],
+                ["p-no-stock", null],
+            ]),
+        });
+
+        assert.equal(res.total, 6);
+        assert.equal(res.trackedCount, 1);
+        const byId = Object.fromEntries(res.products.map((p) => [p.id, p]));
+        assert.equal(byId["p-tracked"].tracked, true);
+        assert.equal(byId["p-tracked"].skipReason, null);
+        assert.equal(byId["p-tracked"].liveStock, 15);
+        assert.equal(byId["p-tracked"].snapshotStock, 12);
+        assert.equal(byId["p-inactive"].tracked, false);
+        assert.equal(byId["p-inactive"].skipReason, "inactive");
+        assert.equal(byId["p-unlisted"].skipReason, "unlisted");
+        assert.equal(byId["p-hidden-cat"].skipReason, "hidden_category");
+        assert.equal(byId["p-missing-cfg"].skipReason, "missing_config");
+        assert.equal(byId["p-no-stock"].skipReason, "stock_unavailable");
+    } finally {
+        mockProducts.splice(0, mockProducts.length, ...backupProducts);
+    }
 });

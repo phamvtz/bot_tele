@@ -58,15 +58,24 @@ export default function ApiConnections() {
   const { data, isLoading } = useQuery({ queryKey: ["api-providers"], queryFn: api.apiProviders });
   const { data: catData } = useQuery({ queryKey: ["categories"], queryFn: api.categories });
   const { data: settingsData } = useQuery({ queryKey: ["settings"], queryFn: api.settings });
+  const { data: restockStatusData, isFetching: restockStatusFetching, refetch: refetchRestockStatus } = useQuery({
+    queryKey: ["api-restock-status"],
+    queryFn: api.apiRestockStatus,
+    refetchOnWindowFocus: false,
+  });
   // Sản phẩm mồ côi: import từ provider đã bị xóa trước đây — vẫn hiện trên bot
   const { data: orphanData } = useQuery({ queryKey: ["api-provider-orphans"], queryFn: api.apiProviderOrphans });
   const providers = data?.providers || [];
   const categories = catData?.categories || catData || [];
   const orphans = orphanData?.products || [];
   const settings = settingsData?.settings || {};
+  const restockProducts = restockStatusData?.products || [];
+  const restockTrackedCount = restockStatusData?.trackedCount ?? 0;
+  const restockTotalCount = restockStatusData?.total ?? restockProducts.length;
   const notifyEnabled = (notifyDraft.API_STOCK_NOTIFY_ENABLED ?? settings.API_STOCK_NOTIFY_ENABLED ?? "true") !== "false";
   const notifyMinIncrease = notifyDraft.API_STOCK_NOTIFY_MIN_INCREASE ?? settings.API_STOCK_NOTIFY_MIN_INCREASE ?? "1";
   const notifyIntervalSec = notifyDraft.API_STOCK_NOTIFY_INTERVAL_SEC ?? settings.API_STOCK_NOTIFY_INTERVAL_SEC ?? "30";
+  const notifyCooldownSec = notifyDraft.API_STOCK_NOTIFY_COOLDOWN_SEC ?? settings.API_STOCK_NOTIFY_COOLDOWN_SEC ?? "180";
 
   const notifyMut = useMutation({
     mutationFn: (patch) => api.updateSettings(patch),
@@ -378,17 +387,83 @@ export default function ApiConnections() {
               className="dev-input w-32 px-3 py-1.5 text-xs font-mono"
             />
           </div>
+          <div>
+            <label className="text-[11px] font-mono text-slate-400 block mb-1">CHỐNG SPAM / GOM ĐỢT (GIÂY)</label>
+            <input
+              type="number"
+              min="0"
+              max="86400"
+              value={notifyCooldownSec}
+              onChange={(e) => setNotifyDraft((p) => ({ ...p, API_STOCK_NOTIFY_COOLDOWN_SEC: e.target.value }))}
+              className="dev-input w-36 px-3 py-1.5 text-xs font-mono"
+            />
+          </div>
           <button
             type="button"
             disabled={notifyMut.isPending}
             onClick={() => notifyMut.mutate({
               API_STOCK_NOTIFY_MIN_INCREASE: String(notifyMinIncrease || "1"),
               API_STOCK_NOTIFY_INTERVAL_SEC: String(notifyIntervalSec || "30"),
+              API_STOCK_NOTIFY_COOLDOWN_SEC: String(notifyCooldownSec || "0"),
             })}
             className="flex items-center gap-1.5 px-3.5 py-1.5 bg-indigo-600 hover:bg-indigo-500 text-white rounded-md text-xs font-mono font-medium transition-colors disabled:opacity-50 cursor-pointer"
           >
             <Save size={12} /> {notifyMut.isPending ? "ĐANG LƯU..." : "LƯU CẤU HÌNH"}
           </button>
+        </div>
+
+        <div className="pt-2 border-t border-slate-800/80 space-y-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <span className="text-[11px] font-mono font-bold text-slate-300 uppercase">
+                Trạng thái theo dõi sản phẩm API
+              </span>
+              <span className="text-[10px] font-mono px-2 py-0.5 rounded-full border bg-cyan-500/10 text-cyan-300 border-cyan-500/25">
+                {restockTrackedCount}/{restockTotalCount} ĐANG THEO DÕI
+              </span>
+            </div>
+            <button
+              type="button"
+              disabled={restockStatusFetching}
+              onClick={() => refetchRestockStatus()}
+              className="flex items-center gap-1.5 px-2.5 py-1 rounded border border-slate-700 hover:border-cyan-500/40 bg-slate-900/70 text-[11px] font-mono text-slate-300 hover:text-cyan-300 transition-colors disabled:opacity-50 cursor-pointer"
+            >
+              <RefreshCw size={11} className={restockStatusFetching ? "animate-spin" : ""} />
+              {restockStatusFetching ? "Đang kiểm tra..." : "Kiểm tra kho live"}
+            </button>
+          </div>
+
+          {restockProducts.length > 0 && (
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-1.5 max-h-60 overflow-y-auto pr-1">
+              {restockProducts.map((item) => {
+                const badgeMap = {
+                  tracked: { label: "Đang theo dõi", cls: "bg-emerald-500/10 text-emerald-300 border-emerald-500/25" },
+                  inactive: { label: "Đang tắt", cls: "bg-slate-800 text-slate-400 border-slate-700" },
+                  unlisted: { label: "Ẩn link riêng", cls: "bg-amber-500/10 text-amber-300 border-amber-500/25" },
+                  hidden_category: { label: "Danh mục ẩn", cls: "bg-amber-500/10 text-amber-300 border-amber-500/25" },
+                  missing_config: { label: "Thiếu cấu hình", cls: "bg-rose-500/10 text-rose-300 border-rose-500/25" },
+                  stock_unavailable: { label: "Không đọc được kho", cls: "bg-rose-500/10 text-rose-300 border-rose-500/25" },
+                };
+                const badge = badgeMap[item.skipReason || "tracked"] || badgeMap.missing_config;
+                return (
+                  <div
+                    key={item.id}
+                    className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded border border-slate-800/80 bg-slate-950/50 text-[11px]"
+                  >
+                    <div className="min-w-0">
+                      <p className="font-mono text-slate-200 truncate">{item.name}</p>
+                      <p className="text-[10px] font-mono text-slate-500 truncate">
+                        {item.host || "—"} · Live: {item.liveStock ?? "—"} · Mốc: {item.snapshotStock ?? "—"}
+                      </p>
+                    </div>
+                    <span className={`text-[10px] font-mono px-1.5 py-0.5 rounded border whitespace-nowrap ${badge.cls}`}>
+                      {badge.label}
+                    </span>
+                  </div>
+                );
+              })}
+            </div>
+          )}
         </div>
       </div>
 
