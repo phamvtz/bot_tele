@@ -91,6 +91,7 @@ const {
     getApiStockRestockStatus,
     invalidateApiStockNotifyConfig,
     notifyAdminsApiRestock,
+    notifyImportedApiProducts,
     pollApiStockRestockOnce,
 } = await import("../src/api-provider-restock.js");
 const { broadcastStockNotify } = await import("../src/broadcast.js");
@@ -645,5 +646,96 @@ test("getApiStockRestockStatus phân loại đúng tracked và 5 skipReason", as
         assert.equal(byId["p-no-stock"].skipReason, "stock_unavailable");
     } finally {
         mockProducts.splice(0, mockProducts.length, ...backupProducts);
+    }
+});
+
+test("notifyImportedApiProducts báo nhập kho ngay khi mới import SP có sẵn hàng và đồng bộ snapshot tránh báo trùng", async () => {
+    mockSettings.clear();
+    invalidateApiStockNotifyConfig();
+
+    const makeProd = (id, name, { isActive = true, unlisted = false, categoryId = "cat-visible" } = {}) => ({
+        id,
+        name,
+        isActive,
+        unlisted,
+        categoryId,
+        deliveryMode: "API_CALL",
+        payload: JSON.stringify({
+            baseUrl: "https://provider.example.com",
+            listEndpoint: "/api/v1/products",
+            providerProductCode: id,
+            stockField: "stock",
+        }),
+        imageFileId: null,
+        imageUrl: null,
+    });
+
+    const pHasStock = makeProd("imp-has-stock", "Imported Available");
+    const pZeroStock = makeProd("imp-zero-stock", "Imported Empty");
+    const pUnlisted = makeProd("imp-unlisted", "Imported Unlisted", { unlisted: true });
+    const pHiddenCat = makeProd("imp-hidden", "Imported Hidden Cat", { categoryId: "cat-hidden" });
+    const imported = [pHasStock, pZeroStock, pUnlisted, pHiddenCat];
+
+    const backupProducts = mockProducts.slice();
+    mockProducts.splice(0, mockProducts.length, ...imported);
+    const prevAdminIds = process.env.ADMIN_IDS;
+    process.env.ADMIN_IDS = "9001";
+
+    try {
+        const adminLog = [];
+        const broadcasts = [];
+        const bot = {
+            botInfo: { username: "ShopBot" },
+            telegram: {
+                async sendMessage(chatId, text) {
+                    adminLog.push({ chatId, text });
+                    return {};
+                },
+            },
+        };
+        const broadcastMock = async (_bot, productName, productId, addedCount, currentStock) => {
+            broadcasts.push({ productName, productId, addedCount, currentStock });
+            return { sentCount: 2, failCount: 0, total: 2 };
+        };
+
+        const res = await notifyImportedApiProducts({
+            prisma: prismaStub,
+            bot,
+            products: imported,
+            getHiddenCategories: async () => new Set(["cat-hidden"]),
+            fetchStockCounts: async (prods) => {
+                assert.deepEqual(prods.map((p) => p.id), ["imp-has-stock", "imp-zero-stock"]);
+                return new Map([["imp-has-stock", 18], ["imp-zero-stock", 0]]);
+            },
+            broadcastNotify: broadcastMock,
+            awaitBroadcasts: true,
+        });
+
+        assert.equal(res.checked, 2);
+        assert.equal(res.notified.length, 1);
+        assert.equal(res.notified[0].product.id, "imp-has-stock");
+        assert.equal(res.notified[0].addedCount, 18);
+        assert.equal(adminLog.length, 1);
+        assert.match(adminLog[0].text, /\+18/);
+        assert.equal(broadcasts.length, 1);
+        assert.equal(broadcasts[0].productId, "imp-has-stock");
+        assert.equal(broadcasts[0].addedCount, 18);
+        assert.equal(broadcasts[0].currentStock, 18);
+
+        // Snapshot phải được lưu sẵn -> lần poll tiếp theo với cùng số tồn không bắn trùng
+        const pollRes = await pollApiStockRestockOnce({
+            prisma: prismaStub,
+            bot,
+            getHiddenCategories: async () => new Set(["cat-hidden"]),
+            fetchStockCounts: async () => new Map([["imp-has-stock", 18], ["imp-zero-stock", 0]]),
+            broadcastNotify: broadcastMock,
+        });
+        assert.equal(pollRes.restocked.length, 0);
+        assert.equal(adminLog.length, 1);
+        assert.equal(broadcasts.length, 1);
+    } finally {
+        mockProducts.splice(0, mockProducts.length, ...backupProducts);
+        if (prevAdminIds === undefined) delete process.env.ADMIN_IDS;
+        else process.env.ADMIN_IDS = prevAdminIds;
     }
 });

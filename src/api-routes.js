@@ -29,6 +29,7 @@ import {
     MAX_API_STOCK_NOTIFY_COOLDOWN_SEC,
     invalidateApiStockNotifyConfig,
     getApiStockRestockStatus,
+    notifyImportedApiProducts,
 } from "./api-provider-restock.js";
 import { adminRouter as sellerKeyRouter } from "./seller-api.js";
 import { invalidateShopConfig, getSepayApiKeySync } from "./shop-config.js";
@@ -2599,11 +2600,12 @@ router.post("/api-providers/:id/import", async (req, res) => {
         const providers = await getProviders(prisma);
         const provider = providers.find((p) => p.id === req.params.id);
         if (!provider) return res.status(404).json({ error: "Provider not found" });
-        const { products, idField = "", stockField = "", unlisted = false } = req.body;
-        if (!Array.isArray(products) || !products.length) return res.json({ created: 0 });
+        const { products, idField = "", stockField = "", unlisted = false, notifyRestock = false } = req.body;
+        if (!Array.isArray(products) || !products.length) return res.json({ created: 0, notified: 0 });
         // unlisted=true: import cả lô dạng ẩn — không hiện trong danh mục/web shop,
         // chỉ bán qua link t.me/<bot>?start=product_<id>.
         const asUnlisted = unlisted === true || unlisted === "true";
+        const shouldNotifyRestock = (notifyRestock === true || notifyRestock === "true") && !asUnlisted;
         const resolvedFormat = detectProviderApiFormat(provider);
         const created = [];
         for (let i = 0; i < products.length; i++) {
@@ -2628,9 +2630,21 @@ router.post("/api-providers/:id/import", async (req, res) => {
             });
             created.push(product);
         }
-        logAction("web-admin", "IMPORT_PRODUCTS", req.params.id, { count: created.length, unlisted: asUnlisted });
+        logAction("web-admin", "IMPORT_PRODUCTS", req.params.id, { count: created.length, unlisted: asUnlisted, notifyRestock: shouldNotifyRestock });
         invalidateCategoryCache();
-        res.json({ created: created.length });
+        let notified = 0;
+        if (shouldNotifyRestock && created.length && _bot) {
+            const notifyRes = await notifyImportedApiProducts({
+                prisma,
+                bot: _bot,
+                products: created,
+            }).catch((e) => {
+                console.error("[import-products] notifyImportedApiProducts error:", e.message);
+                return { notified: [] };
+            });
+            notified = notifyRes?.notified?.length || 0;
+        }
+        res.json({ created: created.length, notified });
     } catch (e) { console.error("[import-products]", e); res.status(500).json({ error: e.message }); }
 });
 

@@ -43,6 +43,7 @@ export default function ApiConnections() {
   // Import dạng ẩn: sản phẩm không hiện trong danh mục/web shop, chỉ bán qua
   // link t.me/<bot>?start=product_<id>. Copy link ở trang Sản phẩm.
   const [importUnlisted, setImportUnlisted] = useState(false);
+  const [importNotifyRestock, setImportNotifyRestock] = useState(false);
   const [userPrices, setUserPrices] = useState({}); // { origId: number } — user's selling price
   const [userNames, setUserNames] = useState({}); // { origId: string } — user's display name
   const [stockField, setStockField] = useState("");
@@ -152,14 +153,24 @@ export default function ApiConnections() {
             categoryId: catId || null,
           };
         });
-      return api.importProviderProducts(browseProvider.id, toImport, { idField, stockField, unlisted: importUnlisted });
+      return api.importProviderProducts(browseProvider.id, toImport, {
+        idField,
+        stockField,
+        unlisted: importUnlisted,
+        notifyRestock: !importUnlisted && importNotifyRestock,
+      });
     },
     onSuccess: (data) => {
-      toast.success(`✓ Đã nhập ${data.created} sản phẩm vào bot!`);
+      toast.success(
+        data?.notified > 0
+          ? `✓ Đã nhập ${data.created} SP và đang báo nhập kho cho ${data.notified} SP có sẵn hàng!`
+          : `✓ Đã nhập ${data.created} sản phẩm vào bot!`,
+      );
       setImportMsg("");
       setImportError("");
       setSelected({});
       qc.invalidateQueries(["products"]);
+      qc.invalidateQueries(["api-restock-status"]);
     },
     onError: (e) => {
       toast.error(`❌ Nhập thất bại: ${e.response?.data?.error || e.message || "Lỗi không xác định"}`);
@@ -889,6 +900,15 @@ export default function ApiConnections() {
                         onChange={(e) => setImportUnlisted(e.target.checked)}
                         className="accent-amber-500" />
                       Nhập dạng ẩn (chỉ bán qua link)
+                    </label>
+                    <label className={`flex items-center gap-1.5 text-xs select-none ${importUnlisted ? "text-gray-600 cursor-not-allowed" : "text-gray-400 cursor-pointer"}`}
+                      title="Tự động gửi thông báo nhập kho tới Admin & khách hàng ngay khi import nếu sản phẩm đang có tồn kho > 0">
+                      <input type="checkbox"
+                        checked={!importUnlisted && importNotifyRestock}
+                        disabled={importUnlisted}
+                        onChange={(e) => setImportNotifyRestock(e.target.checked)}
+                        className="accent-emerald-500" />
+                      Báo nhập kho ngay (nếu có sẵn hàng)
                     </label>
                     <button onClick={() => importMut.mutate(null)} disabled={selCount === 0 || importMut.isPending}
                       className="flex items-center gap-1.5 px-5 py-2 bg-primary-500 text-white rounded-lg text-sm font-medium hover:bg-primary-600 disabled:opacity-50 transition-colors">

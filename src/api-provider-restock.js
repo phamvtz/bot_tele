@@ -18,6 +18,7 @@ export const MAX_API_STOCK_NOTIFY_COOLDOWN_SEC = 86400;
 const CONFIG_CACHE_TTL_MS = 10_000;
 let _configCache = null;
 let _configCacheAt = 0;
+let _activeWatcher = null;
 
 function clampInt(raw, min, max, fallback) {
     if (raw === undefined || raw === null || String(raw).trim() === "") return fallback;
@@ -531,6 +532,125 @@ export async function getApiStockRestockStatus({
     };
 }
 
+export async function notifyImportedApiProducts({
+    prisma,
+    bot,
+    products = [],
+    fetchStockCounts = (prods) => getApiCallStockCounts(prods, { fresh: true, timeoutMs: 10_000, logErrors: true }),
+    getHiddenCategories = () => getHiddenCategoryIds().catch(() => new Set()),
+    broadcastNotify = broadcastStockNotify,
+    notifyAdmins = notifyAdminsApiRestock,
+    enqueueBroadcast = null,
+    awaitBroadcasts = false,
+    now = () => Date.now(),
+    env = process.env,
+} = {}) {
+    const publicApiProducts = (products || []).filter(
+        (p) => p?.id && p.deliveryMode === "API_CALL" && p.isActive !== false && p.unlisted !== true,
+    );
+    if (!publicApiProducts.length) return { checked: 0, notified: [] };
+
+    const hiddenCategoryIds = await getHiddenCategories();
+    const eligible = filterProductsByVisibleCategories(publicApiProducts, hiddenCategoryIds);
+    if (!eligible.length) return { checked: 0, notified: [] };
+
+    const [cfg, stockById] = await Promise.all([
+        getApiStockNotifyConfig({ prisma, env, now }),
+        fetchStockCounts(eligible),
+    ]);
+
+    const ts = now();
+    let prevSnapshot = {};
+    if (prisma?.setting?.findUnique) {
+        try {
+            const row = await prisma.setting.findUnique({ where: { key: RESTOCK_SNAPSHOT_SETTING_KEY } });
+            prevSnapshot = parseStockSnapshot(row?.value);
+        } catch {}
+    }
+
+    const nextSnapshot = { ...prevSnapshot };
+    let snapshotChanged = false;
+    const toNotify = [];
+
+    for (const product of eligible) {
+        const raw = stockById instanceof Map ? stockById.get(product.id) : stockById?.[product.id];
+        if (raw === null || raw === undefined || !Number.isFinite(Number(raw))) continue;
+
+        const currentStock = Math.max(0, Math.floor(Number(raw)));
+        nextSnapshot[product.id] = { stock: currentStock, updatedAt: ts };
+        snapshotChanged = true;
+
+        if (currentStock > 0 && currentStock >= cfg.minIncrease) {
+            toNotify.push({
+                product,
+                previousStock: 0,
+                currentStock,
+                addedCount: currentStock,
+            });
+        }
+    }
+
+    if (snapshotChanged) {
+        if (prisma?.setting?.upsert) {
+            await prisma.setting.upsert({
+                where: { key: RESTOCK_SNAPSHOT_SETTING_KEY },
+                update: { value: JSON.stringify(nextSnapshot) },
+                create: { key: RESTOCK_SNAPSHOT_SETTING_KEY, value: JSON.stringify(nextSnapshot) },
+            });
+        }
+        if (_activeWatcher?.snapshotState?.loaded && _activeWatcher.snapshotState.data) {
+            Object.assign(_activeWatcher.snapshotState.data, nextSnapshot);
+        }
+    }
+
+    if (toNotify.length && bot) {
+        const botUsername = await resolveBotUsername(bot);
+        const adminIds = getAdminIds(env);
+        const effectiveEnqueue = enqueueBroadcast || _activeWatcher?.enqueueBroadcast || null;
+        let fallbackChain = Promise.resolve();
+
+        for (const item of toNotify) {
+            if (_activeWatcher?.dispatchState?.lastDispatchedAt) {
+                _activeWatcher.dispatchState.lastDispatchedAt.set(item.product.id, ts);
+            }
+            console.log(`[api-restock] Báo nhập kho khi mới import API: "${item.product.name}" (+${item.addedCount}, tồn ${item.currentStock})`);
+            await notifyAdmins({
+                telegram: bot.telegram,
+                product: item.product,
+                previousStock: item.previousStock,
+                currentStock: item.currentStock,
+                addedCount: item.addedCount,
+                botUsername,
+                adminIds,
+            }).catch((e) => console.error("[api-restock] notify admin error:", e.message));
+
+            const runCustomerBroadcast = (targetItem = item) => broadcastNotify(
+                bot,
+                targetItem.product.name,
+                targetItem.product.id,
+                targetItem.addedCount,
+                targetItem.currentStock,
+                targetItem.product.imageFileId || targetItem.product.imageUrl || null,
+                { unitLabel: "", showPlus: true },
+            ).catch((e) => console.error("[api-restock] broadcastStockNotify error:", e.message));
+
+            if (typeof effectiveEnqueue === "function") {
+                if (effectiveEnqueue.length >= 2) {
+                    effectiveEnqueue(item, runCustomerBroadcast);
+                } else {
+                    effectiveEnqueue(() => runCustomerBroadcast(item));
+                }
+            } else if (awaitBroadcasts) {
+                await runCustomerBroadcast(item);
+            } else {
+                fallbackChain = fallbackChain.then(() => runCustomerBroadcast(item)).catch(() => {});
+            }
+        }
+    }
+
+    return { checked: eligible.length, notified: toNotify };
+}
+
 export function startApiStockRestockWatcher({
     prisma,
     bot,
@@ -566,6 +686,9 @@ export function startApiStockRestockWatcher({
                     await entry.makeRunner(entry.item);
                 } catch {}
                 finally {
+                    if (typeof pid === "string") {
+                        dispatchState.lastDispatchedAt.set(pid, Date.now());
+                    }
                     dispatchState.activeProductId = null;
                 }
             }
@@ -631,6 +754,9 @@ export function startApiStockRestockWatcher({
         }
     };
 
+    const handle = { snapshotState, dispatchState, enqueueBroadcast };
+    _activeWatcher = handle;
+
     // Chạy lượt đầu ở nền ngay sau boot để lấy baseline + làm ấm cache tồn kho
     tick().catch(() => {});
     console.log("📡 API stock restock watcher started (default 30s)");
@@ -638,6 +764,9 @@ export function startApiStockRestockWatcher({
     return {
         stop() {
             stopped = true;
+            if (_activeWatcher === handle) {
+                _activeWatcher = null;
+            }
             if (timer) {
                 clearTimeout(timer);
                 timer = null;
