@@ -134,12 +134,13 @@ async function fetchProviderCatalog(cfg, {
 
 function resolveCountFromCatalog(catalog, cfg) {
     if (!Array.isArray(catalog) || !cfg) return null;
+    if (catalog.length === 0) return null;
     const found = findMatchingProviderProduct(catalog, {
         providerProductId: cfg.providerProductId,
         providerProductCode: cfg.providerProductCode,
         idField: cfg.idField,
     });
-    if (!found) return null;
+    if (!found) return 0;
     return extractProviderStockCount(found, { stockField: cfg.stockField });
 }
 

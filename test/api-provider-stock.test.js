@@ -321,3 +321,42 @@ test("getApiCallStockCount hỗ trợ QwanHai Telehub API (/api/v1/telehub/produ
         await new Promise((r) => server.close(r));
     }
 });
+
+test("getApiCallStockCounts trả về 0 khi catalog nguồn hợp lệ (không rỗng) nhưng không có sản phẩm, và vẫn trả null khi catalog rỗng", async () => {
+    invalidateApiCallStockCache();
+    let catalogItems = [
+        { product: "gemini_3m_fast", available_quantity: 5, in_stock: true },
+    ];
+
+    const prodMissing = {
+        id: "p-g3m-missing",
+        name: "CDK Gemini Pro + 5TB 3 Months",
+        deliveryMode: "API_CALL",
+        payload: JSON.stringify({
+            baseUrl: "https://mrdev.example.test",
+            listEndpoint: "/api/v1/shop/products",
+            purchaseEndpoint: "/api/v1/shop/buy",
+            providerProductId: "gemini_3m_g3m",
+            providerProductCode: "gemini_3m_g3m",
+            idField: "product",
+            stockField: "available_quantity",
+        }),
+    };
+
+    try {
+        const countsPresentCatalog = await getApiCallStockCounts([prodMissing], {
+            fresh: true,
+            fetchJson: async () => ({ products: catalogItems }),
+        });
+        assert.equal(countsPresentCatalog.get("p-g3m-missing"), 0);
+
+        catalogItems = [];
+        const countsEmptyCatalog = await getApiCallStockCounts([prodMissing], {
+            fresh: true,
+            fetchJson: async () => ({ products: catalogItems }),
+        });
+        assert.equal(countsEmptyCatalog.get("p-g3m-missing"), null);
+    } finally {
+        invalidateApiCallStockCache();
+    }
+});
