@@ -7,13 +7,52 @@ import { iconOf } from "./menu-config.js";
  */
 
 const ADMIN_IDS = (process.env.ADMIN_IDS || "").split(",").map(id => id.trim()).filter(Boolean);
+const LOW_STOCK_USER_STATE_KEY = "low_stock_user_notified";
+
+async function loadLowStockUserState() {
+    if (!prisma?.setting?.findUnique) return {};
+    try {
+        const row = await prisma.setting.findUnique({ where: { key: LOW_STOCK_USER_STATE_KEY } });
+        const parsed = row?.value ? JSON.parse(row.value) : {};
+        return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : {};
+    } catch {
+        return {};
+    }
+}
+
+async function saveLowStockUserState(state) {
+    if (!prisma?.setting?.upsert) return;
+    try {
+        await prisma.setting.upsert({
+            where: { key: LOW_STOCK_USER_STATE_KEY },
+            update: { value: JSON.stringify(state) },
+            create: { key: LOW_STOCK_USER_STATE_KEY, value: JSON.stringify(state) },
+        });
+    } catch {}
+}
+
+export async function resetLowStockUserNotified(productId, currentStock = null) {
+    if (!productId) return;
+    if (currentStock !== null && currentStock !== undefined && Number.isFinite(Number(currentStock))) {
+        const { getApiStockNotifyConfig } = await import("./api-provider-restock.js");
+        const cfg = await getApiStockNotifyConfig({ prisma }).catch(() => ({ lowStockThreshold: 5 }));
+        if (Number(currentStock) < cfg.lowStockThreshold) return;
+    }
+    const state = await loadLowStockUserState();
+    if (!state[productId]?.notified) return;
+    state[productId] = {
+        notified: false,
+        notifiedAt: Number(state[productId]?.notifiedAt) || 0,
+    };
+    await saveLowStockUserState(state);
+}
 
 /**
  * Check stock levels and send alerts
  * @param {Telegraf} bot - Bot instance
  * @param {string} productId - Product ID to check
  */
-export async function checkStock(bot, productId) {
+export async function checkStock(bot, productId, { notifyUsers = false } = {}) {
     const product = await prisma.product.findUnique({ where: { id: productId } });
     if (!product || product.deliveryMode !== "STOCK_LINES") return;
 
@@ -60,6 +99,44 @@ export async function checkStock(bot, productId) {
             ))
         );
     }
+
+    if (notifyUsers && product.isActive && !product.unlisted && bot?.telegram) {
+        try {
+            const hiddenIds = product.categoryId
+                ? await import("./category.js").then((m) => m.getHiddenCategoryIds()).catch(() => new Set())
+                : new Set();
+            if (product.categoryId && hiddenIds?.has(product.categoryId)) return;
+
+            const [{ getApiStockNotifyConfig }, { broadcastLowStockNotify }] = await Promise.all([
+                import("./api-provider-restock.js"),
+                import("./broadcast.js"),
+            ]);
+            const cfg = await getApiStockNotifyConfig({ prisma });
+            if (!cfg.lowStockEnabled) return;
+
+            const state = await loadLowStockUserState();
+            const entry = state[productId];
+            if (stockCount >= cfg.lowStockThreshold) {
+                if (entry?.notified) {
+                    state[productId] = { notified: false, notifiedAt: Number(entry.notifiedAt) || 0 };
+                    await saveLowStockUserState(state);
+                }
+            } else if (stockCount > 0 && stockCount < cfg.lowStockThreshold) {
+                const nowTs = Date.now();
+                const prevAt = Number(entry?.notifiedAt) || 0;
+                const cooldownMs = Math.max(0, Number(cfg.cooldownSec) || 0) * 1000;
+                const canSend = !entry?.notified && (!cooldownMs || !prevAt || (nowTs - prevAt) >= cooldownMs);
+                if (canSend) {
+                    state[productId] = { notified: true, notifiedAt: nowTs };
+                    await saveLowStockUserState(state);
+                    broadcastLowStockNotify(bot, product.name, product.id, stockCount)
+                        .catch((e) => console.error("[inventory] broadcastLowStockNotify error:", e.message));
+                }
+            }
+        } catch (e) {
+            console.error("[inventory] low stock user notify check error:", e.message);
+        }
+    }
 }
 
 // Cache stock counts 30s — reduces DB hits when multiple users view same product
@@ -100,7 +177,8 @@ export async function autoEnableOnStock(productId) {
     const stockCount = await prisma.stockItem.count({ where: { productId, isSold: false } });
     if (stockCount > 0) {
         await prisma.product.update({ where: { id: productId }, data: { isActive: true } });
+        resetLowStockUserNotified(productId, stockCount).catch(() => {});
     }
 }
 
-export default { checkStock, getStockCount, checkAllStock, autoEnableOnStock };
+export default { checkStock, getStockCount, checkAllStock, autoEnableOnStock, resetLowStockUserNotified };

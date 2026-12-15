@@ -1,6 +1,6 @@
 import { parseApiCallConfig } from "./api-provider.js";
 import { getApiCallStockCounts } from "./api-provider-stock.js";
-import { broadcastStockNotify } from "./broadcast.js";
+import { broadcastStockNotify, broadcastLowStockNotify } from "./broadcast.js";
 import { filterProductsByVisibleCategories } from "./catalog-visibility.js";
 import { getHiddenCategoryIds } from "./category.js";
 import { escapeHtml, renderTelegramEmoji } from "./bot-ui/format.js";
@@ -14,6 +14,9 @@ export const DEFAULT_API_STOCK_NOTIFY_MIN_INCREASE = 1;
 export const DEFAULT_API_STOCK_NOTIFY_COOLDOWN_SEC = 180;
 export const MIN_API_STOCK_NOTIFY_COOLDOWN_SEC = 0;
 export const MAX_API_STOCK_NOTIFY_COOLDOWN_SEC = 86400;
+export const DEFAULT_LOW_STOCK_USER_THRESHOLD = 5;
+export const MIN_LOW_STOCK_USER_THRESHOLD = 2;
+export const MAX_LOW_STOCK_USER_THRESHOLD = 1000;
 
 const CONFIG_CACHE_TTL_MS = 10_000;
 let _configCache = null;
@@ -43,6 +46,8 @@ export async function getApiStockNotifyConfig({ prisma, env = process.env, now =
         "API_STOCK_NOTIFY_MIN_INCREASE",
         "API_STOCK_NOTIFY_INTERVAL_SEC",
         "API_STOCK_NOTIFY_COOLDOWN_SEC",
+        "LOW_STOCK_USER_NOTIFY_ENABLED",
+        "LOW_STOCK_USER_NOTIFY_THRESHOLD",
     ];
     const dbMap = {};
     if (prisma?.setting?.findMany) {
@@ -74,8 +79,16 @@ export async function getApiStockNotifyConfig({ prisma, env = process.env, now =
         MAX_API_STOCK_NOTIFY_COOLDOWN_SEC,
         DEFAULT_API_STOCK_NOTIFY_COOLDOWN_SEC,
     );
+    const rawLowEnabled = dbMap.LOW_STOCK_USER_NOTIFY_ENABLED ?? env.LOW_STOCK_USER_NOTIFY_ENABLED ?? "true";
+    const lowStockEnabled = String(rawLowEnabled).trim().toLowerCase() !== "false";
+    const lowStockThreshold = clampInt(
+        dbMap.LOW_STOCK_USER_NOTIFY_THRESHOLD ?? env.LOW_STOCK_USER_NOTIFY_THRESHOLD,
+        MIN_LOW_STOCK_USER_THRESHOLD,
+        MAX_LOW_STOCK_USER_THRESHOLD,
+        DEFAULT_LOW_STOCK_USER_THRESHOLD,
+    );
 
-    _configCache = { enabled, minIncrease, intervalSec, cooldownSec };
+    _configCache = { enabled, minIncrease, intervalSec, cooldownSec, lowStockEnabled, lowStockThreshold };
     _configCacheAt = ts;
     return _configCache;
 }
@@ -93,10 +106,18 @@ export function parseStockSnapshot(raw) {
         if (!id || !entry || typeof entry !== "object") continue;
         const stock = Number(entry.stock);
         if (!Number.isFinite(stock) || stock < 0) continue;
-        out[id] = {
+        const normalized = {
             stock: Math.floor(stock),
             updatedAt: Number(entry.updatedAt) || 0,
         };
+        if (entry.lowStockNotified) {
+            normalized.lowStockNotified = true;
+        }
+        const lowAt = Number(entry.lowStockNotifiedAt) || 0;
+        if (lowAt > 0) {
+            normalized.lowStockNotifiedAt = lowAt;
+        }
+        out[id] = normalized;
     }
     return out;
 }
@@ -105,8 +126,8 @@ export function parseStockSnapshot(raw) {
  * Hàm thuần so sánh tồn kho API mới với snapshot trước đó.
  * - Lần đầu thấy sản phẩm: lưu baseline, không gửi thông báo (tránh spam khi bật lần đầu).
  * - Lỗi/null từ provider: bỏ qua, giữ nguyên mốc cũ.
- * - Tồn kho giảm: cập nhật mốc xuống theo số mới.
- * - Tồn kho tăng >= minIncrease: phát sự kiện lên hàng và cập nhật mốc mới.
+ * - Tồn kho giảm: cập nhật mốc xuống theo số mới; nếu vừa rơi từ >= lowStockThreshold xuống 1..(threshold-1) thì phát cảnh báo sắp hết hàng.
+ * - Tồn kho tăng >= minIncrease: phát sự kiện lên hàng và cập nhật mốc mới; khi lên lại >= lowStockThreshold thì mở khóa cảnh báo sắp hết cho lần giảm sau.
  * - Tồn kho tăng nhẹ < minIncrease: giữ mốc thấp cũ để các lần tăng nhỏ cộng dồn đạt ngưỡng.
  */
 export function evaluateApiStockSnapshots({
@@ -114,11 +135,15 @@ export function evaluateApiStockSnapshots({
     stockById = new Map(),
     prevSnapshot = {},
     minIncrease = DEFAULT_API_STOCK_NOTIFY_MIN_INCREASE,
+    lowStockThreshold = 0,
+    lowStockCooldownMs = 0,
     now = Date.now(),
 } = {}) {
     const threshold = Math.max(1, Math.floor(Number(minIncrease) || DEFAULT_API_STOCK_NOTIFY_MIN_INCREASE));
+    const lowThreshold = Math.floor(Number(lowStockThreshold) || 0);
     const nextSnapshot = { ...prevSnapshot };
     const restocked = [];
+    const lowStock = [];
     let changed = false;
 
     for (const product of products || []) {
@@ -130,16 +155,30 @@ export function evaluateApiStockSnapshots({
         const prevEntry = nextSnapshot[product.id];
 
         if (!prevEntry || !Number.isFinite(Number(prevEntry.stock))) {
-            nextSnapshot[product.id] = { stock: currentStock, updatedAt: now };
+            const firstEntry = { stock: currentStock, updatedAt: now };
+            if (lowThreshold >= 2 && currentStock > 0 && currentStock < lowThreshold) {
+                firstEntry.lowStockNotified = true;
+                firstEntry.lowStockNotifiedAt = now;
+            }
+            nextSnapshot[product.id] = firstEntry;
             changed = true;
             continue;
         }
 
         const previousStock = Math.max(0, Math.floor(Number(prevEntry.stock)));
         const diff = currentStock - previousStock;
+        const prevNotified = Boolean(prevEntry.lowStockNotified);
+        const prevLowAt = Number(prevEntry.lowStockNotifiedAt) || 0;
 
         if (diff >= threshold) {
-            nextSnapshot[product.id] = { stock: currentStock, updatedAt: now };
+            const nextEntry = { stock: currentStock, updatedAt: now };
+            if (lowThreshold >= 2 && currentStock >= lowThreshold) {
+                if (prevLowAt > 0) nextEntry.lowStockNotifiedAt = prevLowAt;
+            } else {
+                if (prevNotified) nextEntry.lowStockNotified = true;
+                if (prevLowAt > 0) nextEntry.lowStockNotifiedAt = prevLowAt;
+            }
+            nextSnapshot[product.id] = nextEntry;
             changed = true;
             restocked.push({
                 product,
@@ -148,12 +187,35 @@ export function evaluateApiStockSnapshots({
                 addedCount: diff,
             });
         } else if (currentStock < previousStock) {
-            nextSnapshot[product.id] = { stock: currentStock, updatedAt: now };
+            const nextEntry = { stock: currentStock, updatedAt: now };
+            if (lowThreshold >= 2 && currentStock >= lowThreshold) {
+                if (prevLowAt > 0) nextEntry.lowStockNotifiedAt = prevLowAt;
+            } else if (
+                lowThreshold >= 2
+                && currentStock > 0
+                && currentStock < lowThreshold
+                && previousStock >= lowThreshold
+                && !prevNotified
+                && (!lowStockCooldownMs || !prevLowAt || (now - prevLowAt) >= lowStockCooldownMs)
+            ) {
+                nextEntry.lowStockNotified = true;
+                nextEntry.lowStockNotifiedAt = now;
+                lowStock.push({ product, previousStock, currentStock });
+            } else {
+                if (prevNotified) nextEntry.lowStockNotified = true;
+                if (prevLowAt > 0) nextEntry.lowStockNotifiedAt = prevLowAt;
+            }
+            nextSnapshot[product.id] = nextEntry;
+            changed = true;
+        } else if (lowThreshold >= 2 && currentStock >= lowThreshold && prevNotified) {
+            const nextEntry = { stock: previousStock, updatedAt: prevEntry.updatedAt || now };
+            if (prevLowAt > 0) nextEntry.lowStockNotifiedAt = prevLowAt;
+            nextSnapshot[product.id] = nextEntry;
             changed = true;
         }
     }
 
-    return { nextSnapshot, restocked, changed };
+    return { nextSnapshot, restocked, lowStock, changed };
 }
 
 function getProviderLabel(product) {
@@ -246,6 +308,7 @@ export async function pollApiStockRestockOnce({
     fetchStockCounts = (prods) => getApiCallStockCounts(prods, { fresh: true, timeoutMs: 10_000, logErrors: true }),
     getHiddenCategories = () => getHiddenCategoryIds().catch(() => new Set()),
     broadcastNotify = broadcastStockNotify,
+    broadcastLowStock = broadcastLowStockNotify,
     notifyAdmins = notifyAdminsApiRestock,
     enqueueBroadcast = null,
     now = () => Date.now(),
@@ -253,11 +316,11 @@ export async function pollApiStockRestockOnce({
     dispatchState = null,
     env = process.env,
 } = {}) {
-    if (!prisma?.product?.findMany) return { checked: 0, restocked: [] };
+    if (!prisma?.product?.findMany) return { checked: 0, restocked: [], lowStock: [] };
 
     const cfg = await getApiStockNotifyConfig({ prisma, env, now });
-    if (!cfg.enabled) {
-        return { checked: 0, restocked: [], disabled: true, intervalSec: cfg.intervalSec };
+    if (!cfg.enabled && !cfg.lowStockEnabled) {
+        return { checked: 0, restocked: [], lowStock: [], disabled: true, intervalSec: cfg.intervalSec };
     }
 
     const [rawProducts, hiddenCategoryIds] = await Promise.all([
@@ -278,7 +341,7 @@ export async function pollApiStockRestockOnce({
 
     const products = filterProductsByVisibleCategories(rawProducts, hiddenCategoryIds);
     if (!products.length) {
-        return { checked: 0, restocked: [], intervalSec: cfg.intervalSec };
+        return { checked: 0, restocked: [], lowStock: [], intervalSec: cfg.intervalSec };
     }
 
     if (snapshotState && !snapshotState.loaded) {
@@ -302,12 +365,16 @@ export async function pollApiStockRestockOnce({
     }
 
     const stockById = await fetchStockCounts(products);
-    const { nextSnapshot, restocked, changed } = evaluateApiStockSnapshots({
+    const ts = now();
+    const cooldownMs = Math.max(0, Number(cfg.cooldownSec) || 0) * 1000;
+    const { nextSnapshot, restocked, lowStock, changed } = evaluateApiStockSnapshots({
         products,
         stockById,
         prevSnapshot,
         minIncrease: cfg.minIncrease,
-        now: now(),
+        lowStockThreshold: cfg.lowStockEnabled ? cfg.lowStockThreshold : 0,
+        lowStockCooldownMs: cooldownMs,
+        now: ts,
     });
 
     if (changed) {
@@ -321,10 +388,8 @@ export async function pollApiStockRestockOnce({
         }
     }
 
-    let toDispatchNow = restocked;
-    const ts = now();
-    if (dispatchState) {
-        const cooldownMs = Math.max(0, Number(cfg.cooldownSec) || 0) * 1000;
+    let toDispatchNow = cfg.enabled ? restocked : [];
+    if (dispatchState && cfg.enabled) {
         toDispatchNow = [];
 
         for (const rawItem of restocked) {
@@ -387,10 +452,11 @@ export async function pollApiStockRestockOnce({
         }
     }
 
-    if (toDispatchNow.length && bot) {
+    if (cfg.enabled && toDispatchNow.length && bot) {
         const botUsername = await resolveBotUsername(bot);
         const adminIds = getAdminIds(env);
         for (const item of toDispatchNow) {
+            dispatchState?.queuedByProductId?.delete(`low:${item.product.id}`);
             if (dispatchState?.lastDispatchedAt) {
                 dispatchState.lastDispatchedAt.set(item.product.id, ts);
             }
@@ -428,10 +494,34 @@ export async function pollApiStockRestockOnce({
         }
     }
 
+    if (cfg.lowStockEnabled && lowStock.length && bot) {
+        for (const item of lowStock) {
+            const { product, previousStock, currentStock } = item;
+            console.log(`[api-restock] Sắp hết hàng API: "${product.name}" (${previousStock} -> còn ${currentStock})`);
+            const runLowStockBroadcast = (targetItem = item) => broadcastLowStock(
+                bot,
+                targetItem.product.name,
+                targetItem.product.id,
+                targetItem.currentStock,
+            ).catch((e) => console.error("[api-restock] broadcastLowStockNotify error:", e.message));
+
+            if (typeof enqueueBroadcast === "function") {
+                if (dispatchState && enqueueBroadcast.length >= 2) {
+                    enqueueBroadcast({ ...item, queueKey: `low:${product.id}` }, runLowStockBroadcast);
+                } else {
+                    enqueueBroadcast(() => runLowStockBroadcast(item));
+                }
+            } else {
+                await runLowStockBroadcast(item);
+            }
+        }
+    }
+
     return {
         checked: products.length,
         restocked,
         dispatched: toDispatchNow,
+        lowStock,
         intervalSec: cfg.intervalSec,
         cooldownSec: cfg.cooldownSec,
     };
@@ -679,14 +769,16 @@ export function startApiStockRestockWatcher({
             while (!stopped && dispatchState.queuedByProductId.size > 0) {
                 const nextEntry = dispatchState.queuedByProductId.entries().next();
                 if (nextEntry.done) break;
-                const [pid, entry] = nextEntry.value;
-                dispatchState.queuedByProductId.delete(pid);
-                dispatchState.activeProductId = typeof pid === "string" ? pid : null;
+                const [queueKey, entry] = nextEntry.value;
+                dispatchState.queuedByProductId.delete(queueKey);
+                const isLowStockJob = typeof queueKey === "string" && queueKey.startsWith("low:");
+                const pid = isLowStockJob ? null : (typeof queueKey === "string" ? queueKey : null);
+                dispatchState.activeProductId = pid;
                 try {
                     await entry.makeRunner(entry.item);
                 } catch {}
                 finally {
-                    if (typeof pid === "string") {
+                    if (pid) {
                         dispatchState.lastDispatchedAt.set(pid, Date.now());
                     }
                     dispatchState.activeProductId = null;
@@ -704,15 +796,21 @@ export function startApiStockRestockWatcher({
             drainQueue().catch(() => {});
             return;
         }
-        const pid = taskOrItem?.product?.id;
-        if (!pid || typeof maybeRunner !== "function") return;
-        const existing = dispatchState.queuedByProductId.get(pid);
+        const queueKey = taskOrItem?.queueKey || taskOrItem?.product?.id;
+        if (!queueKey || typeof maybeRunner !== "function") return;
+        const isLowStockJob = typeof queueKey === "string" && queueKey.startsWith("low:");
+        const existing = dispatchState.queuedByProductId.get(queueKey);
         if (existing) {
-            existing.item.addedCount += taskOrItem.addedCount;
-            existing.item.currentStock = taskOrItem.currentStock;
-            existing.item.product = taskOrItem.product;
+            if (isLowStockJob) {
+                existing.item.currentStock = taskOrItem.currentStock;
+                existing.item.product = taskOrItem.product;
+            } else {
+                existing.item.addedCount += taskOrItem.addedCount;
+                existing.item.currentStock = taskOrItem.currentStock;
+                existing.item.product = taskOrItem.product;
+            }
         } else {
-            dispatchState.queuedByProductId.set(pid, {
+            dispatchState.queuedByProductId.set(queueKey, {
                 item: { ...taskOrItem },
                 makeRunner: maybeRunner,
             });

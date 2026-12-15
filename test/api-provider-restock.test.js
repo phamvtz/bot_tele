@@ -94,7 +94,7 @@ const {
     notifyImportedApiProducts,
     pollApiStockRestockOnce,
 } = await import("../src/api-provider-restock.js");
-const { broadcastStockNotify } = await import("../src/broadcast.js");
+const { broadcastStockNotify, broadcastLowStockNotify } = await import("../src/broadcast.js");
 
 test("evaluateApiStockSnapshots: lần đầu chỉ lưu baseline, không báo; chỉ báo khi tồn kho tăng >= minIncrease", () => {
     const products = [{ id: "p1", name: "SP 1" }, { id: "p2", name: "SP 2" }];
@@ -178,7 +178,14 @@ test("pollApiStockRestockOnce: lọc danh mục ẩn, gửi cả khách hàng v�
     process.env.ADMIN_IDS = "9001,9002";
     try {
         const cfg = await getApiStockNotifyConfig({ prisma: prismaStub });
-        assert.deepEqual(cfg, { enabled: true, minIncrease: 1, intervalSec: 30, cooldownSec: 180 });
+        assert.deepEqual(cfg, {
+            enabled: true,
+            minIncrease: 1,
+            intervalSec: 30,
+            cooldownSec: 180,
+            lowStockEnabled: true,
+            lowStockThreshold: 5,
+        });
 
         // Lượt 1: baseline = 0
         const first = await pollApiStockRestockOnce({
@@ -238,9 +245,10 @@ test("pollApiStockRestockOnce: lọc danh mục ẩn, gửi cả khách hàng v�
     }
 });
 
-test("pollApiStockRestockOnce: tắt khi API_STOCK_NOTIFY_ENABLED=false", async () => {
+test("pollApiStockRestockOnce: tắt khi cả API_STOCK_NOTIFY_ENABLED=false và LOW_STOCK_USER_NOTIFY_ENABLED=false; chỉ tắt nhập kho thì vẫn báo sắp hết hàng", async () => {
     mockSettings.clear();
     mockSettings.set("API_STOCK_NOTIFY_ENABLED", "false");
+    mockSettings.set("LOW_STOCK_USER_NOTIFY_ENABLED", "false");
     invalidateApiStockNotifyConfig();
 
     let fetched = false;
@@ -251,6 +259,46 @@ test("pollApiStockRestockOnce: tắt khi API_STOCK_NOTIFY_ENABLED=false", async 
     });
     assert.equal(res.disabled, true);
     assert.equal(fetched, false);
+
+    // Khi bật lại LOW_STOCK_USER_NOTIFY_ENABLED nhưng API_STOCK_NOTIFY_ENABLED vẫn tắt:
+    // chỉ phát cảnh báo sắp hết hàng, không phát thông báo nhập kho
+    mockSettings.set("LOW_STOCK_USER_NOTIFY_ENABLED", "true");
+    invalidateApiStockNotifyConfig();
+    const restockCalls = [];
+    const lowAlerts = [];
+    const bot = {
+        botInfo: { username: "ShopBot" },
+        telegram: { async sendMessage() { return {}; } },
+    };
+    const broadcastMock = async (_b, name) => { restockCalls.push(name); return { sentCount: 1 }; };
+    const lowMock = async (_b, name, _id, stock) => { lowAlerts.push({ name, stock }); return { sentCount: 1 }; };
+
+    await pollApiStockRestockOnce({
+        prisma: prismaStub,
+        bot,
+        fetchStockCounts: async () => new Map([["prod-api-1", 6]]),
+        getHiddenCategories: async () => new Set(["cat-hidden"]),
+        broadcastNotify: broadcastMock,
+        broadcastLowStock: lowMock,
+    });
+    await pollApiStockRestockOnce({
+        prisma: prismaStub,
+        bot,
+        fetchStockCounts: async () => new Map([["prod-api-1", 10]]),
+        getHiddenCategories: async () => new Set(["cat-hidden"]),
+        broadcastNotify: broadcastMock,
+        broadcastLowStock: lowMock,
+    });
+    await pollApiStockRestockOnce({
+        prisma: prismaStub,
+        bot,
+        fetchStockCounts: async () => new Map([["prod-api-1", 2]]),
+        getHiddenCategories: async () => new Set(["cat-hidden"]),
+        broadcastNotify: broadcastMock,
+        broadcastLowStock: lowMock,
+    });
+    assert.equal(restockCalls.length, 0);
+    assert.deepEqual(lowAlerts, [{ name: "CHAT GPT PLUS API", stock: 2 }]);
 });
 
 test("broadcastStockNotify: hỗ trợ wording +N cho hàng API và fallback sendMessage khi ảnh lỗi", async () => {
@@ -737,5 +785,166 @@ test("notifyImportedApiProducts báo nhập kho ngay khi mới import SP có s�
         mockProducts.splice(0, mockProducts.length, ...backupProducts);
         if (prevAdminIds === undefined) delete process.env.ADMIN_IDS;
         else process.env.ADMIN_IDS = prevAdminIds;
+    }
+});
+
+test("evaluateApiStockSnapshots: lowStock chỉ báo 1 lần khi tụt từ >= 5 xuống < 5, không spam khi giảm tiếp và mở lại sau khi nhập >= 5", () => {
+    const products = [{ id: "p-low", name: "LOW TEST" }];
+
+    // Baseline ban đầu đã thấp (3) -> lưu lowStockNotified: true, không báo spam
+    const r0 = evaluateApiStockSnapshots({
+        products,
+        stockById: new Map([["p-low", 3]]),
+        prevSnapshot: {},
+        lowStockThreshold: 5,
+        now: 1000,
+    });
+    assert.equal(r0.lowStock.length, 0);
+    assert.equal(r0.nextSnapshot["p-low"].lowStockNotified, true);
+
+    // Lên lại >= 5 -> mở khóa lowStockNotified; rồi tụt xuống 3 -> báo đúng 1 lần
+    const r1 = evaluateApiStockSnapshots({
+        products,
+        stockById: new Map([["p-low", 10]]),
+        prevSnapshot: r0.nextSnapshot,
+        minIncrease: 1,
+        lowStockThreshold: 5,
+        now: 2000,
+    });
+    assert.equal(r1.restocked.length, 1);
+    assert.equal(r1.lowStock.length, 0);
+    assert.equal(Boolean(r1.nextSnapshot["p-low"].lowStockNotified), false);
+
+    const r2 = evaluateApiStockSnapshots({
+        products,
+        stockById: new Map([["p-low", 3]]),
+        prevSnapshot: r1.nextSnapshot,
+        lowStockThreshold: 5,
+        now: 300_000,
+    });
+    assert.equal(r2.lowStock.length, 1);
+    assert.equal(r2.lowStock[0].previousStock, 10);
+    assert.equal(r2.lowStock[0].currentStock, 3);
+    assert.equal(r2.nextSnapshot["p-low"].lowStockNotified, true);
+
+    // Giảm tiếp 3 -> 2 -> 1 -> 0: không báo lặp
+    const r3 = evaluateApiStockSnapshots({
+        products,
+        stockById: new Map([["p-low", 2]]),
+        prevSnapshot: r2.nextSnapshot,
+        lowStockThreshold: 5,
+        now: 330_000,
+    });
+    assert.equal(r3.lowStock.length, 0);
+
+    const r4 = evaluateApiStockSnapshots({
+        products,
+        stockById: new Map([["p-low", 0]]),
+        prevSnapshot: r3.nextSnapshot,
+        lowStockThreshold: 5,
+        now: 360_000,
+    });
+    assert.equal(r4.lowStock.length, 0);
+
+    // Nhập lại 8 (>= 5) rồi tụt xuống 4 sau hết cooldown -> báo lại
+    const r5 = evaluateApiStockSnapshots({
+        products,
+        stockById: new Map([["p-low", 8]]),
+        prevSnapshot: r4.nextSnapshot,
+        minIncrease: 1,
+        lowStockThreshold: 5,
+        now: 400_000,
+    });
+    assert.equal(Boolean(r5.nextSnapshot["p-low"].lowStockNotified), false);
+
+    const r6 = evaluateApiStockSnapshots({
+        products,
+        stockById: new Map([["p-low", 4]]),
+        prevSnapshot: r5.nextSnapshot,
+        lowStockThreshold: 5,
+        lowStockCooldownMs: 180_000,
+        now: 600_000,
+    });
+    assert.equal(r6.lowStock.length, 1);
+    assert.equal(r6.lowStock[0].currentStock, 4);
+});
+
+test("pollApiStockRestockOnce gọi broadcastLowStock khi tồn kho tụt xuống dưới 5", async () => {
+    mockSettings.clear();
+    invalidateApiStockNotifyConfig();
+
+    const lowAlerts = [];
+    const bot = {
+        botInfo: { username: "ShopBot" },
+        telegram: { async sendMessage() { return {}; } },
+    };
+
+    // Lượt 1: baseline = 7
+    await pollApiStockRestockOnce({
+        prisma: prismaStub,
+        bot,
+        fetchStockCounts: async () => new Map([["prod-api-1", 7]]),
+        getHiddenCategories: async () => new Set(["cat-hidden"]),
+        broadcastLowStock: async (_b, name, id, stock) => {
+            lowAlerts.push({ name, id, stock });
+            return { sentCount: 2, failCount: 0, total: 2 };
+        },
+    });
+    assert.equal(lowAlerts.length, 0);
+
+    // Lượt 2: giảm 7 -> 3 (< 5) -> gọi broadcastLowStock
+    const res = await pollApiStockRestockOnce({
+        prisma: prismaStub,
+        bot,
+        fetchStockCounts: async () => new Map([["prod-api-1", 3]]),
+        getHiddenCategories: async () => new Set(["cat-hidden"]),
+        broadcastLowStock: async (_b, name, id, stock) => {
+            lowAlerts.push({ name, id, stock });
+            return { sentCount: 2, failCount: 0, total: 2 };
+        },
+    });
+    assert.equal(res.lowStock.length, 1);
+    assert.deepEqual(lowAlerts, [{ name: "CHAT GPT PLUS API", id: "prod-api-1", stock: 3 }]);
+});
+
+test("broadcastLowStockNotify gửi đúng nội dung Sắp hết hàng, nút Mua ngay xanh / Sản phẩm khác primary và tôn trọng mute", async () => {
+    const sent = [];
+    const backupUsers = mockUsers.slice();
+    mockUsers.splice(
+        0,
+        mockUsers.length,
+        { telegramId: "1001", notifyMutedUntil: null, language: "vi" },
+        { telegramId: "1002", notifyMutedUntil: new Date(Date.now() + 60_000), language: "vi" },
+    );
+
+    const bot = {
+        botInfo: { username: "ShopBot" },
+        telegram: {
+            async sendMessage(chatId, text, extra) {
+                sent.push({ chatId, text, extra });
+                return { message_id: 1 };
+            },
+        },
+    };
+
+    try {
+        const res = await broadcastLowStockNotify(bot, "CHAT GPT PLUS GMAIL PIX W1H", "prod-pix-1", 3);
+        assert.equal(res.sentCount, 1);
+        assert.equal(res.skippedMuted, 1);
+        assert.equal(sent.length, 1);
+        assert.match(sent[0].text, /<b>Sắp hết hàng!<\/b>/);
+        assert.match(sent[0].text, /CHAT GPT PLUS GMAIL PIX W1H/);
+        assert.match(sent[0].text, /Chỉ còn <b>3<\/b> sản phẩm\./);
+        assert.match(sent[0].text, /Nhanh tay đặt trước khi hết nhé!/);
+
+        const kb = sent[0].extra.reply_markup.inline_keyboard;
+        assert.equal(kb[0][0].style, "success");
+        assert.equal(kb[0][0].callback_data, "product:prod-pix-1");
+        assert.match(kb[0][0].text, /Mua ngay/);
+        assert.equal(kb[1][0].style, "primary");
+        assert.equal(kb[1][0].callback_data, "LIST_PRODUCTS");
+        assert.match(kb[1][0].text, /Sản phẩm khác/);
+    } finally {
+        mockUsers.splice(0, mockUsers.length, ...backupUsers);
     }
 });

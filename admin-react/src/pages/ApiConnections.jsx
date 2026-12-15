@@ -77,6 +77,8 @@ export default function ApiConnections() {
   const notifyMinIncrease = notifyDraft.API_STOCK_NOTIFY_MIN_INCREASE ?? settings.API_STOCK_NOTIFY_MIN_INCREASE ?? "1";
   const notifyIntervalSec = notifyDraft.API_STOCK_NOTIFY_INTERVAL_SEC ?? settings.API_STOCK_NOTIFY_INTERVAL_SEC ?? "30";
   const notifyCooldownSec = notifyDraft.API_STOCK_NOTIFY_COOLDOWN_SEC ?? settings.API_STOCK_NOTIFY_COOLDOWN_SEC ?? "180";
+  const lowStockEnabled = (notifyDraft.LOW_STOCK_USER_NOTIFY_ENABLED ?? settings.LOW_STOCK_USER_NOTIFY_ENABLED ?? "true") !== "false";
+  const lowStockThreshold = notifyDraft.LOW_STOCK_USER_NOTIFY_THRESHOLD ?? settings.LOW_STOCK_USER_NOTIFY_THRESHOLD ?? "5";
 
   const notifyMut = useMutation({
     mutationFn: (patch) => api.updateSettings(patch),
@@ -409,6 +411,29 @@ export default function ApiConnections() {
               className="dev-input w-36 px-3 py-1.5 text-xs font-mono"
             />
           </div>
+          <div>
+            <label className="text-[11px] font-mono text-slate-400 block mb-1">BÁO KHÁCH KHI DƯỚI (SP)</label>
+            <input
+              type="number"
+              min="2"
+              max="1000"
+              value={lowStockThreshold}
+              onChange={(e) => setNotifyDraft((p) => ({ ...p, LOW_STOCK_USER_NOTIFY_THRESHOLD: e.target.value }))}
+              className="dev-input w-32 px-3 py-1.5 text-xs font-mono"
+            />
+          </div>
+          <label className="flex items-center gap-2 pb-1.5 text-xs font-mono text-slate-300 cursor-pointer select-none">
+            <input
+              type="checkbox"
+              checked={lowStockEnabled}
+              onChange={(e) => {
+                const next = e.target.checked ? "true" : "false";
+                setNotifyDraft((p) => ({ ...p, LOW_STOCK_USER_NOTIFY_ENABLED: next }));
+              }}
+              className="accent-amber-500"
+            />
+            BÁO SẮP HẾT HÀNG
+          </label>
           <button
             type="button"
             disabled={notifyMut.isPending}
@@ -416,6 +441,8 @@ export default function ApiConnections() {
               API_STOCK_NOTIFY_MIN_INCREASE: String(notifyMinIncrease || "1"),
               API_STOCK_NOTIFY_INTERVAL_SEC: String(notifyIntervalSec || "30"),
               API_STOCK_NOTIFY_COOLDOWN_SEC: String(notifyCooldownSec || "0"),
+              LOW_STOCK_USER_NOTIFY_ENABLED: lowStockEnabled ? "true" : "false",
+              LOW_STOCK_USER_NOTIFY_THRESHOLD: String(lowStockThreshold || "5"),
             })}
             className="flex items-center gap-1.5 px-3.5 py-1.5 bg-indigo-600 hover:bg-indigo-500 text-white rounded-md text-xs font-mono font-medium transition-colors disabled:opacity-50 cursor-pointer"
           >

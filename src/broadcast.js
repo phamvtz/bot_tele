@@ -369,6 +369,134 @@ export async function broadcastStockNotify(
     return { sentCount, failCount, skippedMuted, total: users.length };
 }
 
+const LOW_STOCK_BROADCAST_COPY = {
+    vi: {
+        title: "Sắp hết hàng!",
+        remaining: (n) => `Chỉ còn <b>${n}</b> sản phẩm.`,
+        cta: "Nhanh tay đặt trước khi hết nhé!",
+        buyNow: "Mua ngay",
+        otherProducts: "Sản phẩm khác",
+    },
+    en: {
+        title: "Running low on stock!",
+        remaining: (n) => `Only <b>${n}</b> left in stock.`,
+        cta: "Order now before it sells out!",
+        buyNow: "Buy now",
+        otherProducts: "Other products",
+    },
+    zh: {
+        title: "库存告急！",
+        remaining: (n) => `仅剩 <b>${n}</b> 件商品。`,
+        cta: "售完即止，赶快下单吧！",
+        buyNow: "立即购买",
+        otherProducts: "其他商品",
+    },
+};
+
+function lowStockBroadcastCopy(lang = "vi") {
+    return LOW_STOCK_BROADCAST_COPY[normalizeLangCode(lang)] || LOW_STOCK_BROADCAST_COPY.vi;
+}
+
+/**
+ * Gửi thông báo "Sắp hết hàng!" cho toàn bộ user khi sản phẩm giảm tồn kho xuống dưới ngưỡng.
+ */
+export async function broadcastLowStockNotify(bot, productName, productId, currentStock) {
+    const now = Date.now();
+    const [[menuIcons, menuIconIds, productTranslations], users] = await Promise.all([
+        Promise.all([
+            getMenuIcons().catch(() => ({})),
+            getMenuIconIds().catch(() => ({})),
+            getProductTranslations({ prisma }).catch(() => ({})),
+        ]),
+        prisma.user.findMany({
+            where: { isBlocked: false },
+            select: { telegramId: true, notifyMutedUntil: true, language: true },
+        }),
+    ]);
+
+    const payloadByLang = new Map();
+    const buildPayloadForLang = (rawLang) => {
+        const normLang = normalizeLangCode(rawLang);
+        if (payloadByLang.has(normLang)) return payloadByLang.get(normLang);
+
+        const copy = lowStockBroadcastCopy(normLang);
+        const localizedName = resolveProductCopy(
+            { id: productId, name: productName },
+            normLang,
+            productTranslations,
+        ).name || productName;
+        const safeName = escapeHtml(localizedName);
+
+        const text = `${broadcastIcon("LOW_STOCK_TITLE", menuIcons, menuIconIds)} <b>${copy.title}</b>\n\n`
+            + `${broadcastIcon("LOW_STOCK_PRODUCT", menuIcons, menuIconIds)} ${safeName}\n`
+            + `${broadcastIcon("LOW_STOCK_COUNT", menuIcons, menuIconIds)} ${copy.remaining(currentStock)}\n\n`
+            + `${copy.cta}`;
+
+        const replyMarkup = {
+            inline_keyboard: [
+                [{
+                    ...configuredActionButton("LIST_PRODUCTS", copy.buyNow, { callback_data: `product:${productId}` }, menuIcons, menuIconIds),
+                    style: "success",
+                }],
+                [{
+                    ...configuredActionButton("LOW_STOCK_OTHER", copy.otherProducts, { callback_data: "LIST_PRODUCTS" }, menuIcons, menuIconIds),
+                    style: "primary",
+                }],
+            ],
+        };
+        const built = { text, replyMarkup };
+        payloadByLang.set(normLang, built);
+        return built;
+    };
+
+    console.log(`[broadcastLowStockNotify] Bắt đầu gửi tới ${users.length} users — SP: ${productName} — còn: ${currentStock}`);
+
+    let sentCount = 0;
+    let failCount = 0;
+    let skippedMuted = 0;
+    let firstError = null;
+
+    for (const user of users) {
+        if (isOrderNotificationMuted(user.notifyMutedUntil, now)) {
+            skippedMuted++;
+            continue;
+        }
+        const payload = buildPayloadForLang(user.language);
+        try {
+            await bot.telegram.sendMessage(user.telegramId, payload.text, {
+                parse_mode: "HTML",
+                reply_markup: payload.replyMarkup,
+            });
+            sentCount++;
+            await sleep(50);
+        } catch (error) {
+            if (!firstError) firstError = error;
+            if (error.code === 429) {
+                const retryAfter = (error.parameters?.retry_after || 5) * 1000;
+                await sleep(retryAfter);
+                try {
+                    await bot.telegram.sendMessage(user.telegramId, payload.text, {
+                        parse_mode: "HTML",
+                        reply_markup: payload.replyMarkup,
+                    });
+                    sentCount++;
+                } catch (_) { failCount++; }
+                continue;
+            }
+            if (error.code === 403) {
+                await prisma.user.update({
+                    where: { telegramId: user.telegramId },
+                    data: { isBlocked: true },
+                }).catch(() => {});
+            }
+            failCount++;
+        }
+    }
+
+    console.log(`[broadcastLowStockNotify] Xong: sent=${sentCount} fail=${failCount} muted=${skippedMuted}${firstError ? ` firstError=${firstError.message}` : ""}`);
+    return { sentCount, failCount, skippedMuted, total: users.length };
+}
+
 /**
  * Che tên người mua để bảo vệ riêng tư: nguyenhuy -> ngu***.
  */

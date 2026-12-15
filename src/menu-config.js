@@ -204,6 +204,10 @@ export const ICON_GROUPS = [
             { key: "RESTOCK_PRODUCT", label: "Bổ sung kho · Sản phẩm (khách)", icon: "📦" },
             { key: "RESTOCK_ADDED", label: "Bổ sung kho · Thêm dòng (khách)", icon: "➕" },
             { key: "RESTOCK_TOTAL", label: "Bổ sung kho · Tồn kho (khách)", icon: "↗️" },
+            { key: "LOW_STOCK_TITLE", label: "Sắp hết hàng · Tiêu đề (khách)", icon: "🔥" },
+            { key: "LOW_STOCK_PRODUCT", label: "Sắp hết hàng · Sản phẩm (khách)", icon: "🎁" },
+            { key: "LOW_STOCK_COUNT", label: "Sắp hết hàng · Số lượng còn (khách)", icon: "⏳" },
+            { key: "LOW_STOCK_OTHER", label: "Sắp hết hàng · Nút sản phẩm khác", icon: "👀" },
         ],
     },
     {

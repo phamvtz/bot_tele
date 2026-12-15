@@ -8,7 +8,7 @@ import { adminAuth } from "./middleware/adminAuth.js";
 import { SECRET_SETTING_KEYS, isSecretSettingKey, isMaskedOrEmptySecretValue, maskSettingsForClient, maskProviderForClient, mergeProviderUpdate } from "./settings-mask.js";
 import { getCryptoPayMe, getCryptoPayConfig, USD_STABLE_ASSETS } from "./payment/cryptopay.js";
 import { reconcileBankTransactions } from "./bank-reconcile.js";
-import { autoEnableOnStock, invalidateStockCache } from "./inventory.js";
+import { autoEnableOnStock, invalidateStockCache, resetLowStockUserNotified } from "./inventory.js";
 import { sendBroadcast, sendVipBroadcast, getBroadcastHistory, broadcastStockNotify } from "./broadcast.js";
 import { exportOrdersCSV, exportRevenueCSV, exportUsersCSV } from "./export.js";
 import { fetchBankHistory, getBankHistoryConfig } from "./bank-history.js";
@@ -23,10 +23,13 @@ import {
     DEFAULT_API_STOCK_NOTIFY_INTERVAL_SEC,
     DEFAULT_API_STOCK_NOTIFY_MIN_INCREASE,
     DEFAULT_API_STOCK_NOTIFY_COOLDOWN_SEC,
+    DEFAULT_LOW_STOCK_USER_THRESHOLD,
     MIN_API_STOCK_NOTIFY_INTERVAL_SEC,
     MAX_API_STOCK_NOTIFY_INTERVAL_SEC,
     MIN_API_STOCK_NOTIFY_COOLDOWN_SEC,
     MAX_API_STOCK_NOTIFY_COOLDOWN_SEC,
+    MIN_LOW_STOCK_USER_THRESHOLD,
+    MAX_LOW_STOCK_USER_THRESHOLD,
     invalidateApiStockNotifyConfig,
     getApiStockRestockStatus,
     notifyImportedApiProducts,
@@ -2137,6 +2140,8 @@ router.get("/settings", async (req, res) => {
             API_STOCK_NOTIFY_MIN_INCREASE: process.env.API_STOCK_NOTIFY_MIN_INCREASE || String(DEFAULT_API_STOCK_NOTIFY_MIN_INCREASE),
             API_STOCK_NOTIFY_INTERVAL_SEC: process.env.API_STOCK_NOTIFY_INTERVAL_SEC || String(DEFAULT_API_STOCK_NOTIFY_INTERVAL_SEC),
             API_STOCK_NOTIFY_COOLDOWN_SEC: process.env.API_STOCK_NOTIFY_COOLDOWN_SEC || String(DEFAULT_API_STOCK_NOTIFY_COOLDOWN_SEC),
+            LOW_STOCK_USER_NOTIFY_ENABLED: process.env.LOW_STOCK_USER_NOTIFY_ENABLED || "true",
+            LOW_STOCK_USER_NOTIFY_THRESHOLD: process.env.LOW_STOCK_USER_NOTIFY_THRESHOLD || String(DEFAULT_LOW_STOCK_USER_THRESHOLD),
         };
         const settings = { ...envDefaults, ...dbSettings };
         if (!("ORDER_BOT_BROADCAST_ENABLED" in dbSettings) && "NEW_ORDER_BROADCAST" in dbSettings) {
@@ -2351,6 +2356,16 @@ router.put("/settings", async (req, res) => {
             }
             updates.API_STOCK_NOTIFY_COOLDOWN_SEC = String(sec);
         }
+        if ("LOW_STOCK_USER_NOTIFY_ENABLED" in updates) {
+            updates.LOW_STOCK_USER_NOTIFY_ENABLED = String(updates.LOW_STOCK_USER_NOTIFY_ENABLED).trim().toLowerCase() === "false" ? "false" : "true";
+        }
+        if ("LOW_STOCK_USER_NOTIFY_THRESHOLD" in updates) {
+            const threshold = Math.floor(Number(updates.LOW_STOCK_USER_NOTIFY_THRESHOLD));
+            if (!Number.isFinite(threshold) || threshold < MIN_LOW_STOCK_USER_THRESHOLD || threshold > MAX_LOW_STOCK_USER_THRESHOLD) {
+                return res.status(400).json({ error: `Ngưỡng báo sắp hết hàng phải từ ${MIN_LOW_STOCK_USER_THRESHOLD} đến ${MAX_LOW_STOCK_USER_THRESHOLD}` });
+            }
+            updates.LOW_STOCK_USER_NOTIFY_THRESHOLD = String(threshold);
+        }
         await Promise.all(
             Object.entries(updates).map(([key, value]) =>
                 prisma.setting.upsert({ where: { key }, update: { value: String(value) }, create: { key, value: String(value) } })
@@ -2361,7 +2376,7 @@ router.put("/settings", async (req, res) => {
         const touchedMenu = "menu_buttons" in updates || "menu_button_ids" in updates || "menu_button_styles" in updates
             || Object.keys(updates).some((k) => k.startsWith("BTN_"));
         if (touchedMenu) invalidateMenuCache();
-        if (["API_STOCK_NOTIFY_ENABLED", "API_STOCK_NOTIFY_MIN_INCREASE", "API_STOCK_NOTIFY_INTERVAL_SEC", "API_STOCK_NOTIFY_COOLDOWN_SEC"].some((k) => k in updates)) {
+        if (["API_STOCK_NOTIFY_ENABLED", "API_STOCK_NOTIFY_MIN_INCREASE", "API_STOCK_NOTIFY_INTERVAL_SEC", "API_STOCK_NOTIFY_COOLDOWN_SEC", "LOW_STOCK_USER_NOTIFY_ENABLED", "LOW_STOCK_USER_NOTIFY_THRESHOLD"].some((k) => k in updates)) {
             invalidateApiStockNotifyConfig();
         }
         // Invalidate shop-config cache nếu có thay đổi key liên quan
@@ -2961,6 +2976,7 @@ router.post("/stock-items/bulk", async (req, res) => {
         await autoEnableOnStock(productId);
         const product = await prisma.product.findUnique({ where: { id: productId }, select: { name: true, imageFileId: true, imageUrl: true } });
         const currentStock = await prisma.stockItem.count({ where: { productId, isSold: false } });
+        resetLowStockUserNotified(productId, currentStock).catch(() => {});
         await notifyAdminsStockImported({ product, productId, count: result.count, unitLabel: "mục", currentStock });
         if (_bot) {
             broadcastStockNotify(_bot, product?.name || productId, productId, result.count, currentStock, product?.imageFileId || product?.imageUrl || null)
@@ -2989,6 +3005,7 @@ router.post("/stock-items/bulk-items", async (req, res) => {
         await autoEnableOnStock(productId);
         const product = await prisma.product.findUnique({ where: { id: productId }, select: { name: true, imageFileId: true, imageUrl: true } });
         const currentStock = await prisma.stockItem.count({ where: { productId, isSold: false } });
+        resetLowStockUserNotified(productId, currentStock).catch(() => {});
         await notifyAdminsStockImported({ product, productId, count: result.count, unitLabel: "file", currentStock });
         if (_bot) {
             broadcastStockNotify(_bot, product?.name || productId, productId, result.count, currentStock, product?.imageFileId || product?.imageUrl || null)

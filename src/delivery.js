@@ -883,7 +883,7 @@ export async function deliverOrder({
             ? ["addSpending", addSpending(order.userId, order.finalAmount)]
             : null,
         product.deliveryMode === "STOCK_LINES"
-            ? ["checkStock", checkStock({ telegram }, product.id)]
+            ? ["checkStock", checkStock({ telegram }, product.id, { notifyUsers: true })]
             : null,
         !result?.skipped
             ? ["notifyOrderChannel", notifyOrderChannel({ telegram, order, product, user })]
