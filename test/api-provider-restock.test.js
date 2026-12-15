@@ -948,3 +948,46 @@ test("broadcastLowStockNotify gửi đúng nội dung Sắp hết hàng, nút Mu
         mockUsers.splice(0, mockUsers.length, ...backupUsers);
     }
 });
+
+test("broadcastStockNotify hiển thị dòng giá đa ngôn ngữ khi price > 0 và bỏ qua khi không có giá", async () => {
+    const backupUsers = mockUsers.slice();
+    mockUsers.splice(
+        0,
+        mockUsers.length,
+        { telegramId: "2001", notifyMutedUntil: null, language: "vi" },
+        { telegramId: "2002", notifyMutedUntil: null, language: "en" },
+        { telegramId: "2003", notifyMutedUntil: null, language: "zh" },
+    );
+
+    const sent = [];
+    const bot = {
+        botInfo: { username: "ShopBot" },
+        telegram: {
+            async sendMessage(chatId, text, extra) {
+                sent.push({ chatId, text, extra });
+                return { message_id: 1 };
+            },
+        },
+    };
+
+    try {
+        await broadcastStockNotify(bot, "Gemini AI Plus 12M", "prod-price-1", 3, 3, null, {
+            price: 45000,
+            currency: "VND",
+        });
+        assert.equal(sent.length, 3);
+        assert.match(sent[0].text, /Giá: <b>.*45\.000đ.*<\/b>/);
+        assert.match(sent[1].text, /Price: <b>.*<\/b>/);
+        assert.match(sent[2].text, /价格：\s*<b>.*<\/b>/);
+
+        sent.length = 0;
+        await broadcastStockNotify(bot, "Gemini AI Plus 12M", "prod-no-price", 3, 3, null, {
+            price: 0,
+            currency: "VND",
+        });
+        assert.equal(sent.length, 3);
+        assert.doesNotMatch(sent[0].text, /Giá:/);
+    } finally {
+        mockUsers.splice(0, mockUsers.length, ...backupUsers);
+    }
+});

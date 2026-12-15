@@ -329,6 +329,8 @@ export async function pollApiStockRestockOnce({
             select: {
                 id: true,
                 name: true,
+                price: true,
+                currency: true,
                 categoryId: true,
                 deliveryMode: true,
                 payload: true,
@@ -479,7 +481,13 @@ export async function pollApiStockRestockOnce({
                 targetItem.addedCount,
                 targetItem.currentStock,
                 targetItem.product.imageFileId || targetItem.product.imageUrl || null,
-                { unitLabel: "", showPlus: true },
+                {
+                    unitLabel: "",
+                    showPlus: true,
+                    ...(Number(targetItem.product.price) > 0
+                        ? { price: Number(targetItem.product.price), currency: targetItem.product.currency || "VND" }
+                        : {}),
+                },
             ).catch((e) => console.error("[api-restock] broadcastStockNotify error:", e.message));
 
             if (typeof enqueueBroadcast === "function") {
@@ -721,7 +729,13 @@ export async function notifyImportedApiProducts({
                 targetItem.addedCount,
                 targetItem.currentStock,
                 targetItem.product.imageFileId || targetItem.product.imageUrl || null,
-                { unitLabel: "", showPlus: true },
+                {
+                    unitLabel: "",
+                    showPlus: true,
+                    ...(Number(targetItem.product.price) > 0
+                        ? { price: Number(targetItem.product.price), currency: targetItem.product.currency || "VND" }
+                        : {}),
+                },
             ).catch((e) => console.error("[api-restock] broadcastStockNotify error:", e.message));
 
             if (typeof effectiveEnqueue === "function") {

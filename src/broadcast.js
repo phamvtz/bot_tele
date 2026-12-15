@@ -215,6 +215,7 @@ function configuredActionButton(action, label, target, icons = null, iconIds = n
 const STOCK_BROADCAST_COPY = {
     vi: {
         title: "Kho hàng vừa được bổ sung!",
+        price: "Giá:",
         added: "Thêm:",
         currentStock: "Tồn kho hiện tại:",
         buyNow: "Mua ngay",
@@ -222,6 +223,7 @@ const STOCK_BROADCAST_COPY = {
     },
     en: {
         title: "Stock just replenished!",
+        price: "Price:",
         added: "Added:",
         currentStock: "In stock:",
         buyNow: "Buy now",
@@ -229,6 +231,7 @@ const STOCK_BROADCAST_COPY = {
     },
     zh: {
         title: "库存已补充！",
+        price: "价格：",
         added: "新增：",
         currentStock: "当前库存：",
         buyNow: "立即购买",
@@ -247,7 +250,7 @@ export async function broadcastStockNotify(
     addedCount,
     currentStock,
     imageSource = null,
-    { unitLabel = "dòng", showPlus = false } = {},
+    { unitLabel = "dòng", showPlus = false, price = null, currency = "VND" } = {},
 ) {
     let botUsername = bot.botInfo?.username || process.env.TELEGRAM_BOT_USERNAME || "";
     if (!botUsername) {
@@ -255,18 +258,30 @@ export async function broadcastStockNotify(
     }
     const shopUrl = botUsername ? `https://t.me/${botUsername}?start=product_${productId}` : null;
 
+    const hasExplicitPrice = price !== null && price !== undefined && Number.isFinite(Number(price));
     const now = Date.now();
-    const [[menuIcons, menuIconIds, productTranslations], users] = await Promise.all([
+    const [[menuIcons, menuIconIds, productTranslations, dbProduct], users] = await Promise.all([
         Promise.all([
             getMenuIcons().catch(() => ({})),
             getMenuIconIds().catch(() => ({})),
             getProductTranslations({ prisma }).catch(() => ({})),
+            !hasExplicitPrice && productId && prisma?.product?.findUnique
+                ? prisma.product.findUnique({ where: { id: productId }, select: { price: true, currency: true } }).catch(() => null)
+                : Promise.resolve(null),
         ]),
         prisma.user.findMany({
             where: { isBlocked: false },
             select: { telegramId: true, notifyMutedUntil: true, language: true },
         }),
     ]);
+
+    const effectivePrice = hasExplicitPrice
+        ? Number(price)
+        : (Number.isFinite(Number(dbProduct?.price)) ? Number(dbProduct.price) : 0);
+    const effectiveCurrency = hasExplicitPrice
+        ? (currency || "VND")
+        : (dbProduct?.currency || currency || "VND");
+    const rate = liveUsdVndRate();
 
     const addedValue = showPlus ? `+${addedCount}` : `${addedCount}`;
     const addedSuffix = unitLabel ? ` ${escapeHtml(unitLabel)}` : "";
@@ -282,11 +297,15 @@ export async function broadcastStockNotify(
             productTranslations,
         ).name || productName;
         const safeName = escapeHtml(localizedName);
+        const priceLine = effectivePrice > 0
+            ? `${broadcastIcon("BC_PRICE", menuIcons, menuIconIds)} ${copy.price} <b>${escapeHtml(formatUsdPrimary(effectivePrice, effectiveCurrency, { lang: normLang, rate }))}</b>\n`
+            : "";
 
         // Dùng bộ key riêng nhóm "Nhập kho" + broadcastIcon để render cả custom emoji (<tg-emoji>)
         // lẫn emoji thường khi CUSTOM_EMOJI_ICONS bật.
         const text = `${broadcastIcon("RESTOCK_TITLE", menuIcons, menuIconIds)} <b>${copy.title}</b>\n\n`
             + `${broadcastIcon("RESTOCK_PRODUCT", menuIcons, menuIconIds)} <b>${safeName}</b>\n`
+            + priceLine
             + `${broadcastIcon("RESTOCK_ADDED", menuIcons, menuIconIds)} ${copy.added} <b>${addedValue}</b>${addedSuffix}\n`
             + `${broadcastIcon("RESTOCK_TOTAL", menuIcons, menuIconIds)} ${copy.currentStock} <b>${currentStock}</b>`;
 

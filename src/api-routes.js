@@ -2974,12 +2974,20 @@ router.post("/stock-items/bulk", async (req, res) => {
         });
         invalidateStockCache(productId);
         await autoEnableOnStock(productId);
-        const product = await prisma.product.findUnique({ where: { id: productId }, select: { name: true, imageFileId: true, imageUrl: true } });
+        const product = await prisma.product.findUnique({ where: { id: productId }, select: { name: true, price: true, currency: true, imageFileId: true, imageUrl: true } });
         const currentStock = await prisma.stockItem.count({ where: { productId, isSold: false } });
         resetLowStockUserNotified(productId, currentStock).catch(() => {});
         await notifyAdminsStockImported({ product, productId, count: result.count, unitLabel: "mục", currentStock });
         if (_bot) {
-            broadcastStockNotify(_bot, product?.name || productId, productId, result.count, currentStock, product?.imageFileId || product?.imageUrl || null)
+            broadcastStockNotify(
+                _bot,
+                product?.name || productId,
+                productId,
+                result.count,
+                currentStock,
+                product?.imageFileId || product?.imageUrl || null,
+                Number(product?.price) > 0 ? { price: Number(product.price), currency: product.currency || "VND" } : undefined,
+            )
                 .catch((e) => console.error("broadcastStockNotify error:", e.message));
         }
         logAction("web-admin", "BULK_ADD_STOCK", productId, { count: result.count });
@@ -3003,12 +3011,20 @@ router.post("/stock-items/bulk-items", async (req, res) => {
         });
         invalidateStockCache(productId);
         await autoEnableOnStock(productId);
-        const product = await prisma.product.findUnique({ where: { id: productId }, select: { name: true, imageFileId: true, imageUrl: true } });
+        const product = await prisma.product.findUnique({ where: { id: productId }, select: { name: true, price: true, currency: true, imageFileId: true, imageUrl: true } });
         const currentStock = await prisma.stockItem.count({ where: { productId, isSold: false } });
         resetLowStockUserNotified(productId, currentStock).catch(() => {});
         await notifyAdminsStockImported({ product, productId, count: result.count, unitLabel: "file", currentStock });
         if (_bot) {
-            broadcastStockNotify(_bot, product?.name || productId, productId, result.count, currentStock, product?.imageFileId || product?.imageUrl || null)
+            broadcastStockNotify(
+                _bot,
+                product?.name || productId,
+                productId,
+                result.count,
+                currentStock,
+                product?.imageFileId || product?.imageUrl || null,
+                Number(product?.price) > 0 ? { price: Number(product.price), currency: product.currency || "VND" } : undefined,
+            )
                 .catch((e) => console.error("broadcastStockNotify error:", e.message));
         }
         logAction("web-admin", "BULK_ADD_STOCK_FILES", productId, { count: result.count });
