@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from "react";
+import { useQuery } from "@tanstack/react-query";
 import { tmaFetch } from "../lib/api.js";
 import { formatVnd, formatUsd, formatDateTime } from "../lib/format.js";
 import { hapticImpact, hapticNotify } from "../lib/telegram.js";
@@ -11,8 +12,6 @@ export default function WalletPage({
   onGiftKeyReceived,
   onBalanceChanged,
 }) {
-  const [walletData, setWalletData] = useState(null);
-  const [loading, setLoading] = useState(true);
   const [depositTab, setDepositTab] = useState("vietqr");
   const [amountVnd, setAmountVnd] = useState("100000");
   const [amountUsdt, setAmountUsdt] = useState("5");
@@ -24,22 +23,16 @@ export default function WalletPage({
 
   const { showToast } = useToast();
 
-  const loadWallet = async () => {
-    setLoading(true);
-    try {
-      const res = await tmaFetch("/wallet");
-      setWalletData(res);
-      onBalanceChanged?.(res.balanceVnd);
-    } catch (err) {
-      showToast(err.message, "error");
-    } finally {
-      setLoading(false);
-    }
-  };
+  const { data: walletData, isLoading: loading, refetch: loadWallet } = useQuery({
+    queryKey: ["tma-wallet"],
+    queryFn: () => tmaFetch("/wallet"),
+  });
 
   useEffect(() => {
-    loadWallet();
-  }, []);
+    if (typeof walletData?.balanceVnd === "number") {
+      onBalanceChanged?.(walletData.balanceVnd);
+    }
+  }, [walletData?.balanceVnd, onBalanceChanged]);
 
   useEffect(() => {
     if (initialSuggestedVnd >= 10000) {

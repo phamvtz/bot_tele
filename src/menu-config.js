@@ -481,8 +481,7 @@ export const DEFAULT_MENU_BUTTON_STYLES = {
 let _cache = null;
 let _cacheIds = null;
 let _cacheStyles = null;
-let _cacheWelcome = null;
-let _cacheShopName = null;
+let _cacheWelcome = undefined;
 
 export async function getMenuIcons() {
     if (_cache) return _cache;
@@ -554,7 +553,7 @@ export function getMenuButtonStylesSync() {
 }
 
 export async function getWelcomeGreeting() {
-    if (_cacheWelcome !== null) return _cacheWelcome;
+    if (_cacheWelcome !== undefined) return _cacheWelcome;
     try {
         const row = await prisma.setting.findUnique({ where: { key: "WELCOME_GREETING" } });
         _cacheWelcome = row?.value ?? null;
@@ -565,7 +564,7 @@ export async function getWelcomeGreeting() {
 }
 
 export function getWelcomeGreetingSync() {
-    return _cacheWelcome;
+    return _cacheWelcome ?? null;
 }
 
 export async function setWelcomeGreeting(text) {
@@ -686,8 +685,7 @@ export function invalidateMenuCache() {
     _cache = null;
     _cacheIds = null;
     _cacheStyles = null;
-    _cacheWelcome = null;
-    _cacheShopName = null;
+    _cacheWelcome = undefined;
     _displayCache = null;
     // KHÔNG gán `_cacheHidden = null` rồi bỏ đó: không có ai nạp lại (getHidden
     // MenuActions chỉ được gọi lúc boot), mà cache nguội thì isMenuActionVisible

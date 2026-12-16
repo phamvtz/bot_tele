@@ -165,9 +165,28 @@ export async function recordSendMeasurement({ sentCount = 0, elapsedMs = 0 } = {
  * kiểm tra xem ưu đãi có thật không.
  */
 const OFFER_CACHE_TTL = 30_000;
+const OFFER_CACHE_MAX = 10_000;
 const ANY_ACTIVE_TTL = 30_000;
 const _offerCache = new Map();
 let _anyActiveOfferCache = null;
+
+function setOfferCache(key, entry) {
+    if (_offerCache.has(key)) {
+        _offerCache.delete(key);
+    } else if (_offerCache.size >= OFFER_CACHE_MAX) {
+        const oldestKey = _offerCache.keys().next().value;
+        if (oldestKey !== undefined) _offerCache.delete(oldestKey);
+    }
+    _offerCache.set(key, entry);
+}
+
+setInterval(() => {
+    if (!_offerCache.size) return;
+    const now = Date.now();
+    for (const [key, hit] of _offerCache.entries()) {
+        if (!isOfferCacheHit(hit, now)) _offerCache.delete(key);
+    }
+}, 2 * 60_000).unref?.();
 
 function offerCacheKey(tg, pid, profileId = null) {
     return profileId !== null && profileId !== undefined ? `${tg}:${pid}:${profileId}` : `${tg}:${pid}`;
@@ -249,7 +268,6 @@ export async function getActiveFlashOffer(telegramId, productId, { now = Date.no
     if (!fresh && isOfferCacheHit(hit, now)) return hit.value;
 
     if (!fresh && !(await hasAnyActiveFlashOffer(now))) {
-        _offerCache.set(cacheKey, { value: null, ts: now });
         return null;
     }
 
@@ -289,7 +307,7 @@ export async function getActiveFlashOffer(telegramId, productId, { now = Date.no
 
     // Cache cả giá trị null: phần lớn khách KHÔNG có ưu đãi, và nếu không cache bản
     // rỗng thì mỗi lần họ mở một màn sản phẩm lại tốn hai query vô ích.
-    _offerCache.set(cacheKey, { value, ts: now });
+    setOfferCache(cacheKey, { value, ts: now });
     return value;
 }
 
@@ -325,7 +343,6 @@ export async function getActiveFlashOffers(telegramId, productIds, { now = Date.
 
     if (!(await hasAnyActiveFlashOffer(now))) {
         for (const pid of missing) {
-            _offerCache.set(offerCacheKey(tg, pid, null), { value: null, ts: now });
             out.set(pid, null);
         }
         return out;
@@ -357,7 +374,7 @@ export async function getActiveFlashOffers(telegramId, productIds, { now = Date.
 
     for (const pid of missing) {
         const value = byProduct.get(pid) || null;
-        _offerCache.set(offerCacheKey(tg, pid, null), { value, ts: now });
+        setOfferCache(offerCacheKey(tg, pid, null), { value, ts: now });
         out.set(pid, value);
     }
     return out;
@@ -512,6 +529,7 @@ export async function createFlashSale({
             guideText: guideText ? String(guideText).trim() : null,
         },
     });
+    _workerHasActiveWork = true;
     return sale;
 }
 
@@ -1391,6 +1409,8 @@ export async function maybeOpenSale(saleId, { now = Date.now(), botLike = null, 
  *  2. đợt đang gửi mà không process nào giữ lease → tiếp tục gửi (resume sau deploy)
  *  3. đợt OPEN đã đủ suất nhưng chưa kịp FULL (lỗi đâu đó) → FULL
  */
+let _workerHasActiveWork = true;
+
 export async function flashSaleTick(botLike, { now = Date.now() } = {}) {
     const opened = [];
     const resumed = [];
@@ -1406,15 +1426,6 @@ export async function flashSaleTick(botLike, { now = Date.now() } = {}) {
             if (await maybeOpenSale(sale.id, { now, botLike })) { opened.push(sale.id); continue; }
             if (sale.status === FLASH_STATUS.OPENING) continue;
             if (_liveSends.has(String(sale.id))) continue;
-            // Chưa gửi xong và không ai đang gửi → giành lease rồi gửi tiếp.
-            // `runFlashSaleSend` tự giành lease nên ở đây không cần kiểm tra trước.
-            //
-            // `now` của tick là MỘT CON SỐ còn `runFlashSaleSend` nhận một HÀM (nó gọi
-            // `now()` nhiều lần trong một vòng chạy hàng phút, để lease và mốc thời gian
-            // luôn tươi). Truyền số thẳng vào là `TypeError: now is not a function` —
-            // và vì lỗi bị `.catch()` bên dưới nuốt rồi log, vòng resume sẽ KHÔNG BAO
-            // GIỜ chạy: mỗi 5 giây log một dòng "resume failed" và đợt kẹt ở SENDING
-            // vĩnh viễn. Đây chính là cơ chế resume của §3 nên nó phải có test.
             const result = runFlashSaleSend(botLike, sale.id, { now: nowFn });
             resumed.push(sale.id);
             result.catch((err) => console.error(`[flash-sale] resume ${sale.id} failed:`, err?.message));
@@ -1425,14 +1436,15 @@ export async function flashSaleTick(botLike, { now = Date.now() } = {}) {
 
         // Nhánh 3: chốt FULL nếu đếm đã đủ (bảo hiểm, không phải đường chính).
         const coll = await saleCollection();
-        await coll.updateMany(
+        const fullRes = await coll.updateMany(
             {
                 status: FLASH_STATUS.OPEN,
                 maxSlots: { $gt: 0 },
                 $expr: { $gte: [{ $ifNull: ["$acceptedCount", 0] }, "$maxSlots"] },
             },
             { $set: { status: FLASH_STATUS.FULL, fullAt: new Date(now) } },
-        ).catch(() => {});
+        ).catch(() => null);
+        _workerHasActiveWork = sending.length > 0 || (Number(fullRes?.modifiedCount) > 0) || _liveSends.size > 0;
     } catch (err) {
         console.error("[flash-sale] tick failed:", err?.message);
     }
@@ -1456,11 +1468,16 @@ export async function flashSaleTick(botLike, { now = Date.now() } = {}) {
 export function startFlashSaleWorker(botLike, { intervalMs = 5000 } = {}) {
     let timer = null;
     let running = false;
+    let idleSkips = 0;
+    const canThrottleIdle = Number(intervalMs) >= 5000;
 
     const tick = async () => {
-        // `running` chỉ chặn chồng lấn TRONG một process. Hai process khác nhau thì
-        // lease trong DB mới là thứ quyết định (xem acquireSendLease).
         if (running) return;
+        if (canThrottleIdle && !_workerHasActiveWork && idleSkips < 3) {
+            idleSkips += 1;
+            return;
+        }
+        idleSkips = 0;
         running = true;
         try {
             await flashSaleTick(botLike);

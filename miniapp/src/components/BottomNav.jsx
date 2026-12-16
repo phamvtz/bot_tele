@@ -15,7 +15,7 @@ export default function BottomNav({ activeTab, onChange, lang = "vi", pendingOrd
   return (
     <nav
       aria-label="Điều hướng chính"
-      className="fixed bottom-0 inset-x-0 z-40 bg-bg/85 backdrop-blur-2xl border-t border-white/[0.07]"
+      className="fixed bottom-0 inset-x-0 z-40 bg-bg/95 backdrop-blur-md border-t border-white/[0.07]"
       style={{ paddingBottom: "var(--safe-bottom, 0px)" }}
     >
       <div className="max-w-lg mx-auto grid grid-cols-5 px-2 h-16">

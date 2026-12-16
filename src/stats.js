@@ -31,20 +31,17 @@ export async function getStats(period = "today") {
         ? { status: "DELIVERED", createdAt: { gte: startDate } }
         : { status: "DELIVERED" };
 
-    const orders = await prisma.order.findMany({ where });
+    const [orderAgg, totalProducts, activeProducts, totalUsers, newUsers, totalStock] = await Promise.all([
+        prisma.order.aggregate({ where, _sum: { finalAmount: true }, _count: true }),
+        prisma.product.count(),
+        prisma.product.count({ where: { isActive: true } }),
+        prisma.user.count(),
+        startDate ? prisma.user.count({ where: { createdAt: { gte: startDate } } }) : Promise.resolve(null),
+        prisma.stockItem.count({ where: { isSold: false } }),
+    ]);
 
-    const revenue = orders.reduce((sum, o) => sum + o.finalAmount, 0);
-    const orderCount = orders.length;
-
-    const totalProducts = await prisma.product.count();
-    const activeProducts = await prisma.product.count({ where: { isActive: true } });
-
-    const totalUsers = await prisma.user.count();
-    const newUsers = startDate
-        ? await prisma.user.count({ where: { createdAt: { gte: startDate } } })
-        : totalUsers;
-
-    const totalStock = await prisma.stockItem.count({ where: { isSold: false } });
+    const revenue = Number(orderAgg?._sum?.finalAmount) || 0;
+    const orderCount = Number(orderAgg?._count) || 0;
 
     return {
         period,
@@ -54,7 +51,7 @@ export async function getStats(period = "today") {
         totalProducts,
         activeProducts,
         totalUsers,
-        newUsers,
+        newUsers: startDate ? newUsers : totalUsers,
         totalStock,
     };
 }
@@ -75,46 +72,42 @@ export async function getTopProducts(limit = 5, period = null) {
         ...(startDate && { createdAt: { gte: startDate } }),
     };
 
-    const orders = await prisma.order.findMany({
-        where,
-        include: { product: true },
+    const grouped = await prisma.order.groupBy({
+        by: ["productId"],
+        where: { ...where, productId: { not: null } },
+        _sum: { quantity: true, finalAmount: true },
+        orderBy: { _sum: { quantity: "desc" } },
+        take: limit,
     });
+    const pids = grouped.map((g) => g.productId).filter(Boolean);
+    const products = pids.length
+        ? await prisma.product.findMany({ where: { id: { in: pids } } })
+        : [];
+    const productById = new Map(products.map((p) => [String(p.id), p]));
 
-    // Group by product
-    const productStats = {};
-    for (const order of orders) {
-        const pid = order.productId;
-        if (!productStats[pid]) {
-            productStats[pid] = {
-                product: order.product,
-                quantity: 0,
-                revenue: 0,
-            };
-        }
-        productStats[pid].quantity += order.quantity;
-        productStats[pid].revenue += order.finalAmount;
-    }
-
-    // Sort by quantity
-    return Object.values(productStats)
-        .sort((a, b) => b.quantity - a.quantity)
-        .slice(0, limit);
+    return grouped.map((g) => ({
+        product: productById.get(String(g.productId)) || null,
+        quantity: Number(g._sum?.quantity) || 0,
+        revenue: Number(g._sum?.finalAmount) || 0,
+    }));
 }
 
 /**
  * Get revenue by day for chart
  */
-export async function getRevenueByDay(days = 7) {
+export async function getRevenueByDay(days = 7, preloadedOrders = null) {
     const now = new Date();
     const startDate = new Date(now);
     startDate.setDate(startDate.getDate() - (days - 1));
     startDate.setHours(0, 0, 0, 0);
 
-    // Single query for all days instead of N queries
-    const orders = await prisma.order.findMany({
-        where: { status: { in: ["PAID", "DELIVERED"] }, createdAt: { gte: startDate } },
-        select: { finalAmount: true, createdAt: true },
-    });
+    // Reuse preloaded rows if provided, otherwise run a single projected query
+    const orders = Array.isArray(preloadedOrders)
+        ? preloadedOrders.filter((o) => new Date(o.createdAt) >= startDate)
+        : await prisma.order.findMany({
+            where: { status: { in: ["PAID", "DELIVERED"] }, createdAt: { gte: startDate } },
+            select: { finalAmount: true, createdAt: true },
+        });
 
     // Build day buckets
     const buckets = new Map();

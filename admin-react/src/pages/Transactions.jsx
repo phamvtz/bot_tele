@@ -10,6 +10,7 @@ import EmptyState from "../components/EmptyState";
 import Modal from "../components/Modal";
 import { ToastContainer, useToast } from "../components/Toast";
 import { formatCurrency, formatDate, formatOrderCode } from "../utils/format";
+import { useDebouncedValue } from "../utils/useDebouncedValue";
 
 const TABS = [
   { value: "", label: "Tất cả" },
@@ -26,6 +27,7 @@ export default function Transactions() {
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(20);
   const [search, setSearch] = useState("");
+  const debouncedSearch = useDebouncedValue(search, 300);
   const [sortCol, setSortCol] = useState("createdAt");
   const [sortDir, setSortDir] = useState("desc");
   const [startDate, setStartDate] = useState("");
@@ -64,12 +66,12 @@ export default function Transactions() {
   }
 
   const { data, isLoading, refetch } = useQuery({
-    queryKey: ["transactions", tab, page, pageSize, search, sortCol, sortDir, startDate, endDate],
+    queryKey: ["transactions", tab, page, pageSize, debouncedSearch, sortCol, sortDir, startDate, endDate],
     queryFn: () => api.transactions({
       type: tab,
       page,
       limit: pageSize,
-      search,
+      search: debouncedSearch,
       sort: sortCol,
       order: sortDir,
       ...(startDate ? { startDate } : {}),
@@ -176,7 +178,7 @@ export default function Transactions() {
           <SearchBar
             placeholder="Tìm theo mã đơn, tên, chatId..."
             value={search}
-            onChange={setSearch}
+            onChange={(v) => { setSearch(v); setPage(1); }}
             onSearch={() => setPage(1)}
           />
         </div>

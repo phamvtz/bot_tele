@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createHmac } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import express from "express";
 import prisma from "../src/lib/prisma.js";
@@ -267,7 +267,11 @@ test("resolveDeveloperApiPayload trả kèm role & scopes và UI Quản lý Sell
     const distHtml = readFileSync(new URL("../miniapp/dist/index.html", import.meta.url), "utf8");
     const jsMatch = /src="\/app\/(assets\/[^"]+)"/.exec(distHtml);
     assert.ok(jsMatch);
-    const bundle = readFileSync(path.join(process.cwd(), "miniapp", "dist", jsMatch[1]), "utf8");
-    assert.match(bundle, /Quản lý Seller/);
-    assert.match(bundle, /\/api\/seller/);
+    const assetsDir = path.join(process.cwd(), "miniapp", "dist", "assets");
+    const allJsChunks = readdirSync(assetsDir)
+        .filter((f) => f.endsWith(".js"))
+        .map((f) => readFileSync(path.join(assetsDir, f), "utf8"))
+        .join("\n");
+    assert.match(allJsChunks, /Quản lý Seller/);
+    assert.match(allJsChunks, /\/api\/seller/);
 });

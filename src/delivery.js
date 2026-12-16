@@ -6,6 +6,7 @@ import { request as httpReq } from "node:http";
 import { checkStock, invalidateStockCache } from "./inventory.js";
 import { broadcastNewOrder, maskBuyerName } from "./broadcast.js";
 import { sendLog } from "./lib/logger.js";
+import { escapeHtml } from "./bot-ui/format.js";
 import { recordFlashSalePurchase } from "./flash-sale.js";
 import {
     buildProviderHeaders,
@@ -628,15 +629,6 @@ async function notifyAdmins({ telegram, order, product, user = null, result = nu
             } catch {}
         }
     }
-}
-
-function escapeHtml(value = "") {
-    return String(value)
-        .replace(/&/g, "&amp;")
-        .replace(/</g, "&lt;")
-        .replace(/>/g, "&gt;")
-        .replace(/"/g, "&quot;")
-        .replace(/'/g, "&#39;");
 }
 
 function splitPlainText(text, maxLength = 3500) {

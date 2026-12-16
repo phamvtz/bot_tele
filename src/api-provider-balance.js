@@ -13,6 +13,7 @@ import {
 } from "./api-provider.js";
 import { formatOrderCode } from "./order-code.js";
 import { iconOf } from "./menu-config.js";
+import { escapeHtml } from "./bot-ui/format.js";
 import { sendLog } from "./lib/logger.js";
 
 export const PROVIDER_WAIT_BALANCE_REASON = "PROVIDER_INSUFFICIENT_BALANCE";
@@ -26,15 +27,6 @@ export function getAdminIds() {
         .split(",")
         .map((id) => id.trim())
         .filter(Boolean);
-}
-
-function escapeHtml(value = "") {
-    return String(value)
-        .replace(/&/g, "&amp;")
-        .replace(/</g, "&lt;")
-        .replace(/>/g, "&gt;")
-        .replace(/"/g, "&quot;")
-        .replace(/'/g, "&#39;");
 }
 
 export function formatProviderAmount(amount, unit = "VND", creditPriceVnd = null) {

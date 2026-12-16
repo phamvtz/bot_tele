@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from "react";
+import React, { Suspense, lazy, useCallback, useEffect, useState } from "react";
 import {
   initTelegramApp,
   getRawInitData,
@@ -16,15 +16,24 @@ import {
 import { tr } from "./lib/i18n.js";
 import { ToastProvider, useToast } from "./components/Toast.jsx";
 import BottomNav from "./components/BottomNav.jsx";
-import ChannelGateSheet from "./components/ChannelGateSheet.jsx";
-import PaymentSheet from "./components/PaymentSheet.jsx";
-import DeliverySuccessModal from "./components/DeliverySuccessModal.jsx";
-import ProductDetailSheet from "./components/ProductDetailSheet.jsx";
 import ShopPage from "./pages/ShopPage.jsx";
-import ApiKeysPage from "./pages/ApiKeysPage.jsx";
-import WalletPage from "./pages/WalletPage.jsx";
-import OrdersPage from "./pages/OrdersPage.jsx";
-import ProfilePage from "./pages/ProfilePage.jsx";
+
+const ApiKeysPage = lazy(() => import("./pages/ApiKeysPage.jsx"));
+const WalletPage = lazy(() => import("./pages/WalletPage.jsx"));
+const OrdersPage = lazy(() => import("./pages/OrdersPage.jsx"));
+const ProfilePage = lazy(() => import("./pages/ProfilePage.jsx"));
+const ProductDetailSheet = lazy(() => import("./components/ProductDetailSheet.jsx"));
+const PaymentSheet = lazy(() => import("./components/PaymentSheet.jsx"));
+const DeliverySuccessModal = lazy(() => import("./components/DeliverySuccessModal.jsx"));
+const ChannelGateSheet = lazy(() => import("./components/ChannelGateSheet.jsx"));
+
+function TabFallback() {
+  return (
+    <div className="py-16 flex flex-col items-center justify-center gap-2.5">
+      <div className="w-5 h-5 rounded-full border-2 border-zinc-700 border-t-zinc-100 animate-spin" />
+    </div>
+  );
+}
 
 function MiniAppShell() {
   const [booting, setBooting] = useState(true);
@@ -241,116 +250,128 @@ function MiniAppShell() {
         />
       )}
 
-      {activeTab === "keys" && (
-        <ApiKeysPage
-          shop={shopMeta}
-          balanceVnd={balanceVnd}
-          initialSubTab={keysSubTab}
-          initialDevMode={devApiMode}
-          initialRenewKeyId={renewKeyId}
-          onKeyDelivered={(payload) => {
-            if (typeof payload.newBalance === "number") updateBalance(payload.newBalance);
-            setDeliveryModal(payload);
-          }}
-          onPendingPayment={(sess) => setPaymentSession(sess)}
-          onGoTopup={(shortfall) => {
-            setSuggestedTopupVnd(shortfall || 0);
-            setActiveTab("wallet");
-          }}
-        />
-      )}
+      <Suspense fallback={<TabFallback />}>
+        {activeTab === "keys" && (
+          <ApiKeysPage
+            shop={shopMeta}
+            balanceVnd={balanceVnd}
+            initialSubTab={keysSubTab}
+            initialDevMode={devApiMode}
+            initialRenewKeyId={renewKeyId}
+            onKeyDelivered={(payload) => {
+              if (typeof payload.newBalance === "number") updateBalance(payload.newBalance);
+              setDeliveryModal(payload);
+            }}
+            onPendingPayment={(sess) => setPaymentSession(sess)}
+            onGoTopup={(shortfall) => {
+              setSuggestedTopupVnd(shortfall || 0);
+              setActiveTab("wallet");
+            }}
+          />
+        )}
 
-      {activeTab === "wallet" && (
-        <WalletPage
-          shop={shopMeta}
-          initialSuggestedVnd={suggestedTopupVnd}
-          onBalanceChanged={updateBalance}
-          onPendingPayment={(sess) => setPaymentSession(sess)}
-          onGiftKeyReceived={(payload) => setDeliveryModal(payload)}
-        />
-      )}
+        {activeTab === "wallet" && (
+          <WalletPage
+            shop={shopMeta}
+            initialSuggestedVnd={suggestedTopupVnd}
+            onBalanceChanged={updateBalance}
+            onPendingPayment={(sess) => setPaymentSession(sess)}
+            onGiftKeyReceived={(payload) => setDeliveryModal(payload)}
+          />
+        )}
 
-      {activeTab === "orders" && (
-        <OrdersPage
-          onOpenDelivery={(payload) => setDeliveryModal(payload)}
-          onResumePayment={(sess) => setPaymentSession(sess)}
-        />
-      )}
+        {activeTab === "orders" && (
+          <OrdersPage
+            onOpenDelivery={(payload) => setDeliveryModal(payload)}
+            onResumePayment={(sess) => setPaymentSession(sess)}
+          />
+        )}
 
-      {activeTab === "profile" && (
-        <ProfilePage
-          user={authData?.user}
-          shop={shopMeta}
-          lang={lang}
-          onChangeLanguage={handleChangeLanguage}
-          onRewardKeyReceived={(payload) => setDeliveryModal(payload)}
-          onOpenDeveloperApi={(mode = "connect") => {
-            setDevApiMode(mode === "manage" ? "manage" : "connect");
-            setKeysSubTab("api");
-            setActiveTab("keys");
-          }}
-        />
-      )}
+        {activeTab === "profile" && (
+          <ProfilePage
+            user={authData?.user}
+            shop={shopMeta}
+            lang={lang}
+            onChangeLanguage={handleChangeLanguage}
+            onRewardKeyReceived={(payload) => setDeliveryModal(payload)}
+            onOpenDeveloperApi={(mode = "connect") => {
+              setDevApiMode(mode === "manage" ? "manage" : "connect");
+              setKeysSubTab("api");
+              setActiveTab("keys");
+            }}
+          />
+        )}
+      </Suspense>
 
       <BottomNav activeTab={activeTab} onChange={setActiveTab} lang={lang} />
 
-      <ProductDetailSheet
-        product={selectedProduct}
-        shop={shopMeta}
-        balanceVnd={balanceVnd}
-        lang={lang}
-        onClose={() => setSelectedProduct(null)}
-        onOrderDelivered={(payload) => {
-          setSelectedProduct(null);
-          if (typeof payload.newBalance === "number") updateBalance(payload.newBalance);
-          loadShopAndFlash();
-          setDeliveryModal(payload);
-        }}
-        onPendingPayment={(sess) => {
-          setSelectedProduct(null);
-          setPaymentSession(sess);
-        }}
-        onGoTopup={(shortfall) => {
-          setSuggestedTopupVnd(shortfall || 0);
-          setActiveTab("wallet");
-        }}
-      />
+      <Suspense fallback={null}>
+        {selectedProduct && (
+          <ProductDetailSheet
+            product={selectedProduct}
+            shop={shopMeta}
+            balanceVnd={balanceVnd}
+            lang={lang}
+            onClose={() => setSelectedProduct(null)}
+            onOrderDelivered={(payload) => {
+              setSelectedProduct(null);
+              if (typeof payload.newBalance === "number") updateBalance(payload.newBalance);
+              loadShopAndFlash();
+              setDeliveryModal(payload);
+            }}
+            onPendingPayment={(sess) => {
+              setSelectedProduct(null);
+              setPaymentSession(sess);
+            }}
+            onGoTopup={(shortfall) => {
+              setSuggestedTopupVnd(shortfall || 0);
+              setActiveTab("wallet");
+            }}
+          />
+        )}
 
-      <PaymentSheet
-        session={paymentSession}
-        lang={lang}
-        onClose={() => setPaymentSession(null)}
-        onCanceled={() => setPaymentSession(null)}
-        onCompleted={(done) => {
-          setPaymentSession(null);
-          if (done.mode === "deposit") {
-            if (typeof done.balanceVnd === "number") updateBalance(done.balanceVnd);
-            showToast("Nạp ví thành công", "success");
-          } else {
-            loadShopAndFlash();
-            setDeliveryModal({
-              orderId: done.orderId,
-              shortId: done.shortId,
-              title: done.title || "Giao dịch hoàn tất",
-              deliveryContent: done.deliveryContent,
-            });
-          }
-        }}
-      />
+        {paymentSession && (
+          <PaymentSheet
+            session={paymentSession}
+            lang={lang}
+            onClose={() => setPaymentSession(null)}
+            onCanceled={() => setPaymentSession(null)}
+            onCompleted={(done) => {
+              setPaymentSession(null);
+              if (done.mode === "deposit") {
+                if (typeof done.balanceVnd === "number") updateBalance(done.balanceVnd);
+                showToast("Nạp ví thành công", "success");
+              } else {
+                loadShopAndFlash();
+                setDeliveryModal({
+                  orderId: done.orderId,
+                  shortId: done.shortId,
+                  title: done.title || "Giao dịch hoàn tất",
+                  deliveryContent: done.deliveryContent,
+                });
+              }
+            }}
+          />
+        )}
 
-      <DeliverySuccessModal data={deliveryModal} onClose={() => setDeliveryModal(null)} />
+        {deliveryModal && (
+          <DeliverySuccessModal data={deliveryModal} onClose={() => setDeliveryModal(null)} />
+        )}
 
-      <ChannelGateSheet
-        gate={channelGate}
-        lang={lang}
-        onClose={() => setChannelGate(null)}
-        onVerified={(res) => {
-          setChannelGate(null);
-          setAuthData((prev) =>
-            prev ? { ...prev, channelGate: res.channelGate } : prev,
-          );
-        }}
-      />
+        {channelGate && (
+          <ChannelGateSheet
+            gate={channelGate}
+            lang={lang}
+            onClose={() => setChannelGate(null)}
+            onVerified={(res) => {
+              setChannelGate(null);
+              setAuthData((prev) =>
+                prev ? { ...prev, channelGate: res.channelGate } : prev,
+              );
+            }}
+          />
+        )}
+      </Suspense>
     </div>
   );
 }

@@ -57,7 +57,7 @@ export default function DeliverySuccessModal({ data, onClose }) {
   };
 
   return (
-    <div className="fixed inset-0 z-[75] flex items-end sm:items-center justify-center bg-black/80 backdrop-blur-sm animate-fade-in">
+    <div className="fixed inset-0 z-[75] flex items-end sm:items-center justify-center bg-black/85 animate-fade-in">
       <div className="w-full max-w-lg bg-card border-t sm:border border-white/10 rounded-t-[24px] sm:rounded-[24px] px-5 pt-3 pb-safe-sheet max-h-[88vh] flex flex-col animate-sheet-up">
         <div className="w-9 h-1 rounded-full bg-zinc-700/80 mx-auto mb-4 sm:hidden" />
 

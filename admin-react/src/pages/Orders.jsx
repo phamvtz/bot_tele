@@ -7,7 +7,7 @@ import TabFilter from "../components/TabFilter";
 import Pagination from "../components/Pagination";
 import Badge from "../components/Badge";
 import EmptyState from "../components/EmptyState";
-import { formatCurrency, formatDate, formatOrderCode } from "../utils/format";
+import { formatCurrency, formatDate, formatOrderCode, fmtTokens } from "../utils/format";
 
 const SERVER_FAMILY_STYLE = {
   Claude: "bg-amber-500/15 text-amber-300 border-amber-500/30",
@@ -15,15 +15,6 @@ const SERVER_FAMILY_STYLE = {
   Antigravity: "bg-violet-500/15 text-violet-300 border-violet-500/30",
   Gemini: "bg-sky-500/15 text-sky-300 border-sky-500/30",
 };
-
-function fmtTokens(n) {
-  const num = Number(n || 0);
-  if (num <= 0) return "0";
-  const m = num / 1e6;
-  if (m >= 1000) return `${Number((m / 1000).toFixed(2))}B`;
-  if (Number.isInteger(m)) return `${m}M`;
-  return `${Number(m.toFixed(2))}M`;
-}
 
 function formatServerBadgeText(meta) {
   if (!meta?.profileName) return "Mặc định";

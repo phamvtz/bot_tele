@@ -6,6 +6,7 @@ import Modal from "../components/Modal";
 import EmptyState from "../components/EmptyState";
 import Pagination from "../components/Pagination";
 import { formatDate } from "../utils/format";
+import { useDebouncedValue } from "../utils/useDebouncedValue";
 
 const STATUS_META = {
   OPEN:        { label: "MỞ",         cls: "bg-amber-950/40 text-amber-400 border-amber-800/40" },
@@ -34,6 +35,7 @@ function StatusBadge({ status }) {
 export default function Complaints() {
   const [status, setStatus] = useState("");
   const [search, setSearch] = useState("");
+  const debouncedSearch = useDebouncedValue(search, 300);
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(20);
   const [detail, setDetail] = useState(null);
@@ -41,8 +43,8 @@ export default function Complaints() {
   const qc = useQueryClient();
 
   const { data, isLoading } = useQuery({
-    queryKey: ["complaints", status, search, page, pageSize],
-    queryFn: () => api.complaints({ status, search, page, limit: pageSize }),
+    queryKey: ["complaints", status, debouncedSearch, page, pageSize],
+    queryFn: () => api.complaints({ status, search: debouncedSearch, page, limit: pageSize }),
   });
 
   const replyMut = useMutation({

@@ -12,13 +12,20 @@
 
 /* Additional utility classes used in PC / Tablet / Mobile shell */
 .border-b { border-bottom-width: 1px; }
+.border-white\/20 { border-color: rgba(255, 255, 255, 0.2); }
+.border-white\/\[0\.1\] { border-color: rgba(255, 255, 255, 0.1); }
+.text-emerald-300 { color: rgb(110 231 183); }
+.pt-2 { padding-top: .5rem; }
 .max-w-md { max-width: 28rem; }
 .ml-auto { margin-left: auto; }
 .pb-3 { padding-bottom: .75rem; }
 .pl-3 { padding-left: .75rem; }
-.pr-1\.5 { padding-right: .375rem; }
-.w-8 { width: 2rem; }
 .text-\[20px\] { font-size: 20px; }
+.space-y-0\.5 > :not([hidden]) ~ :not([hidden]) {
+  --tw-space-y-reverse: 0;
+  margin-top: calc(.125rem * calc(1 - var(--tw-space-y-reverse)));
+  margin-bottom: calc(.125rem * var(--tw-space-y-reverse));
+}
 .space-y-1 > :not([hidden]) ~ :not([hidden]) {
   --tw-space-y-reverse: 0;
   margin-top: calc(.25rem * calc(1 - var(--tw-space-y-reverse)));
@@ -51,7 +58,6 @@
 .shop-viewport-wrap {
   min-height: calc(100vh - 3rem);
   width: 100%;
-  transition: padding 0.2s ease;
 }
 
 /* Base / Mobile Layout (< 768px or resolved-view="mobile") */
@@ -129,9 +135,9 @@
   left: 0;
   right: 0;
   z-index: 40;
-  background-color: rgba(9, 9, 11, 0.88);
-  -webkit-backdrop-filter: blur(32px);
-  backdrop-filter: blur(32px);
+  background-color: rgba(9, 9, 11, 0.93);
+  -webkit-backdrop-filter: blur(14px);
+  backdrop-filter: blur(14px);
   border-top: 1px solid rgba(255, 255, 255, 0.07);
   padding-bottom: var(--safe-bottom, 0px);
 }

@@ -16,6 +16,7 @@
  */
 
 import { keyLifecycle, nextNotifyStage, toDisplayTokens, STAGE_LOW, STAGE_CRITICAL, STAGE_DEAD } from "./apikey-renew.js";
+import { escapeHtml as esc } from "./bot-ui/format.js";
 
 const DEFAULT_INTERVAL_MS = 30 * 60_000;
 const DEFAULT_BATCH = 200;
@@ -68,10 +69,6 @@ const COPY = {
 };
 
 const copyOf = (lang) => COPY[["vi", "en", "zh"].includes(lang) ? lang : "vi"] || COPY.vi;
-
-function esc(v = "") {
-    return String(v).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
-}
 
 /**
  * Nội dung tin nhắc. Hàm THUẦN — test được không cần Telegram.

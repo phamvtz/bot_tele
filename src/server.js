@@ -26,23 +26,22 @@ import { ALLOWED_UPDATES, deriveWebhookSecretToken, createConcurrentUpdateDispat
 import { createBot } from "./bot.js";
 import { registerAdminCommands } from "./admin.js";
 import { deliverOrder } from "./delivery.js";
-import { createBackup, listBackups, scheduleBackups } from "./backup.js";
-import { checkAllStock, autoEnableOnStock } from "./inventory.js";
+import { scheduleBackups } from "./backup.js";
+import { checkAllStock } from "./inventory.js";
 import { getApiCallStockCounts } from "./api-provider-stock.js";
 import { startApiStockRestockWatcher } from "./api-provider-restock.js";
 import { hasTrackedStockCount, isProductInStock } from "./api-provider.js";
 import { splitCategoriesByVisibility, filterProductsByVisibleCategories } from "./catalog-visibility.js";
-import { invalidateCategoryCache, getActiveCategories } from "./category.js";
-import { initVipLevels, invalidateVipLevelsCache, parseVipLevelUpdate } from "./vip.js";
+import { invalidateCategoryCache, getCategoryCacheVersion, getActiveCategories } from "./category.js";
+import { initVipLevels } from "./vip.js";
 import { getProductDisplaySettings, getMenuIcons, getMenuIconIds, getMenuButtonStyles, warmMenuButtonFlags, iconOf } from "./menu-config.js";
 import { getProductTranslations } from "./product-i18n.js";
 import { warmShopConfig, getSepayApiKey, getMiniAppUrl } from "./shop-config.js";
 import adminApiRouter, { setBotInstance } from "./api-routes.js";
-import { cleanOldExports, exportOrdersCSV, exportProductsCSV, exportRevenueCSV, exportUsersCSV } from "./export.js";
+import { cleanOldExports } from "./export.js";
 import { verifyIPNWebhook, parseIPNItems, parseIPNData, orderCancelCutoff } from "./payment/vietqr.js";
-import { adminAddBalance, adminDeductBalance, parseDepositContent, findPendingDeposit, confirmDeposit, promoteSettledWalletOrder, isWalletPaymentMethod } from "./wallet.js";
-import { releaseOrderCoupon } from "./coupon.js";
-import { createGiftCode, updateGiftCode, createGiftCodeBatch, listGiftCodes, toggleGiftCode, deleteGiftCode, getGiftCodeRedemptions } from "./giftcode.js";
+import { parseDepositContent, findPendingDeposit, confirmDeposit, promoteSettledWalletOrder, isWalletPaymentMethod } from "./wallet.js";
+import { validateCoupon, calculateDiscount, releaseOrderCoupon } from "./coupon.js";
 import { warmGpt2apiConfig, listKeyStatuses, listAllProfilesKeyStatusesCached, getConfig as getGpt2apiConfig, getProfiles, warmKeyStatuses, startKeyStatusWarmer } from "./gpt2api.js";
 import { DEFAULT_BUY_PRESETS_M, DEFAULT_RPM_PRESETS, DEFAULT_DAYS_PRESETS, MAX_BUY_TOKENS } from "./apikey-pricing.js";
 import { warmReferralConfig, getReferralConfig } from "./referral.js";
@@ -63,10 +62,7 @@ import { bankAmountsMatch } from "./payment/amounts.js";
 import { secretEquals } from "./lib/secret-compare.js";
 import { buildEventKey, filterUnprocessed, markKeysProcessed } from "./lib/event-idempotency.js";
 import { claimPaymentEvent, completePaymentEvent, releasePaymentEvent, isOrderSettledBy } from "./lib/payment-events.js";
-import { getBroadcastHistory, sendBroadcast, sendVipBroadcast } from "./broadcast.js";
-import { getRecentLogs, logAction } from "./audit.js";
-import { getRevenueByDay } from "./stats.js";
-import { normalizeCustomEmojiId } from "./icon-utils.js";
+import { sendBroadcast, sendVipBroadcast } from "./broadcast.js";
 
 function assertProductionSecrets() {
   if (process.env.NODE_ENV !== "production") return;
@@ -90,6 +86,9 @@ let deliveryRecovery = null;
 let apiStockRestockWatcher = null;
 let flashSaleWorker = null;
 let referralScheduler = null;
+let apiKeyNotifierTimer = null;
+let expiredOrdersTimer = null;
+let scheduledBroadcastsTimer = null;
 let httpServer = null;
 let httpsServer = null;
 let paymentServicesReady = false;
@@ -140,6 +139,9 @@ async function shutdown(signal) {
   // nên lần khởi động sau nhặt tiếp đúng chỗ — không gửi lại, không bỏ sót (§3).
   flashSaleWorker?.stop?.();
   referralScheduler?.stop?.();
+  if (apiKeyNotifierTimer) clearInterval(apiKeyNotifierTimer);
+  if (expiredOrdersTimer) clearInterval(expiredOrdersTimer);
+  if (scheduledBroadcastsTimer) clearInterval(scheduledBroadcastsTimer);
   try {
     bot.stop(signal);
   } catch {}
@@ -298,8 +300,11 @@ const _upload = multer({
   fileFilter: (_req, file, cb) => cb(null, Boolean(SAFE_IMAGE_EXT[file.mimetype])),
 });
 
-// Serve uploaded files
-app.use("/uploads", express.static(path.join(publicDir, "uploads")));
+// Serve uploaded files (immutable timestamp+UUID filenames)
+app.use("/uploads", express.static(path.join(publicDir, "uploads"), {
+  maxAge: process.env.NODE_ENV === "production" ? "7d" : 0,
+  immutable: process.env.NODE_ENV === "production",
+}));
 
 app.get(["/shop", "/shop/"], (_req, res) => {
   res.setHeader("Cache-Control", "no-cache, no-store, must-revalidate");
@@ -309,8 +314,12 @@ app.get(["/shop", "/shop/"], (_req, res) => {
 app.use("/shop", express.static(path.join(publicDir, "shop"), {
   index: false,
   redirect: false,
-  setHeaders: (res) => {
-    res.setHeader("Cache-Control", "no-cache, no-store, must-revalidate");
+  setHeaders: (res, filePath) => {
+    if (filePath.endsWith(".html")) {
+      res.setHeader("Cache-Control", "no-cache, no-store, must-revalidate");
+    } else {
+      res.setHeader("Cache-Control", "public, max-age=300, must-revalidate");
+    }
   },
 }));
 
@@ -360,6 +369,12 @@ app.use(
 );
 
 const miniAppDist = path.join(process.cwd(), "miniapp", "dist");
+app.use("/app/assets", express.static(path.join(miniAppDist, "assets"), {
+    maxAge: process.env.NODE_ENV === "production" ? "1y" : 0,
+    immutable: process.env.NODE_ENV === "production",
+    index: false,
+    redirect: false,
+}));
 app.use("/app", express.static(miniAppDist, {
     maxAge: process.env.NODE_ENV === "production" ? "1h" : 0,
     index: false,
@@ -378,7 +393,14 @@ app.get("/app", serveMiniAppIndex);
 app.get("/app/*", serveMiniAppIndex);
 
 const reactAdminDist = path.join(process.cwd(), "admin-react", "dist");
+app.use("/admin-new/assets", express.static(path.join(reactAdminDist, "assets"), {
+    maxAge: process.env.NODE_ENV === "production" ? "1y" : 0,
+    immutable: process.env.NODE_ENV === "production",
+    index: false,
+    redirect: false,
+}));
 app.use("/admin-new", express.static(reactAdminDist, {
+    maxAge: process.env.NODE_ENV === "production" ? "1h" : 0,
     index: false,
     redirect: false,
 }));
@@ -416,11 +438,38 @@ function checkAdminSecret(req, res) {
   return true;
 }
 
-// OTP & login rate-limit stores
+// OTP & login rate-limit stores (bounded + periodic TTL cleanup)
+const AUTH_LIMIT_MAX_ENTRIES = 5000;
 const otpStore = new Map();
 const otpRequestLimits = new Map();
 const otpFailureLimits = new Map();
 const loginFailureLimits = new Map();
+
+function setBoundedAuthEntry(store, key, value) {
+  if (store.has(key)) {
+    store.delete(key);
+  } else if (store.size >= AUTH_LIMIT_MAX_ENTRIES) {
+    const oldestKey = store.keys().next().value;
+    if (oldestKey !== undefined) store.delete(oldestKey);
+  }
+  store.set(key, value);
+}
+
+setInterval(() => {
+  const now = Date.now();
+  for (const [k, rec] of otpStore.entries()) {
+    if (!rec || now > rec.expiresAt) otpStore.delete(k);
+  }
+  for (const [k, row] of otpRequestLimits.entries()) {
+    if (!row || now - row.startedAt >= 10 * 60_000) otpRequestLimits.delete(k);
+  }
+  for (const [k, row] of otpFailureLimits.entries()) {
+    if (!row || now - row.startedAt >= 15 * 60_000) otpFailureLimits.delete(k);
+  }
+  for (const [k, row] of loginFailureLimits.entries()) {
+    if (!row || now - row.startedAt >= 15 * 60_000) loginFailureLimits.delete(k);
+  }
+}, 5 * 60_000).unref?.();
 
 function consumeWindowLimit(store, key, { windowMs, max, cooldownMs = 0 }) {
   const now = Date.now();
@@ -432,7 +481,7 @@ function consumeWindowLimit(store, key, { windowMs, max, cooldownMs = 0 }) {
   if (row.count >= max) return { allowed: false, retryAfterMs: windowMs - (now - row.startedAt) };
   row.count += 1;
   row.lastAt = now;
-  store.set(key, row);
+  setBoundedAuthEntry(store, key, row);
   return { allowed: true };
 }
 
@@ -457,7 +506,7 @@ app.post("/admin/login", express.json(), (req, res) => {
     let failures = loginFailureLimits.get(failureKey);
     if (!failures || now - failures.startedAt >= 15 * 60_000) failures = { startedAt: now, count: 0 };
     failures.count += 1;
-    loginFailureLimits.set(failureKey, failures);
+    setBoundedAuthEntry(loginFailureLimits, failureKey, failures);
     return res.status(failures.count >= 5 ? 429 : 403).json({ error: "Tên đăng nhập hoặc mật khẩu không đúng" });
   }
   loginFailureLimits.delete(failureKey);
@@ -485,7 +534,7 @@ app.post("/admin/otp/request", express.json(), async (req, res) => {
   }
 
   const otp = String(randomInt(100000, 1000000));
-  otpStore.set(String(telegramId), { otp, expiresAt: Date.now() + 5 * 60_000, attempts: 0 });
+  setBoundedAuthEntry(otpStore, String(telegramId), { otp, expiresAt: Date.now() + 5 * 60_000, attempts: 0 });
   try {
     await bot.telegram.sendMessage(
       telegramId,
@@ -523,7 +572,7 @@ app.post("/admin/otp/verify", express.json(), async (req, res) => {
     let failures = otpFailureLimits.get(failureKey);
     if (!failures || now - failures.startedAt >= 15 * 60_000) failures = { startedAt: now, count: 0 };
     failures.count += 1;
-    otpFailureLimits.set(failureKey, failures);
+    setBoundedAuthEntry(otpFailureLimits, failureKey, failures);
     if (record.attempts >= 5) otpStore.delete(String(telegramId));
     return res.status(record.attempts >= 5 ? 429 : 400).json({ error: "Mã OTP không đúng" });
   }
@@ -587,6 +636,7 @@ app.post("/api/admin/icon-overrides/bulk", express.json(), async (req, res) => {
       update: { value: JSON.stringify(overrides) },
       create: { key: "icon_overrides", value: JSON.stringify(overrides) },
     });
+    invalidateCategoryCache();
     res.json({ success: true, overrides, saved: incoming.length });
   } catch (error) {
     res.status(500).json({ error: error.message });
@@ -605,24 +655,20 @@ app.get("/health", (req, res) => {
 
 // Public catalog for the lightweight web shop.
 // Do not expose product payload or stock line contents here.
-// Cache 30s in memory để giảm load DB.
-let _catalogCache = { data: null, ts: 0 };
+// Cache 30s in memory (kèm version tự động invalidate khi sửa danh mục/sản phẩm/kho).
+let _catalogCache = { data: null, ts: 0, ver: -1 };
 const CATALOG_TTL_MS = 30_000;
 
-function invalidateCatalogCache() {
-  _catalogCache = { data: null, ts: 0 };
-}
-
 app.get("/api/shop/catalog", async (req, res) => {
-  // Serve from cache if fresh
-  if (_catalogCache.data && Date.now() - _catalogCache.ts < CATALOG_TTL_MS) {
+  const currentVer = getCategoryCacheVersion();
+  if (_catalogCache.data && _catalogCache.ver === currentVer && Date.now() - _catalogCache.ts < CATALOG_TTL_MS) {
     return res.json(_catalogCache.data);
   }
 
   try {
     const [
       allCategories,
-      rawProducts,
+      allActiveProducts,
       iconOverridesSetting,
       qtyDiscountSetting,
       shopSettings,
@@ -634,21 +680,14 @@ app.get("/api/shop/catalog", async (req, res) => {
     ] = await Promise.all([
       prisma.category.findMany({
         orderBy: [{ order: "asc" }, { name: "asc" }],
-        include: {
-          _count: {
-            // `not: true` (không phải `false`) — xem giải thích ở category.js
-            select: { products: { where: { isActive: true, unlisted: { not: true } } } },
-          },
-        },
       }),
       prisma.product.findMany({
         where: { isActive: true, unlisted: { not: true } },
         orderBy: { createdAt: "desc" },
-        include: { category: true },
       }),
       prisma.setting.findUnique({ where: { key: "icon_overrides" } }),
       prisma.setting.findUnique({ where: { key: "quantity_discounts" } }).catch(() => null),
-      prisma.setting.findMany({ where: { key: { in: ["SHOP_NAME", "SHOP_BANNER_TEXT", "SHOP_BANK_NAME", "SHOP_BANK_ACCOUNT", "SHOP_BANK_ACCOUNT_NAME", "SHOP_SUPPORT_USERNAME"] } } }),
+      prisma.setting.findMany({ where: { key: { in: ["SHOP_NAME", "SHOP_BANNER_TEXT", "SHOP_SUPPORT_USERNAME"] } } }),
       getProfiles().catch(() => []),
       listFlashSales({ take: 12, status: FLASH_STATUS.OPEN }).catch(() => []),
       getReferralConfig().catch(() => null),
@@ -656,6 +695,11 @@ app.get("/api/shop/catalog", async (req, res) => {
       getProductTranslations().catch(() => ({})),
     ]);
 
+    const categoryById = new Map(allCategories.map((c) => [String(c.id), c]));
+    const rawProducts = allActiveProducts.map((p) => ({
+      ...p,
+      category: p.categoryId ? (categoryById.get(String(p.categoryId)) || null) : null,
+    }));
     const { activeCategories: categories, hiddenCategoryIds } = splitCategoriesByVisibility(allCategories);
     const products = filterProductsByVisibleCategories(rawProducts, hiddenCategoryIds);
 
@@ -805,11 +849,6 @@ app.get("/api/shop/catalog", async (req, res) => {
         supportUsername: settings.SHOP_SUPPORT_USERNAME || process.env.ADMIN_TELEGRAM || null,
         botUsername: process.env.TELEGRAM_BOT_USERNAME || botProfile?.username || null,
         miniAppUrl: miniAppUrl || null,
-        bank: {
-          name: settings.SHOP_BANK_NAME || process.env.BANK_NAME || process.env.DEFAULT_BANK_NAME || "MB Bank",
-          account: settings.SHOP_BANK_ACCOUNT || process.env.BANK_ACCOUNT || process.env.DEFAULT_BANK_ACCOUNT || "",
-          owner: settings.SHOP_BANK_ACCOUNT_NAME || process.env.BANK_ACCOUNT_NAME || process.env.DEFAULT_BANK_OWNER || "",
-        },
         payments: {
           vietqr: true,
           wallet: true,
@@ -821,7 +860,7 @@ app.get("/api/shop/catalog", async (req, res) => {
         name: category.name,
         icon: category.icon,
         iconEmojiId: category.iconEmojiId || null,
-        productCount: countByCat.get(category.id) ?? category._count.products,
+        productCount: countByCat.get(category.id) ?? 0,
       })),
       products: visibleProducts,
       flashSales,
@@ -829,7 +868,7 @@ app.get("/api/shop/catalog", async (req, res) => {
       referral,
     };
 
-    _catalogCache = { data: responseData, ts: Date.now() };
+    _catalogCache = { data: responseData, ts: Date.now(), ver: currentVer };
     res.json(responseData);
   } catch (error) {
     console.error("Catalog API error:", error);
@@ -1443,59 +1482,63 @@ app.post("/webhook/ipn", express.json(), async (req, res) => {
  * `!isCryptoOrderMatchable()` cho đơn crypto — hai hàm mà poller và IPN đang dùng.
  * Một mốc huỷ thứ tư tự viết ở đây là một đơn vừa được khớp vừa bị huỷ.
  */
+let _cancelExpiredOrdersRunning = false;
 async function cancelExpiredOrders() {
-  const now = Date.now();
-  // Cùng mốc với bank-poller/IPN: chỉ đơn tạo TRƯỚC mốc này mới đáng huỷ.
-  const cancelCutoff = orderCancelCutoff(now);
+  if (_cancelExpiredOrdersRunning) return;
+  _cancelExpiredOrdersRunning = true;
+  try {
+    const now = Date.now();
+    // Cùng mốc với bank-poller/IPN: chỉ đơn tạo TRƯỚC mốc này mới đáng huỷ.
+    const cancelCutoff = orderCancelCutoff(now);
 
-  // Lấy danh sách trước để biết đơn nào có coupon cần release
-  const pendingList = await prisma.order.findMany({
-    where: {
-      status: "PENDING",
-    },
-    select: { id: true, couponId: true, paymentMethod: true, createdAt: true, expiresAt: true },
-    orderBy: { createdAt: "asc" },
-    take: EXPIRE_SWEEP_MAX,
-  });
-  warnIfScanTruncated("đơn PENDING chờ lưới huỷ 60s", pendingList.length, EXPIRE_SWEEP_MAX, "cancelExpiredOrders");
-  const expiredList = pendingList.filter((order) => {
-    if (order.paymentMethod === "cryptopay") {
-      return order.expiresAt ? new Date(order.expiresAt) < new Date(now) : false;
-    }
-    // Crypto có `expiresAt` riêng theo tỷ giá/mạng nên hỏi đúng hàm của nó; phủ định
-    // `isCryptoOrderMatchable` chính là "đã trôi qua dải ân hạn".
-    if (isCryptoPaymentMethod(order.paymentMethod)) return !isCryptoOrderMatchable(order, now);
-    return new Date(order.createdAt) < cancelCutoff;
-  });
-  if (!expiredList.length) return;
+    // Lấy danh sách trước để biết đơn nào có coupon cần release
+    const pendingList = await prisma.order.findMany({
+      where: {
+        status: "PENDING",
+      },
+      select: { id: true, couponId: true, paymentMethod: true, createdAt: true, expiresAt: true },
+      orderBy: { createdAt: "asc" },
+      take: EXPIRE_SWEEP_MAX,
+    });
+    warnIfScanTruncated("đơn PENDING chờ lưới huỷ 60s", pendingList.length, EXPIRE_SWEEP_MAX, "cancelExpiredOrders");
+    const expiredList = pendingList.filter((order) => {
+      if (order.paymentMethod === "cryptopay") {
+        return order.expiresAt ? new Date(order.expiresAt) < new Date(now) : false;
+      }
+      // Crypto có `expiresAt` riêng theo tỷ giá/mạng nên hỏi đúng hàm của nó; phủ định
+      // `isCryptoOrderMatchable` chính là "đã trôi qua dải ân hạn".
+      if (isCryptoPaymentMethod(order.paymentMethod)) return !isCryptoOrderMatchable(order, now);
+      return new Date(order.createdAt) < cancelCutoff;
+    });
+    if (!expiredList.length) return;
 
-  // Cancel + release coupon THEO TỪNG ĐƠN: updateMany hàng loạt không cho biết đơn
-  // nào thực sự đổi được trạng thái. Đơn vừa được poller/IPN claim sang PAID sẽ không
-  // cancel được, nhưng nếu vẫn release coupon của nó thì usedCount bị giảm oan —
-  // coupon giới hạn 1 lượt lại dùng được tiếp dù đơn cũ đã thanh toán.
-  const results = await Promise.allSettled(
-    expiredList.map(async (o) => {
-      if (isWalletPaymentMethod(o.paymentMethod)) {
-        const settlement = await promoteSettledWalletOrder(o.id, prisma).catch((error) => {
-          console.error(`[expiration] recover wallet order ${o.id} failed:`, error.message);
-          return null;
+    // Cancel + release coupon THEO TỪNG ĐƠN
+    const results = await Promise.allSettled(
+      expiredList.map(async (o) => {
+        if (isWalletPaymentMethod(o.paymentMethod)) {
+          const settlement = await promoteSettledWalletOrder(o.id, prisma).catch((error) => {
+            console.error(`[expiration] recover wallet order ${o.id} failed:`, error.message);
+            return null;
+          });
+          if (settlement?.settled) return 0;
+        }
+        const cx = await prisma.order.updateMany({
+          where: { id: o.id, status: "PENDING" },
+          data: { status: "CANCELED" },
         });
-        if (settlement?.settled) return 0;
-      }
-      const cx = await prisma.order.updateMany({
-        where: { id: o.id, status: "PENDING" },
-        data: { status: "CANCELED" },
-      });
-      if (cx.count > 0 && o.couponId) {
-        await releaseOrderCoupon(o.id).catch(() => {});
-      }
-      return cx.count;
-    })
-  );
-  const cancelledCount = results.reduce((n, r) => n + (r.status === "fulfilled" ? r.value : 0), 0);
+        if (cx.count > 0 && o.couponId) {
+          await releaseOrderCoupon(o.id).catch(() => {});
+        }
+        return cx.count;
+      })
+    );
+    const cancelledCount = results.reduce((n, r) => n + (r.status === "fulfilled" ? r.value : 0), 0);
 
-  if (cancelledCount > 0) {
-    console.log(`⏰ Cancelled ${cancelledCount} expired orders`);
+    if (cancelledCount > 0) {
+      console.log(`⏰ Cancelled ${cancelledCount} expired orders`);
+    }
+  } finally {
+    _cancelExpiredOrdersRunning = false;
   }
 }
 
@@ -1629,7 +1672,7 @@ function startPaymentServices() {
     // Nhắc khách gia hạn khi key sắp hết / đã hết. Dùng chung điều kiện với
     // delivery recovery: chỉ chạy khi đã có bot.telegram để gửi tin.
     try {
-      scheduleApiKeyNotifier({
+      apiKeyNotifierTimer = scheduleApiKeyNotifier({
         prisma,
         telegram: bot.telegram,
         listKeyStatuses: () => listAllProfilesKeyStatusesCached(60_000),
@@ -1729,8 +1772,8 @@ async function startRuntimeServices(WEBHOOK_PATH) {
     //
     // Hai interval này không phụ thuộc bước warm-up nào: `cancelExpiredOrders` đọc mốc
     // hết hạn qua `getOrderExpireMinutesSync()`, cache nguội thì trả hằng 10 phút.
-    setInterval(cancelExpiredOrders, 60 * 1000);
-    setInterval(processScheduledBroadcasts, 60 * 1000);
+    expiredOrdersTimer = setInterval(cancelExpiredOrders, 60 * 1000);
+    scheduledBroadcastsTimer = setInterval(processScheduledBroadcasts, 60 * 1000);
     console.log("⏰ Order expiration check started");
 
     const me = await retryTelegramStartup("getMe", () => bot.telegram.getMe());
@@ -1999,77 +2042,7 @@ async function start() {
   }
 }
 
-// === ADMIN API ===
-
-app.get("/api/admin/stats", async (req, res) => {
-  if (!checkAdminSecret(req, res)) return;
-  try {
-    const today = new Date(); today.setHours(0,0,0,0);
-    const [totalOrders, todayOrders, totalUsers, totalRevenue, todayRevenue, pendingOrders, totalProducts] = await Promise.all([
-      prisma.order.count(),
-      prisma.order.count({ where: { createdAt: { gte: today } } }),
-      prisma.user.count(),
-      prisma.order.aggregate({ where: { status: "DELIVERED" }, _sum: { finalAmount: true } }),
-      prisma.order.aggregate({ where: { status: "DELIVERED", createdAt: { gte: today } }, _sum: { finalAmount: true } }),
-      prisma.order.count({ where: { status: "PENDING" } }),
-      prisma.product.count({ where: { isActive: true } }),
-    ]);
-    res.json({ totalOrders, todayOrders, totalUsers, totalRevenue: totalRevenue._sum.finalAmount || 0, todayRevenue: todayRevenue._sum.finalAmount || 0, pendingOrders, totalProducts });
-  } catch(e) { res.status(500).json({ error: e.message }); }
-});
-
-app.get("/api/admin/revenue-chart", async (req, res) => {
-  if (!checkAdminSecret(req, res)) return;
-  try {
-    const days = parseInt(req.query.days) || 7;
-    const data = await getRevenueByDay(Math.min(days, 30));
-    res.json(data);
-  } catch(e) { res.status(500).json({ error: e.message }); }
-});
-
-app.get("/api/admin/orders", async (req, res) => {
-  if (!checkAdminSecret(req, res)) return;
-  try {
-    const limit = Math.min(Number(req.query.limit) || 20, 100);
-    const skip = Number(req.query.skip) || 0;
-    const status = req.query.status || undefined;
-    const search = (req.query.search || "").trim();
-    const dateFrom = req.query.dateFrom ? new Date(req.query.dateFrom) : undefined;
-    const dateTo = req.query.dateTo ? new Date(req.query.dateTo) : undefined;
-
-    const where = {};
-    if (status) where.status = status;
-    if (search) where.OR = [
-      { odelegramId: { contains: search } },
-      { id: { contains: search, mode: "insensitive" } },
-    ];
-    if (dateFrom || dateTo) {
-      where.createdAt = {};
-      if (dateFrom) where.createdAt.gte = dateFrom;
-      if (dateTo) { const end = new Date(dateTo); end.setHours(23,59,59,999); where.createdAt.lte = end; }
-    }
-
-    const [orders, total] = await Promise.all([
-      prisma.order.findMany({
-        where,
-        orderBy: { createdAt: "desc" }, take: limit, skip,
-        include: {
-          product: { select: { name: true, code: true } },
-          user: { select: { username: true, firstName: true, telegramId: true } },
-        },
-      }),
-      prisma.order.count({ where }),
-    ]);
-    res.json({ orders, total });
-  } catch(e) { res.status(500).json({ error: e.message }); }
-});
-
-app.put("/api/admin/orders/:id", express.json(), async (req, res) => {
-  if (!checkAdminSecret(req, res)) return;
-  return res.status(410).json({
-    error: "Endpoint đổi trạng thái tự do đã bị vô hiệu hóa. Dùng /api/admin-react/orders/:id/status, refund hoặc redeliver.",
-  });
-});
+// === ADMIN UTILITIES (Icon Manager & Image Upload) ===
 
 app.get("/api/admin/products", async (req, res) => {
   if (!checkAdminSecret(req, res)) return;
@@ -2094,537 +2067,11 @@ app.get("/api/admin/products", async (req, res) => {
   } catch(e) { res.status(500).json({ error: e.message }); }
 });
 
-app.post("/api/admin/products", express.json(), async (req, res) => {
-  if (!checkAdminSecret(req, res)) return;
-  try {
-    const { name, code, price, vipPrice, deliveryMode, payload, categoryId, description, note, imageUrl, stockAlertAt, autoDisableAt, autoHideWhenEmpty, icon, iconEmojiId } = req.body;
-    const product = await prisma.product.create({
-      data: {
-        name,
-        code,
-        price: Number(price) || 0,
-        vipPrice: vipPrice === "" || vipPrice === null || vipPrice === undefined ? null : Number(vipPrice) || null,
-        deliveryMode: deliveryMode || "TEXT",
-        payload: payload || "",
-        categoryId: categoryId || null,
-        description: description || "",
-        note: note || null,
-        imageUrl: imageUrl || null,
-        stockAlertAt: Number(stockAlertAt) || 5,
-        autoDisableAt: Number(autoDisableAt) || 0,
-        autoHideWhenEmpty: autoHideWhenEmpty === true || autoHideWhenEmpty === "true",
-        icon: String(icon || "").trim() || "\u{1F4E6}",
-        iconEmojiId: normalizeCustomEmojiId(iconEmojiId),
-        currency: "VND",
-        isActive: true,
-      },
-    });
-    invalidateCategoryCache();
-    res.json({ success: true, product });
-  } catch(e) { res.status(400).json({ error: e.message }); }
-});
-
-app.put("/api/admin/products/:id", express.json(), async (req, res) => {
-  if (!checkAdminSecret(req, res)) return;
-  try {
-    const { name, code, price, vipPrice, deliveryMode, payload, categoryId, description, note, imageUrl, stockAlertAt, autoDisableAt, autoHideWhenEmpty, isActive, icon, iconEmojiId } = req.body;
-    const data = {};
-    if (name !== undefined) data.name = name;
-    if (code !== undefined) data.code = code;
-    if (price !== undefined) data.price = Number(price) || 0;
-    if (vipPrice !== undefined) data.vipPrice = vipPrice === "" || vipPrice === null ? null : Number(vipPrice) || null;
-    if (deliveryMode !== undefined) data.deliveryMode = deliveryMode;
-    if (payload !== undefined) data.payload = payload;
-    if (categoryId !== undefined) data.categoryId = categoryId || null;
-    if (description !== undefined) data.description = description;
-    if (note !== undefined) data.note = note || null;
-    if (imageUrl !== undefined) data.imageUrl = imageUrl || null;
-    if (stockAlertAt !== undefined) data.stockAlertAt = Number(stockAlertAt) || 0;
-    if (autoDisableAt !== undefined) data.autoDisableAt = Number(autoDisableAt) || 0;
-    if (autoHideWhenEmpty !== undefined) data.autoHideWhenEmpty = autoHideWhenEmpty === true || autoHideWhenEmpty === "true";
-    if (icon !== undefined) data.icon = String(icon || "").trim() || "\u{1F4E6}";
-    if (iconEmojiId !== undefined) data.iconEmojiId = normalizeCustomEmojiId(iconEmojiId);
-    if (isActive !== undefined) data.isActive = isActive === true || isActive === "true";
-    const product = await prisma.product.update({
-      where: { id: req.params.id },
-      data,
-    });
-    invalidateCategoryCache();
-    res.json({ success: true, product });
-  } catch(e) { res.status(400).json({ error: e.message }); }
-});
-
-app.delete("/api/admin/products/:id", async (req, res) => {
-  if (!checkAdminSecret(req, res)) return;
-  try {
-    await prisma.product.update({ where: { id: req.params.id }, data: { isActive: false } });
-    invalidateCategoryCache();
-    res.json({ success: true });
-  } catch(e) { res.status(400).json({ error: e.message }); }
-});
-
 app.get("/api/admin/categories", async (req, res) => {
   if (!checkAdminSecret(req, res)) return;
   try {
     const categories = await prisma.category.findMany({ orderBy: { order: "asc" } });
     res.json({ categories });
-  } catch(e) { res.status(500).json({ error: e.message }); }
-});
-
-app.post("/api/admin/categories", express.json(), async (req, res) => {
-  if (!checkAdminSecret(req, res)) return;
-  try {
-    const { name, icon, iconEmojiId, order } = req.body;
-    const category = await prisma.category.create({ data: { name, icon: String(icon || "").trim() || "\u{1F4C1}", iconEmojiId: normalizeCustomEmojiId(iconEmojiId), order: Number(order) || 0, isActive: true } });
-    invalidateCategoryCache();
-    res.json({ success: true, category });
-  } catch(e) { res.status(400).json({ error: e.message }); }
-});
-
-app.put("/api/admin/categories/:id", express.json(), async (req, res) => {
-  if (!checkAdminSecret(req, res)) return;
-  try {
-    const { name, icon, iconEmojiId, order, isActive } = req.body;
-    const data = {};
-    if (name !== undefined) data.name = name;
-    if (icon !== undefined) {
-      data.icon = String(icon || "").trim() || "\u{1F4C1}";
-      // When icon is updated via web admin, clear stale custom emoji ID unless explicitly provided
-      data.iconEmojiId = iconEmojiId !== undefined ? normalizeCustomEmojiId(iconEmojiId) : null;
-    }
-    if (order !== undefined) data.order = Number(order) || 0;
-    if (isActive !== undefined) data.isActive = isActive === true || isActive === "true";
-    const category = await prisma.category.update({ where: { id: req.params.id }, data });
-    invalidateCategoryCache();
-    res.json({ success: true, category });
-  } catch(e) { res.status(400).json({ error: e.message }); }
-});
-
-app.delete("/api/admin/categories/:id", async (req, res) => {
-  if (!checkAdminSecret(req, res)) return;
-  try {
-    await prisma.category.update({ where: { id: req.params.id }, data: { isActive: false } });
-    invalidateCategoryCache();
-    res.json({ success: true });
-  } catch(e) { res.status(400).json({ error: e.message }); }
-});
-
-app.get("/api/admin/stock/:productId", async (req, res) => {
-  if (!checkAdminSecret(req, res)) return;
-  try {
-    const [available, sold] = await Promise.all([
-      prisma.stockItem.count({ where: { productId: req.params.productId, isSold: false } }),
-      prisma.stockItem.count({ where: { productId: req.params.productId, isSold: true } }),
-    ]);
-    res.json({ available, sold });
-  } catch(e) { res.status(500).json({ error: e.message }); }
-});
-
-app.post("/api/admin/stock/:productId", express.json(), async (req, res) => {
-  if (!checkAdminSecret(req, res)) return;
-  try {
-    const items = (req.body.items || []).filter(Boolean);
-    if (!items.length) return res.status(400).json({ error: "No items" });
-
-    // Skip items already in unsold stock to prevent duplicate delivery
-    const existing = await prisma.stockItem.findMany({
-      where: { productId: req.params.productId, isSold: false, content: { in: items } },
-      select: { content: true },
-    });
-    const existingSet = new Set(existing.map(i => i.content));
-    const newItems = items.filter(c => !existingSet.has(c));
-    const skipped = items.length - newItems.length;
-
-    let created = 0;
-    if (newItems.length > 0) {
-      const result = await prisma.stockItem.createMany({ data: newItems.map(content => ({ productId: req.params.productId, content })) });
-      created = result.count;
-    }
-    const createdCount = created;
-    await autoEnableOnStock(req.params.productId);
-    invalidateCategoryCache();
-    res.json({ success: true, created, skipped });
-
-    // Gửi thông báo nếu admin chọn notify
-    if (req.body.notify) {
-      const product = await prisma.product.findUnique({ where: { id: req.params.productId } });
-      if (product) {
-        const botUsername = botProfile?.username;
-        const deepLink = botUsername ? `https://t.me/${botUsername}?start=product_${product.id}` : null;
-        const users = await prisma.user.findMany({ where: { isBlocked: false }, select: { telegramId: true } });
-        const msg = `🔔 <b>Hàng mới về!</b>\n\n📦 <b>${product.name}</b>\n${product.description ? `\n${product.description}\n` : ""}\nSố lượng mới nhập: <b>${createdCount}</b>`;
-        const replyMarkup = deepLink ? { inline_keyboard: [[{ text: "🛒 Mua hàng ngay", url: deepLink }]] } : undefined;
-        for (const user of users) {
-          try {
-            await bot.telegram.sendMessage(user.telegramId, msg, { parse_mode: "HTML", ...(replyMarkup ? { reply_markup: replyMarkup } : {}) });
-            await new Promise(r => setTimeout(r, 50));
-          } catch {}
-        }
-      }
-    }
-  } catch(e) { res.status(400).json({ error: e.message }); }
-});
-
-app.delete("/api/admin/stock/:productId", async (req, res) => {
-  if (!checkAdminSecret(req, res)) return;
-  try {
-    const result = await prisma.stockItem.deleteMany({
-      where: { productId: req.params.productId, isSold: false },
-    });
-    invalidateCategoryCache();
-    res.json({ success: true, deleted: result.count });
-  } catch(e) { res.status(400).json({ error: e.message }); }
-});
-
-app.get("/api/admin/wallet/:telegramId", async (req, res) => {
-  if (!checkAdminSecret(req, res)) return;
-  try {
-    const telegramId = String(req.params.telegramId || "").trim();
-    if (!telegramId) return res.status(400).json({ error: "telegramId required" });
-
-    const [user, wallet] = await Promise.all([
-      prisma.user.findUnique({
-        where: { telegramId },
-        select: { telegramId: true, username: true, firstName: true, balance: true, vipLevel: true, isBlocked: true },
-      }).catch(() => null),
-      prisma.wallet.findUnique({ where: { odelegramId: telegramId } }).catch(() => null),
-    ]);
-
-    const transactions = wallet
-      ? await prisma.walletTransaction.findMany({
-          where: { walletId: wallet.id },
-          orderBy: { createdAt: "desc" },
-          take: 30,
-        })
-      : [];
-
-    res.json({
-      user,
-      wallet: {
-        telegramId,
-        balance: wallet?.balance ?? user?.balance ?? 0,
-        exists: Boolean(wallet),
-      },
-      transactions,
-    });
-  } catch(e) { res.status(500).json({ error: e.message }); }
-});
-
-app.post("/api/admin/wallet/adjust", express.json(), async (req, res) => {
-  if (!checkAdminSecret(req, res)) return;
-  try {
-    const telegramId = String(req.body.telegramId || "").trim();
-    const amount = Math.abs(Number(req.body.amount) || 0);
-    const type = String(req.body.type || "ADD").toUpperCase();
-    const reason = String(req.body.reason || "").trim();
-    if (!telegramId) return res.status(400).json({ error: "telegramId required" });
-    if (amount <= 0) return res.status(400).json({ error: "amount must be greater than 0" });
-
-    const result = type === "DEDUCT"
-      ? await adminDeductBalance(telegramId, amount, "WEB_ADMIN", reason)
-      : await adminAddBalance(telegramId, amount, "WEB_ADMIN", reason);
-
-    if (!result.success) return res.status(400).json({ error: result.error || "Wallet update failed" });
-
-    await logAction("WEB_ADMIN", type === "DEDUCT" ? "WALLET_DEDUCT" : "WALLET_ADD", telegramId, { amount, reason });
-    res.json({ success: true, ...result });
-  } catch(e) { res.status(400).json({ error: e.message }); }
-});
-
-app.get("/api/admin/coupons", async (req, res) => {
-  if (!checkAdminSecret(req, res)) return;
-  try {
-    const coupons = await prisma.coupon.findMany({ orderBy: { createdAt: "desc" } });
-    res.json({ coupons });
-  } catch(e) { res.status(500).json({ error: e.message }); }
-});
-
-app.post("/api/admin/coupons", express.json(), async (req, res) => {
-  if (!checkAdminSecret(req, res)) return;
-  try {
-    const code = String(req.body.code || "").trim().toUpperCase();
-    const discount = Number(req.body.discount) || 0;
-    const discountType = String(req.body.discountType || "PERCENT").toUpperCase() === "FIXED" ? "FIXED" : "PERCENT";
-    const expiresAt = req.body.expiresAt ? new Date(req.body.expiresAt) : null;
-    if (!code) return res.status(400).json({ error: "code required" });
-    if (discount <= 0) return res.status(400).json({ error: "discount must be greater than 0" });
-    if (expiresAt && Number.isNaN(expiresAt.getTime())) return res.status(400).json({ error: "expiresAt invalid" });
-
-    const coupon = await prisma.coupon.create({
-      data: {
-        code,
-        discount,
-        discountType,
-        maxUses: req.body.maxUses === "" || req.body.maxUses === null || req.body.maxUses === undefined ? null : Number(req.body.maxUses) || null,
-        minOrder: req.body.minOrder === "" || req.body.minOrder === null || req.body.minOrder === undefined ? null : Number(req.body.minOrder) || null,
-        maxDiscount: req.body.maxDiscount === "" || req.body.maxDiscount === null || req.body.maxDiscount === undefined ? null : Number(req.body.maxDiscount) || null,
-        vipOnly: Number(req.body.vipOnly) || 0,
-        expiresAt,
-        isActive: true,
-      },
-    });
-
-    await logAction("WEB_ADMIN", "ADD_COUPON", code);
-    res.json({ success: true, coupon });
-  } catch(e) { res.status(400).json({ error: e.message }); }
-});
-
-app.put("/api/admin/coupons/:code/toggle", express.json(), async (req, res) => {
-  if (!checkAdminSecret(req, res)) return;
-  try {
-    const code = String(req.params.code || "").toUpperCase();
-    const coupon = await prisma.coupon.findUnique({ where: { code } });
-    if (!coupon) return res.status(404).json({ error: "Coupon not found" });
-    const updated = await prisma.coupon.update({ where: { code }, data: { isActive: !coupon.isActive } });
-    await logAction("WEB_ADMIN", "TOGGLE_COUPON", code, { isActive: updated.isActive });
-    res.json({ success: true, coupon: updated });
-  } catch(e) { res.status(400).json({ error: e.message }); }
-});
-
-app.delete("/api/admin/coupons/:code", async (req, res) => {
-  if (!checkAdminSecret(req, res)) return;
-  try {
-    const code = String(req.params.code || "").toUpperCase();
-    await prisma.coupon.delete({ where: { code } });
-    await logAction("WEB_ADMIN", "DELETE_COUPON", code);
-    res.json({ success: true });
-  } catch(e) { res.status(400).json({ error: e.message }); }
-});
-
-app.get("/api/admin/giftcodes", async (req, res) => {
-  if (!checkAdminSecret(req, res)) return;
-  try {
-    const limit = Math.min(Number(req.query.limit) || 50, 200);
-    const giftcodes = await listGiftCodes(limit);
-    res.json({ giftcodes });
-  } catch(e) { res.status(500).json({ error: e.message }); }
-});
-
-app.get("/api/admin/giftcodes/:code/redemptions", async (req, res) => {
-  if (!checkAdminSecret(req, res)) return;
-  try {
-    const limit = Math.min(Number(req.query.limit) || 50, 200);
-    const { giftCode, redemptions } = await getGiftCodeRedemptions(req.params.code, limit);
-    if (!giftCode) return res.status(404).json({ error: "Không tìm thấy mã" });
-    res.json({ giftCode, redemptions });
-  } catch(e) { res.status(500).json({ error: e.message }); }
-});
-
-app.post("/api/admin/giftcodes", express.json(), async (req, res) => {
-  if (!checkAdminSecret(req, res)) return;
-  try {
-    const rewardType = String(req.body.rewardType || "WALLET").toUpperCase() === "APIKEY" ? "APIKEY" : "WALLET";
-    const amount = Number(req.body.amount) || 0;
-    // Mã ví bắt buộc có số tiền; mã API key không dùng amount (quota random).
-    if (rewardType === "WALLET" && amount <= 0) {
-      return res.status(400).json({ error: "amount must be greater than 0" });
-    }
-
-    const expiresAt = req.body.expiresAt ? new Date(req.body.expiresAt) : null;
-    if (expiresAt && Number.isNaN(expiresAt.getTime())) return res.status(400).json({ error: "expiresAt invalid" });
-
-    const config = {
-      rewardType,
-      amount,
-      quotaMinM: req.body.quotaMinM,
-      quotaMaxM: req.body.quotaMaxM,
-      keyRpm: req.body.keyRpm,
-      keyValidDays: req.body.keyValidDays,
-      maxUses: req.body.maxUses || null,
-      perUserLimit: req.body.perUserLimit || 1,
-      vipOnly: Number(req.body.vipOnly) || 0,
-      expiresAt,
-      note: req.body.note || null,
-      createdBy: "WEB_ADMIN",
-    };
-
-    // count > 1 → sinh loạt mã ngẫu nhiên; `code` khi đó là prefix, không phải mã cụ thể
-    // (mỗi mã phải khác nhau nên không thể dùng chung một code).
-    const count = Math.min(200, Math.max(1, Number(req.body.count) || 1));
-    if (count > 1) {
-      const created = await createGiftCodeBatch(count, { ...config, prefix: req.body.code || "GIFT" });
-      await logAction("WEB_ADMIN", "ADD_GIFTCODE", `BATCH:${req.body.code || "GIFT"}`, { count: created.length, rewardType, amount });
-      return res.json({ success: true, giftcodes: created, count: created.length });
-    }
-
-    const giftcode = await createGiftCode({ ...config, code: req.body.code || null });
-    await logAction("WEB_ADMIN", "ADD_GIFTCODE", giftcode.code, { rewardType: giftcode.rewardType, amount: giftcode.amount, maxUses: giftcode.maxUses });
-    res.json({ success: true, ...giftcode });
-  } catch(e) { res.status(400).json({ error: e.message }); }
-});
-
-app.put("/api/admin/giftcodes/:code", express.json(), async (req, res) => {
-  if (!checkAdminSecret(req, res)) return;
-  try {
-    const giftcode = await updateGiftCode(req.params.code, req.body || {});
-    await logAction("WEB_ADMIN", "EDIT_GIFTCODE", giftcode.code, {
-      rewardType: giftcode.rewardType,
-      quotaMinM: giftcode.quotaMinM, quotaMaxM: giftcode.quotaMaxM,
-      keyRpm: giftcode.keyRpm, amount: giftcode.amount,
-      maxUses: giftcode.maxUses, perUserLimit: giftcode.perUserLimit,
-    });
-    res.json({ success: true, giftcode });
-  } catch (e) {
-    res.status(/Không tìm thấy/.test(e.message) ? 404 : 400).json({ error: e.message });
-  }
-});
-
-app.post("/api/admin/giftcodes/:code/toggle", express.json(), async (req, res) => {
-  if (!checkAdminSecret(req, res)) return;
-  try {
-    const giftcode = await toggleGiftCode(req.params.code);
-    if (!giftcode) return res.status(404).json({ error: "Không tìm thấy mã" });
-    await logAction("WEB_ADMIN", "TOGGLE_GIFTCODE", giftcode.code, { isActive: giftcode.isActive });
-    res.json({ success: true, giftcode });
-  } catch(e) { res.status(400).json({ error: e.message }); }
-});
-
-app.delete("/api/admin/giftcodes/:code", async (req, res) => {
-  if (!checkAdminSecret(req, res)) return;
-  try {
-    const giftcode = await deleteGiftCode(req.params.code);
-    if (!giftcode) return res.status(404).json({ error: "Không tìm thấy mã" });
-    await logAction("WEB_ADMIN", "DELETE_GIFTCODE", giftcode.code, { amount: giftcode.amount, usedCount: giftcode.usedCount });
-    res.json({ success: true });
-  } catch(e) { res.status(400).json({ error: e.message }); }
-});
-
-app.get("/api/admin/broadcasts", async (req, res) => {
-  if (!checkAdminSecret(req, res)) return;
-  try {
-    const limit = Math.min(Number(req.query.limit) || 20, 100);
-    const broadcasts = await getBroadcastHistory(limit);
-    res.json({ broadcasts });
-  } catch(e) { res.status(500).json({ error: e.message }); }
-});
-
-app.post("/api/admin/broadcasts", express.json(), async (req, res) => {
-  if (!checkAdminSecret(req, res)) return;
-  try {
-    const message = String(req.body.message || "").trim();
-    const target = String(req.body.target || "all").toLowerCase();
-    const minVipLevel = Number(req.body.minVipLevel) || 1;
-    if (!message) return res.status(400).json({ error: "message required" });
-
-    const result = target === "vip"
-      ? await sendVipBroadcast(bot, message, minVipLevel, "WEB_ADMIN")
-      : await sendBroadcast(bot, message, "WEB_ADMIN");
-
-    if (target === "vip") {
-      await prisma.broadcast.create({
-        data: {
-          message: `[VIP ${minVipLevel}] ${message}`,
-          sentCount: result.sentCount || 0,
-          failCount: result.failCount || 0,
-          status: "COMPLETED",
-        },
-      });
-    }
-
-    res.json({ success: true, ...result });
-  } catch(e) { res.status(400).json({ error: e.message }); }
-});
-
-app.get("/api/admin/logs", async (req, res) => {
-  if (!checkAdminSecret(req, res)) return;
-  try {
-    const limit = Math.min(Number(req.query.limit) || 50, 200);
-    const logs = await getRecentLogs(limit);
-    res.json({ logs });
-  } catch(e) { res.status(500).json({ error: e.message }); }
-});
-
-app.get("/api/admin/export/:type", async (req, res) => {
-  if (!checkAdminSecret(req, res)) return;
-  try {
-    const type = String(req.params.type || "").toLowerCase();
-    const days = Math.max(1, Math.min(Number(req.query.days) || 30, 365));
-    const exporters = {
-      orders: () => exportOrdersCSV(),
-      revenue: () => exportRevenueCSV(days),
-      users: () => exportUsersCSV(),
-      products: () => exportProductsCSV(),
-    };
-    const exporter = exporters[type];
-    if (!exporter) return res.status(400).json({ error: "Unknown export type" });
-
-    const result = await exporter();
-    await logAction("WEB_ADMIN", "EXPORT", type, { filename: result.filename });
-    res.download(result.filepath, result.filename);
-  } catch(e) { res.status(500).json({ error: e.message }); }
-});
-
-app.get("/api/admin/backups", async (req, res) => {
-  if (!checkAdminSecret(req, res)) return;
-  try {
-    const backups = await listBackups();
-    res.json({ backups });
-  } catch(e) { res.status(500).json({ error: e.message }); }
-});
-
-app.post("/api/admin/backups", express.json(), async (req, res) => {
-  if (!checkAdminSecret(req, res)) return;
-  try {
-    const result = await createBackup(bot);
-    if (!result.success) return res.status(500).json({ error: result.error || "Backup failed" });
-    await logAction("WEB_ADMIN", "BACKUP", result.filename, { size: result.size });
-    res.json(result);
-  } catch(e) { res.status(500).json({ error: e.message }); }
-});
-
-app.put("/api/admin/users/:telegramId", express.json(), async (req, res) => {
-  if (!checkAdminSecret(req, res)) return;
-  try {
-    const telegramId = String(req.params.telegramId || "").trim();
-    const data = {};
-    if (req.body.vipLevel !== undefined) data.vipLevel = Math.max(0, Number(req.body.vipLevel) || 0);
-    if (req.body.isBlocked !== undefined) {
-      const blocked = req.body.isBlocked === true || req.body.isBlocked === "true";
-      data.isBlocked = blocked;
-      data.isBanned = blocked;
-    }
-    if (req.body.isBanned !== undefined) {
-      data.isBanned = req.body.isBanned === true || req.body.isBanned === "true";
-    }
-    if (!Object.keys(data).length) return res.status(400).json({ error: "No fields to update" });
-
-    const user = await prisma.user.update({ where: { telegramId }, data });
-    await logAction("WEB_ADMIN", "UPDATE_USER", telegramId, data);
-    res.json({ success: true, user });
-  } catch(e) { res.status(400).json({ error: e.message }); }
-});
-
-app.get("/api/admin/users", async (req, res) => {
-  if (!checkAdminSecret(req, res)) return;
-  try {
-    const limit = Math.min(Number(req.query.limit) || 20, 100);
-    const skip = Number(req.query.skip) || 0;
-    const search = (req.query.search || "").trim();
-    const where = search ? {
-      OR: [
-        { telegramId: { contains: search } },
-        { username: { contains: search, mode: "insensitive" } },
-        { firstName: { contains: search, mode: "insensitive" } },
-      ],
-    } : {};
-    const [users, total] = await Promise.all([
-      prisma.user.findMany({ where, orderBy: { createdAt: "desc" }, take: limit, skip, include: { _count: { select: { orders: true } } } }),
-      prisma.user.count({ where }),
-    ]);
-    const wallets = users.length
-      ? await prisma.wallet.findMany({
-          where: { odelegramId: { in: users.map((user) => user.telegramId) } },
-          select: { odelegramId: true, balance: true },
-        })
-      : [];
-    const walletByTelegramId = new Map(wallets.map((wallet) => [wallet.odelegramId, wallet]));
-    res.json({
-      users: users.map((user) => ({
-        ...user,
-        walletBalance: walletByTelegramId.get(user.telegramId)?.balance ?? user.balance ?? 0,
-      })),
-      total,
-    });
   } catch(e) { res.status(500).json({ error: e.message }); }
 });
 
@@ -2641,137 +2088,43 @@ app.post("/api/admin/upload/image", (req, res, next) => {
   res.json({ success: true, url: `/uploads/products/${req.file.filename}` });
 });
 
-// Settings CRUD
-app.get("/api/admin/settings", async (req, res) => {
-  if (!checkAdminSecret(req, res)) return;
-  try {
-    const keys = ["SHOP_NAME", "SHOP_BANK_NAME", "SHOP_BANK_ACCOUNT", "SHOP_BANK_ACCOUNT_NAME", "SHOP_SUPPORT_USERNAME", "SHOP_BANNER_TEXT", "WELCOME_GREETING"];
-    const rows = await prisma.setting.findMany({ where: { key: { in: keys } } });
-    const settings = Object.fromEntries(keys.map(k => [k, ""]));
-    rows.forEach(r => { settings[r.key] = r.value; });
-    res.json({ settings });
-  } catch(e) { res.status(500).json({ error: e.message }); }
-});
-
-app.put("/api/admin/settings", express.json(), async (req, res) => {
-  if (!checkAdminSecret(req, res)) return;
-  try {
-    const allowed = ["SHOP_NAME", "SHOP_BANK_NAME", "SHOP_BANK_ACCOUNT", "SHOP_BANK_ACCOUNT_NAME", "SHOP_SUPPORT_USERNAME", "SHOP_BANNER_TEXT", "WELCOME_GREETING"];
-    const ops = Object.entries(req.body)
-      .filter(([k]) => allowed.includes(k))
-      .map(([k, v]) => prisma.setting.upsert({ where: { key: k }, update: { value: String(v) }, create: { key: k, value: String(v) } }));
-    await Promise.all(ops);
-    await logAction("WEB_ADMIN", "UPDATE_SETTINGS", "settings", req.body);
-    res.json({ success: true });
-  } catch(e) { res.status(400).json({ error: e.message }); }
-});
-
-// Cấu hình GPT2API (cửa hàng API key) đã chuyển sang React admin:
-// GET/PUT /api/admin-react/gpt2api/config (src/api-routes.js). Route cũ ?secret=
-// ở đây đã bỏ — không có UI nào còn gọi nó.
-
-// VIP Levels CRUD
-app.get("/api/admin/vip-levels", async (req, res) => {
-  if (!checkAdminSecret(req, res)) return;
-  try {
-    const levels = await prisma.vipLevel.findMany({ orderBy: { level: "asc" } });
-    res.json({ levels });
-  } catch(e) { res.status(500).json({ error: e.message }); }
-});
-
-app.put("/api/admin/vip-levels/:level", express.json(), async (req, res) => {
-  if (!checkAdminSecret(req, res)) return;
-  try {
-    const level = Number(req.params.level);
-    if (!Number.isInteger(level) || level < 0) {
-      return res.status(400).json({ error: "Cấp VIP không hợp lệ" });
-    }
-    const parsed = parseVipLevelUpdate(req.body);
-    if (!parsed.ok) return res.status(400).json({ error: parsed.error });
-    const vip = await prisma.vipLevel.update({ where: { level }, data: parsed.data });
-    if (!vip) return res.status(404).json({ error: "Không tìm thấy cấp VIP cần sửa" });
-    invalidateVipLevelsCache();
-    await logAction("WEB_ADMIN", "UPDATE_VIP", String(level), parsed.data);
-    res.json({ success: true, vip });
-  } catch(e) { res.status(400).json({ error: e.message }); }
-});
-
-// Referrals (read-only)
-app.get("/api/admin/referrals", async (req, res) => {
-  if (!checkAdminSecret(req, res)) return;
-  try {
-    const limit = Math.min(Number(req.query.limit) || 50, 200);
-    const skip = Number(req.query.skip) || 0;
-    const referrals = await prisma.referral.findMany({ orderBy: { createdAt: "desc" }, take: limit, skip });
-    const total = await prisma.referral.count();
-    const uids = [...new Set([...referrals.map(r => r.referrerId), ...referrals.map(r => r.refereeId)])];
-    const users = uids.length ? await prisma.user.findMany({ where: { id: { in: uids } }, select: { id: true, telegramId: true, username: true, firstName: true } }) : [];
-    const userById = new Map(users.map(u => [u.id, u]));
-    res.json({ referrals: referrals.map(r => ({ ...r, referrer: userById.get(r.referrerId), referee: userById.get(r.refereeId) })), total });
-  } catch(e) { res.status(500).json({ error: e.message }); }
-});
-
-// Stock items detail (list individual items, delete single)
-app.get("/api/admin/stock/:productId/items", async (req, res) => {
-  if (!checkAdminSecret(req, res)) return;
-  try {
-    const sold = req.query.sold === "true" ? true : req.query.sold === "false" ? false : undefined;
-    const limit = Math.min(Number(req.query.limit) || 50, 200);
-    const skip = Number(req.query.skip) || 0;
-    const where = { productId: req.params.productId };
-    if (sold !== undefined) where.isSold = sold;
-    const [items, total] = await Promise.all([
-      prisma.stockItem.findMany({ where, orderBy: { createdAt: "desc" }, take: limit, skip }),
-      prisma.stockItem.count({ where }),
-    ]);
-    res.json({ items, total });
-  } catch(e) { res.status(500).json({ error: e.message }); }
-});
-
-app.delete("/api/admin/stock/:productId/items/:itemId", async (req, res) => {
-  if (!checkAdminSecret(req, res)) return;
-  try {
-    const item = await prisma.stockItem.findUnique({ where: { id: req.params.itemId } });
-    if (!item || item.productId !== req.params.productId) return res.status(404).json({ error: "Item not found" });
-    if (item.isSold) return res.status(400).json({ error: "Cannot delete sold item" });
-    await prisma.stockItem.delete({ where: { id: req.params.itemId } });
-    invalidateCategoryCache();
-    res.json({ success: true });
-  } catch(e) { res.status(400).json({ error: e.message }); }
-});
-
-// Public coupon validate (for web shop)
+// Public coupon validate (for web shop — dùng chung validateCoupon chuẩn của coupon.js)
 app.get("/api/shop/coupon/:code", async (req, res) => {
   try {
     const code = String(req.params.code || "").trim().toUpperCase();
     const amount = Number(req.query.amount) || 0;
     const telegramId = req.query.telegramId ? String(req.query.telegramId) : null;
     if (!code) return res.status(400).json({ error: "code required" });
-    const coupon = await prisma.coupon.findUnique({ where: { code } });
-    if (!coupon || !coupon.isActive) return res.status(404).json({ error: "Mã không tồn tại hoặc đã hết hạn" });
-    if (coupon.expiresAt && new Date() > coupon.expiresAt) return res.status(400).json({ error: "Mã đã hết hạn" });
-    if (coupon.maxUses && coupon.usedCount >= coupon.maxUses) return res.status(400).json({ error: "Mã đã dùng hết lượt" });
-    if (coupon.minOrder && amount < coupon.minOrder) return res.status(400).json({ error: `Đơn tối thiểu ${coupon.minOrder.toLocaleString()}đ` });
-    // VIP-only coupon check
-    if (coupon.vipOnly) {
-      if (!telegramId) return res.status(403).json({ error: "Mã này chỉ dành cho thành viên VIP" });
-      const user = await prisma.user.findUnique({ where: { telegramId }, select: { vipLevel: true } });
-      if (!user || user.vipLevel < 1) return res.status(403).json({ error: "Mã này chỉ dành cho thành viên VIP" });
+    const result = await validateCoupon(code, amount, telegramId);
+    if (!result.valid) {
+      if (result.error === "EXPIRED") return res.status(400).json({ error: "Mã đã hết hạn" });
+      if (result.error === "USED_UP") return res.status(400).json({ error: "Mã đã dùng hết lượt" });
+      if (result.error === "MIN_ORDER") {
+        return res.status(400).json({ error: `Đơn tối thiểu ${(Number(result.minOrder) || 0).toLocaleString("vi-VN")}đ` });
+      }
+      if (result.error === "VIP_REQUIRED") {
+        const lvl = Number(result.vipLevel) > 1 ? ` cấp ${result.vipLevel}+` : "";
+        return res.status(403).json({ error: `Mã này chỉ dành cho thành viên VIP${lvl}` });
+      }
+      return res.status(404).json({ error: "Mã không tồn tại hoặc đã hết hạn" });
     }
-    let discount = coupon.discountType === "FIXED" ? coupon.discount : Math.floor(amount * coupon.discount / 100);
-    if (coupon.maxDiscount && discount > coupon.maxDiscount) discount = coupon.maxDiscount;
-    res.json({ valid: true, code, discountType: coupon.discountType, discountValue: coupon.discount, discountAmount: discount, maxDiscount: coupon.maxDiscount });
+    const coupon = result.coupon;
+    const discountAmount = calculateDiscount(coupon, amount);
+    res.json({
+      valid: true,
+      code: coupon.code || code,
+      discountType: coupon.discountType,
+      discountValue: coupon.discountValue ?? coupon.discount,
+      discountAmount,
+      maxDiscount: coupon.maxDiscount || 0,
+    });
   } catch(e) { res.status(500).json({ error: e.message }); }
 });
 
-// Serve admin panel
-app.get("/admin", (_req, res) => {
-  res.sendFile(path.join(publicDir, "admin", "index.html"));
+// Redirect legacy /admin UI to React Admin v4 (/admin-new)
+app.get(["/admin", "/admin/", "/admin/*"], (_req, res) => {
+  res.redirect(302, "/admin-new");
 });
-
-app.use("/admin", express.static(path.join(publicDir, "admin"), {
-  maxAge: process.env.NODE_ENV === "production" ? "1h" : 0,
-}));
 
 // Start the server
 start();

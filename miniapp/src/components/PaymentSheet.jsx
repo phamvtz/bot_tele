@@ -6,6 +6,25 @@ import { tmaFetch } from "../lib/api.js";
 import { tr } from "../lib/i18n.js";
 import { useToast } from "./Toast.jsx";
 
+function PaymentCountdown({ expiresAt, hasShortId }) {
+  const [now, setNow] = useState(Date.now());
+  useEffect(() => {
+    if (!expiresAt) return undefined;
+    const t = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(t);
+  }, [expiresAt]);
+  const countdown = formatCountdown(expiresAt, now);
+  if (!countdown) return null;
+  return (
+    <>
+      {hasShortId && <span className="text-zinc-600">·</span>}
+      <span className={countdown.totalSec < 120 ? "text-amber-400" : "text-zinc-300"}>
+        Còn {countdown.text}
+      </span>
+    </>
+  );
+}
+
 export default function PaymentSheet({
   session,
   lang = "vi",
@@ -16,7 +35,6 @@ export default function PaymentSheet({
   const [checking, setChecking] = useState(false);
   const [canceling, setCanceling] = useState(false);
   const [orderPhase, setOrderPhase] = useState("PENDING");
-  const [now, setNow] = useState(Date.now());
   const { showToast } = useToast();
 
   const payment = session?.payment;
@@ -29,16 +47,13 @@ export default function PaymentSheet({
   }, [targetId, session?.status]);
 
   useEffect(() => {
-    if (!session) return undefined;
-    const t = setInterval(() => setNow(Date.now()), 1000);
-    return () => clearInterval(t);
-  }, [session]);
-
-  useEffect(() => {
     if (!session || !targetId) return undefined;
     let cancelled = false;
+    let inFlight = false;
 
     const poll = async () => {
+      if (inFlight || document.hidden) return;
+      inFlight = true;
       try {
         if (isOrder) {
           const res = await tmaFetch(`/orders/${targetId}`);
@@ -76,6 +91,9 @@ export default function PaymentSheet({
           }
         }
       } catch {}
+      finally {
+        inFlight = false;
+      }
     };
 
     const timer = setInterval(poll, 4000);
@@ -86,8 +104,6 @@ export default function PaymentSheet({
   }, [session, targetId, isOrder, onCompleted, onCanceled, showToast]);
 
   if (!session || !payment) return null;
-
-  const countdown = formatCountdown(payment.expiresAt, now);
 
   const handleCopy = async (val, label) => {
     const ok = await copyToClipboard(val);
@@ -149,7 +165,7 @@ export default function PaymentSheet({
   };
 
   return (
-    <div className="fixed inset-0 z-[70] flex items-end justify-center bg-black/80 backdrop-blur-sm animate-fade-in">
+    <div className="fixed inset-0 z-[70] flex items-end justify-center bg-black/85 animate-fade-in">
       <div className="w-full max-w-lg bg-card border-t border-white/10 rounded-t-[24px] px-5 pt-3 pb-safe-sheet max-h-[92vh] overflow-y-auto animate-sheet-up">
         <div className="w-9 h-1 rounded-full bg-zinc-700/80 mx-auto mb-4" />
 
@@ -160,14 +176,7 @@ export default function PaymentSheet({
             </h3>
             <div className="flex items-center gap-2 text-[12px] text-zinc-400 mt-0.5 font-mono tabular">
               {session.shortId && <span>#{session.shortId}</span>}
-              {countdown && (
-                <>
-                  {session.shortId && <span className="text-zinc-600">·</span>}
-                  <span className={countdown.totalSec < 120 ? "text-amber-400" : "text-zinc-300"}>
-                    Còn {countdown.text}
-                  </span>
-                </>
-              )}
+              <PaymentCountdown expiresAt={payment.expiresAt} hasShortId={Boolean(session.shortId)} />
             </div>
           </div>
           <button

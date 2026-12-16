@@ -2,7 +2,7 @@ import { Markup } from "telegraf";
 import { prisma } from "./db.js";
 import { getMenuIconIdsSync, iconOf } from "./menu-config.js";
 import { escapeHtml, formatCurrency, renderTelegramEmoji } from "./bot-ui/format.js";
-import { safeEditOrReply } from "./bot-ui/safe.js";
+import { safeEditOrReply, answerCallback } from "./bot-ui/safe.js";
 import { logAction, Actions } from "./audit.js";
 import { sendLog } from "./lib/logger.js";
 import {
@@ -479,13 +479,13 @@ export async function handleFlashSaleWizardText(ctx, session, text, { sessions }
 export function registerFlashSaleAdmin(bot, { sessions, isAdmin }) {
     bot.action("ADMIN:FLASHSALE", async (ctx) => {
         if (!isAdmin(ctx.from?.id)) return ctx.answerCbQuery();
-        await ctx.answerCbQuery();
+        answerCallback(ctx);
         await showFlashSaleList(ctx);
     });
 
     bot.action("ADMIN:FLASHSALE_NEW", async (ctx) => {
         if (!isAdmin(ctx.from?.id)) return ctx.answerCbQuery();
-        await ctx.answerCbQuery();
+        answerCallback(ctx);
         await showProductPicker(ctx);
     });
 
@@ -519,7 +519,7 @@ export function registerFlashSaleAdmin(bot, { sessions, isAdmin }) {
             await ctx.answerCbQuery(`Sản phẩm này đang ${statusText(clash.status)}. Đóng đợt đó trước.`, { show_alert: true });
             return;
         }
-        await ctx.answerCbQuery();
+        answerCallback(ctx);
 
         if (totalDiscount) {
             if (profiles.length > 1) {
@@ -610,7 +610,7 @@ export function registerFlashSaleAdmin(bot, { sessions, isAdmin }) {
         if (!session || session.action !== "CREATE_FLASHSALE") {
             return ctx.answerCbQuery("Phiên tạo đã hết — bấm Tạo đợt mới để bắt đầu lại", { show_alert: true });
         }
-        await ctx.answerCbQuery();
+        answerCallback(ctx);
 
         const choice = ctx.match[1];
         let targetProfileId = null;
@@ -688,7 +688,7 @@ export function registerFlashSaleAdmin(bot, { sessions, isAdmin }) {
         if (!session) return;
         const pct = normalizeDiscountPct(ctx.match[1]);
         if (!pct) return ctx.answerCbQuery("Mức giảm không hợp lệ", { show_alert: true });
-        await ctx.answerCbQuery();
+        answerCallback(ctx);
         await applyDiscount(ctx, session, pct);
     });
 
@@ -698,7 +698,7 @@ export function registerFlashSaleAdmin(bot, { sessions, isAdmin }) {
         if (!session) return;
         const mins = Number(ctx.match[1]);
         if (!Number.isFinite(mins) || mins < 1 || mins > 1440) return ctx.answerCbQuery("Số phút không hợp lệ", { show_alert: true });
-        await ctx.answerCbQuery();
+        answerCallback(ctx);
         await applyValidity(ctx, session, mins);
     });
 
@@ -706,7 +706,7 @@ export function registerFlashSaleAdmin(bot, { sessions, isAdmin }) {
         if (!isAdmin(ctx.from?.id)) return ctx.answerCbQuery();
         const session = await wizardSessionAt(ctx, 4);
         if (!session) return;
-        await ctx.answerCbQuery();
+        answerCallback(ctx);
         await applySlots(ctx, session, Number(ctx.match[1]));
     });
 
@@ -735,7 +735,7 @@ export function registerFlashSaleAdmin(bot, { sessions, isAdmin }) {
             await ctx.answerCbQuery("Phiên tạo đã hết hạn, vui lòng tạo lại", { show_alert: true });
             return showProductPicker(ctx);
         }
-        await ctx.answerCbQuery();
+        answerCallback(ctx);
         // Xoá TRƯỚC khi tạo: nếu `createFlashSale` ném lỗi, session đã nhập vẫn nên hết
         // hiệu lực — để lại là admin bấm Gửi ngay lần nữa và tạo hai đợt giống hệt nhau.
         sessions.delete(ctx.from.id);
@@ -797,7 +797,7 @@ export function registerFlashSaleAdmin(bot, { sessions, isAdmin }) {
 
     bot.action(/^ADMIN:FLASHSALE_VIEW:(.+)$/, async (ctx) => {
         if (!isAdmin(ctx.from?.id)) return ctx.answerCbQuery();
-        await ctx.answerCbQuery();
+        answerCallback(ctx);
         await showFlashSaleDetail(ctx, ctx.match[1]);
     });
 
@@ -835,7 +835,7 @@ export function registerFlashSaleAdmin(bot, { sessions, isAdmin }) {
      */
     bot.action(/^ADMIN:FLASHSALE_DEL:(.+)$/, async (ctx) => {
         if (!isAdmin(ctx.from?.id)) return ctx.answerCbQuery();
-        await ctx.answerCbQuery();
+        answerCallback(ctx);
         const sale = await getFlashSale(ctx.match[1]);
         if (!sale) return showFlashSaleList(ctx);
         const live = LIVE_STATUSES.includes(sale.status);

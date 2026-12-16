@@ -154,16 +154,14 @@ export async function getVipLevels() {
  * Get user's VIP info
  */
 export async function getUserVipInfo(userId) {
-    const user = await prisma.user.findUnique({ where: { id: userId } });
+    const [user, levels] = await Promise.all([
+        prisma.user.findUnique({ where: { id: userId } }),
+        getVipLevels(),
+    ]);
     if (!user) return null;
 
-    const currentLevel = await prisma.vipLevel.findUnique({
-        where: { level: user.vipLevel },
-    });
-
-    const nextLevel = await prisma.vipLevel.findFirst({
-        where: { level: user.vipLevel + 1 },
-    });
+    const currentLevel = levels.find((l) => l.level === user.vipLevel) || null;
+    const nextLevel = levels.find((l) => l.level === (user.vipLevel ?? 0) + 1) || null;
 
     return {
         user,

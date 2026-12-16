@@ -22,6 +22,7 @@ import { logAction } from "./audit.js";
 import { getVipDiscount } from "./vip.js";
 import { apiKeyMessage } from "./bot-ui/apikey-messages.js";
 import { iconOf } from "./menu-config.js";
+import { getApiKeys as loadSellerApiKeys } from "./seller-api.js";
 
 const router = Router();
 
@@ -64,16 +65,11 @@ export function verifyUserApiKey(key) {
     return { ok: true, telegramId: parsed.telegramId };
 }
 
-// Cache 10s danh sách seller_api_keys để chặn key đã bị Admin tắt và kiểm tra quyền gửi notify sang người khác.
-let _sellerKeysCache = { at: 0, list: [] };
+// Dùng chung cache 15s seller_api_keys với seller-api.js (tự động invalidate khi saveApiKeys).
 async function loadCachedSellerKeys() {
-    if (Date.now() - _sellerKeysCache.at < 10_000) return _sellerKeysCache.list;
     try {
-        const row = await prisma.setting?.findUnique?.({ where: { key: "seller_api_keys" } });
-        const parsed = row?.value ? JSON.parse(row.value) : [];
-        const list = Array.isArray(parsed) ? parsed : [];
-        _sellerKeysCache = { at: Date.now(), list };
-        return list;
+        const list = await loadSellerApiKeys();
+        return Array.isArray(list) ? list : [];
     } catch {
         return [];
     }

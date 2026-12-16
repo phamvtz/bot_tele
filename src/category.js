@@ -34,6 +34,7 @@ function categoryCopy(lang = "vi") {
 }
 
 const _cache = new Map();
+let _categoryCacheVersion = 0;
 function cacheGet(key) {
     const entry = _cache.get(key);
     if (!entry) return null;
@@ -41,7 +42,11 @@ function cacheGet(key) {
     return entry.value;
 }
 function cacheSet(key, value) { _cache.set(key, { value, ts: Date.now() }); }
-export function invalidateCategoryCache() { _cache.clear(); }
+export function getCategoryCacheVersion() { return _categoryCacheVersion; }
+export function invalidateCategoryCache() {
+    _categoryCacheVersion += 1;
+    _cache.clear();
+}
 
 async function getAllCategories() {
     const cached = cacheGet("all_categories");

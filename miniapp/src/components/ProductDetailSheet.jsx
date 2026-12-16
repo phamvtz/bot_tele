@@ -136,7 +136,7 @@ export default function ProductDetailSheet({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/80 backdrop-blur-sm animate-fade-in">
+    <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/85 animate-fade-in">
       <div className="w-full max-w-lg bg-card border-t border-white/10 rounded-t-[24px] px-5 pt-3 pb-safe-sheet max-h-[90vh] overflow-y-auto animate-sheet-up">
         <div className="w-9 h-1 rounded-full bg-zinc-700/80 mx-auto mb-4" />
 

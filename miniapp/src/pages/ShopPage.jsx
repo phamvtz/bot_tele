@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from "react";
+import React, { memo, useMemo, useState } from "react";
 import { Search, Plus } from "lucide-react";
 import {
   formatUsd,
@@ -277,94 +277,109 @@ export default function ShopPage({
         </div>
       ) : (
         <div className="grid grid-cols-2 gap-2.5">
-          {filteredProducts.map((p) => {
-            const pCopy = getLocalizedProductCopy(p, lang);
-            const iconUrl = resolveProductIconUrl(p);
-            const soldCount = Math.max(0, Number(p.soldCount) || 0);
-            const usd = p.priceUsd ?? Number((p.priceVnd / rate).toFixed(2));
-            return (
-              <button
-                key={p.id}
-                type="button"
-                onClick={() => {
-                  hapticImpact("light");
-                  onSelectProduct?.(p);
-                }}
-                className={`group text-left rounded-2xl bg-card border p-3.5 flex flex-col justify-between transition-colors active:bg-elevated ${
-                  p.inStock
-                    ? "border-white/[0.07] hover:border-white/20"
-                    : "border-white/[0.04] opacity-55"
-                }`}
-              >
-                <div>
-                  <div className="flex items-start justify-between gap-2 mb-3">
-                    <div className="w-10 h-10 rounded-xl bg-elevated border border-white/[0.07] flex items-center justify-center overflow-hidden shrink-0">
-                      {iconUrl ? (
-                        <img
-                          src={iconUrl}
-                          alt={pCopy.name}
-                          loading="lazy"
-                          className="w-5 h-5 object-contain"
-                        />
-                      ) : (
-                        <span className="font-mono text-[11px] font-semibold text-zinc-300">
-                          {getProductMonogram(p)}
-                        </span>
-                      )}
-                    </div>
-
-                    <div className="flex items-center gap-1.5">
-                      {p.flashPct > 0 && (
-                        <span className="px-1.5 py-0.5 rounded bg-amber-400/15 text-amber-300 text-[10.5px] font-mono font-semibold">
-                          −{p.flashPct}%
-                        </span>
-                      )}
-                      <span className="inline-flex items-center gap-1 text-[11px] text-zinc-400 font-mono">
-                        <span
-                          className={`w-1.5 h-1.5 rounded-full ${
-                            !p.inStock ? "bg-rose-400" : "bg-emerald-400"
-                          }`}
-                        />
-                        {!p.inStock
-                          ? tr(lang, "outOfStock")
-                          : p.stockCount !== null && p.stockCount !== undefined
-                            ? p.stockCount
-                            : "Auto"}
-                      </span>
-                    </div>
-                  </div>
-
-                  <div className="text-[13.5px] font-medium text-zinc-100 line-clamp-2 leading-[1.35] min-h-[2.45rem] tracking-[-0.01em]">
-                    {pCopy.name}
-                  </div>
-
-                  <div className="mt-1.5 flex items-center gap-1 text-[11px] text-zinc-400 tabular">
-                    <span>{tr(lang, "sold")}</span>
-                    <span className="font-mono text-zinc-300">
-                      {soldCount.toLocaleString("vi-VN")}
-                    </span>
-                  </div>
-                </div>
-
-                <div className="mt-3 pt-2.5 border-t border-white/[0.05]">
-                  {p.deliveryMode === "CONTACT" || p.priceVnd <= 0 ? (
-                    <span className="text-[12.5px] font-medium text-zinc-300">{sheetTr(lang, "contactPrice")}</span>
-                  ) : (
-                    <div className="flex items-baseline justify-between gap-1 tabular">
-                      <span className="font-mono text-[15px] font-semibold text-zinc-100 tracking-[-0.02em]">
-                        {formatUsd(usd)}
-                      </span>
-                      <span className="font-mono text-[11px] text-zinc-500">
-                        {formatVnd(p.priceVnd)}
-                      </span>
-                    </div>
-                  )}
-                </div>
-              </button>
-            );
-          })}
+          {filteredProducts.map((p) => (
+            <ProductCard
+              key={p.id}
+              p={p}
+              lang={lang}
+              rate={rate}
+              onSelectProduct={onSelectProduct}
+            />
+          ))}
         </div>
       )}
     </div>
   );
 }
+
+const ProductCard = memo(function ProductCard({ p, lang, rate, onSelectProduct }) {
+  const [imgErr, setImgErr] = useState(false);
+  const pCopy = getLocalizedProductCopy(p, lang);
+  const iconUrl = !imgErr ? resolveProductIconUrl(p) : null;
+  const soldCount = Math.max(0, Number(p.soldCount) || 0);
+  const usd = p.priceUsd ?? Number((p.priceVnd / rate).toFixed(2));
+
+  return (
+    <button
+      type="button"
+      onClick={() => {
+        hapticImpact("light");
+        onSelectProduct?.(p);
+      }}
+      className={`group text-left rounded-2xl bg-card border p-3.5 flex flex-col justify-between transition-colors active:bg-elevated ${
+        p.inStock
+          ? "border-white/[0.07] hover:border-white/20"
+          : "border-white/[0.04] opacity-55"
+      }`}
+    >
+      <div>
+        <div className="flex items-start justify-between gap-2 mb-3">
+          <div className="w-10 h-10 rounded-xl bg-elevated border border-white/[0.07] flex items-center justify-center overflow-hidden shrink-0">
+            {iconUrl ? (
+              <img
+                src={iconUrl}
+                alt={pCopy.name}
+                width={20}
+                height={20}
+                loading="lazy"
+                decoding="async"
+                onError={() => setImgErr(true)}
+                className="w-5 h-5 object-contain"
+              />
+            ) : (
+              <span className="font-mono text-[11px] font-semibold text-zinc-300">
+                {getProductMonogram(p)}
+              </span>
+            )}
+          </div>
+
+          <div className="flex items-center gap-1.5">
+            {p.flashPct > 0 && (
+              <span className="px-1.5 py-0.5 rounded bg-amber-400/15 text-amber-300 text-[10.5px] font-mono font-semibold">
+                −{p.flashPct}%
+              </span>
+            )}
+            <span className="inline-flex items-center gap-1 text-[11px] text-zinc-400 font-mono">
+              <span
+                className={`w-1.5 h-1.5 rounded-full ${
+                  !p.inStock ? "bg-rose-400" : "bg-emerald-400"
+                }`}
+              />
+              {!p.inStock
+                ? tr(lang, "outOfStock")
+                : p.stockCount !== null && p.stockCount !== undefined
+                  ? p.stockCount
+                  : "Auto"}
+            </span>
+          </div>
+        </div>
+
+        <div className="text-[13.5px] font-medium text-zinc-100 line-clamp-2 leading-[1.35] min-h-[2.45rem] tracking-[-0.01em]">
+          {pCopy.name}
+        </div>
+
+        <div className="mt-1.5 flex items-center gap-1 text-[11px] text-zinc-400 tabular">
+          <span>{tr(lang, "sold")}</span>
+          <span className="font-mono text-zinc-300">
+            {soldCount.toLocaleString("vi-VN")}
+          </span>
+        </div>
+      </div>
+
+      <div className="mt-3 pt-2.5 border-t border-white/[0.05]">
+        {p.deliveryMode === "CONTACT" || p.priceVnd <= 0 ? (
+          <span className="text-[12.5px] font-medium text-zinc-300">{sheetTr(lang, "contactPrice")}</span>
+        ) : (
+          <div className="flex items-baseline justify-between gap-1 tabular">
+            <span className="font-mono text-[15px] font-semibold text-zinc-100 tracking-[-0.02em]">
+              {formatUsd(usd)}
+            </span>
+            <span className="font-mono text-[11px] text-zinc-500">
+              {formatVnd(p.priceVnd)}
+            </span>
+          </div>
+        )}
+      </div>
+    </button>
+  );
+});

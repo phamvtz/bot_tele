@@ -8,6 +8,7 @@ import Pagination from "../components/Pagination";
 import TabFilter from "../components/TabFilter";
 import EmptyState from "../components/EmptyState";
 import { formatCurrency, formatDate } from "../utils/format";
+import { useDebouncedValue } from "../utils/useDebouncedValue";
 
 const normalizeFormTranslations = (raw) => ({
   en: {
@@ -82,6 +83,7 @@ export default function Products() {
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(20);
   const [search, setSearch] = useState("");
+  const debouncedSearch = useDebouncedValue(search, 300);
   const [status, setStatus] = useState("all");
   const [categoryFilter, setCategoryFilter] = useState("");
   const [modeFilter, setModeFilter] = useState("");
@@ -104,9 +106,9 @@ export default function Products() {
   }
 
   const { data, isLoading } = useQuery({
-    queryKey: ["products", page, pageSize, search, status, categoryFilter, modeFilter, sortCol, sortDir],
+    queryKey: ["products", page, pageSize, debouncedSearch, status, categoryFilter, modeFilter, sortCol, sortDir],
     queryFn: () => api.products({
-      page, limit: pageSize, search, status, sort: sortCol, order: sortDir,
+      page, limit: pageSize, search: debouncedSearch, status, sort: sortCol, order: sortDir,
       ...(categoryFilter ? { categoryId: categoryFilter } : {}),
       ...(modeFilter ? { deliveryMode: modeFilter } : {})
     }),
@@ -245,7 +247,7 @@ export default function Products() {
         <TabFilter tabs={STATUS_TABS} active={status} onChange={(v) => { setStatus(v); setPage(1); }} />
 
         <div className="pt-1 border-t border-slate-800/60">
-          <SearchBar placeholder="Tìm tên, mã sản phẩm..." value={search} onChange={setSearch} onSearch={() => setPage(1)} />
+          <SearchBar placeholder="Tìm tên, mã sản phẩm..." value={search} onChange={(v) => { setSearch(v); setPage(1); }} onSearch={() => setPage(1)} />
         </div>
 
         {/* Filter Toolbar row */}

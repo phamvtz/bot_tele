@@ -48,6 +48,8 @@ SESSION_NOTES.md
 backups/
 .backup-*/
 .msg.txt
-bot_update.zip
+*.zip
+prisma_output.txt
 scripts/_*.mjs
 .claude/
+.agents/

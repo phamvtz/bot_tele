@@ -15,6 +15,7 @@ import { getVipLevels, setVipLevel, getVipEmoji } from "./vip.js";
 import { adminAddBalance, adminDeductBalance, getBalance, getTransactionHistory } from "./wallet.js";
 import { adminPanelMessage } from "./bot-ui/messages.js";
 import { escapeHtml } from "./bot-ui/format.js";
+import { answerCallback } from "./bot-ui/safe.js";
 import { buildAdminMenuKeyboard, buildReplyKeyboard } from "./bot-ui/keyboards.js";
 import { signReplyMiniAppToken } from "./middleware/tmaAuth.js";
 import { generateApiKey } from "./seller-api.js";
@@ -222,7 +223,7 @@ export function registerAdminCommands(bot) {
     });
 
     bot.action("ADMIN:PANEL", adminOnly, async (ctx) => {
-        await ctx.answerCbQuery();
+        answerCallback(ctx);
         await showAdminPanel(ctx, true);
     });
 
@@ -281,13 +282,13 @@ export function registerAdminCommands(bot) {
     });
 
     bot.action(["SHOW_ADMIN_PANEL", "ADMIN_PANEL"], adminOnly, async (ctx) => {
-        await ctx.answerCbQuery();
+        answerCallback(ctx);
         await showAdminPanel(ctx, true);
     });
 
     // === PRODUCTS MANAGEMENT ===
     bot.action("ADMIN:PRODUCTS", adminOnly, async (ctx) => {
-        await ctx.answerCbQuery();
+        answerCallback(ctx);
 
         const products = await prisma.product.findMany({ orderBy: { createdAt: "desc" } });
 
@@ -321,7 +322,7 @@ export function registerAdminCommands(bot) {
 
     // Add product - Step 1: Select category
     bot.action("ADMIN:ADD_PRODUCT", adminOnly, async (ctx) => {
-        await ctx.answerCbQuery();
+        answerCallback(ctx);
 
         const categories = await prisma.category.findMany({
             where: { isActive: true },
@@ -354,7 +355,7 @@ export function registerAdminCommands(bot) {
 
     // Add product - Step 2: Enter name after selecting category
     bot.action(/^ADMIN:ADD_PROD_CAT:(.+)$/i, adminOnly, async (ctx) => {
-        await ctx.answerCbQuery();
+        answerCallback(ctx);
         const categoryId = ctx.match[1];
 
         const category = await prisma.category.findUnique({ where: { id: categoryId } });
@@ -384,7 +385,7 @@ export function registerAdminCommands(bot) {
 
     // Edit product - Select product
     bot.action("ADMIN:EDIT_PRODUCT", adminOnly, async (ctx) => {
-        await ctx.answerCbQuery();
+        answerCallback(ctx);
 
         const products = await prisma.product.findMany({ orderBy: { createdAt: "desc" } });
 
@@ -402,7 +403,7 @@ export function registerAdminCommands(bot) {
 
     // Edit specific product
     bot.action(/^ADMIN:EDIT:(.+)$/, adminOnly, async (ctx) => {
-        await ctx.answerCbQuery();
+        answerCallback(ctx);
         const productId = ctx.match[1];
 
         const product = await prisma.product.findUnique({ where: { id: productId } });
@@ -494,7 +495,7 @@ export function registerAdminCommands(bot) {
 
     // Delete product
     bot.action(/^ADMIN:DELETE:(.+)$/, adminOnly, async (ctx) => {
-        await ctx.answerCbQuery();
+        answerCallback(ctx);
         const productId = ctx.match[1];
 
         const product = await prisma.product.findUnique({ where: { id: productId } });
@@ -532,7 +533,7 @@ export function registerAdminCommands(bot) {
 
     // Change price - Ask for new price
     bot.action(/^ADMIN:PRICE:(.+)$/, adminOnly, async (ctx) => {
-        await ctx.answerCbQuery();
+        answerCallback(ctx);
         const productId = ctx.match[1];
 
         const product = await prisma.product.findUnique({ where: { id: productId } });
@@ -552,7 +553,7 @@ export function registerAdminCommands(bot) {
 
     // Change payload - Ask for new payload
     bot.action(/^ADMIN:PAYLOAD:(.+)$/, adminOnly, async (ctx) => {
-        await ctx.answerCbQuery();
+        answerCallback(ctx);
         const productId = ctx.match[1];
 
         const product = await prisma.product.findUnique({ where: { id: productId } });
@@ -580,7 +581,7 @@ export function registerAdminCommands(bot) {
 
     // Rename product
     bot.action(/^ADMIN:RENAME:(.+)$/, adminOnly, async (ctx) => {
-        await ctx.answerCbQuery();
+        answerCallback(ctx);
         const productId = ctx.match[1];
         const product = await prisma.product.findUnique({ where: { id: productId } });
         if (!product) return ctx.reply(`${iconOf("STATUS_ERROR")} Không tìm thấy sản phẩm`);
@@ -594,7 +595,7 @@ export function registerAdminCommands(bot) {
 
     // Recode product
     bot.action(/^ADMIN:RECODE:(.+)$/, adminOnly, async (ctx) => {
-        await ctx.answerCbQuery();
+        answerCallback(ctx);
         const productId = ctx.match[1];
         const product = await prisma.product.findUnique({ where: { id: productId } });
         if (!product) return ctx.reply(`${iconOf("STATUS_ERROR")} Không tìm thấy sản phẩm`);
@@ -608,7 +609,7 @@ export function registerAdminCommands(bot) {
 
     // VIP price
     bot.action(/^ADMIN:VIP_PRICE:(.+)$/, adminOnly, async (ctx) => {
-        await ctx.answerCbQuery();
+        answerCallback(ctx);
         const productId = ctx.match[1];
         const product = await prisma.product.findUnique({ where: { id: productId } });
         if (!product) return ctx.reply(`${iconOf("STATUS_ERROR")} Không tìm thấy sản phẩm`);
@@ -626,7 +627,7 @@ export function registerAdminCommands(bot) {
 
     // Move to category
     bot.action(/^ADMIN:MOVE_CAT:(.+)$/, adminOnly, async (ctx) => {
-        await ctx.answerCbQuery();
+        answerCallback(ctx);
         const productId = ctx.match[1];
         const product = await prisma.product.findUnique({ where: { id: productId } });
         if (!product) return ctx.reply(`${iconOf("STATUS_ERROR")} Không tìm thấy sản phẩm`);
@@ -648,7 +649,7 @@ export function registerAdminCommands(bot) {
     });
 
     bot.action(/^ADMIN:SET_CAT:(.+):(.+)$/, adminOnly, async (ctx) => {
-        await ctx.answerCbQuery();
+        answerCallback(ctx);
         const productId = ctx.match[1];
         const categoryId = ctx.match[2];
         const [product, category] = await Promise.all([
@@ -667,7 +668,7 @@ export function registerAdminCommands(bot) {
 
     // Change product description
     bot.action(/^ADMIN:DESC:(.+)$/, adminOnly, async (ctx) => {
-        await ctx.answerCbQuery();
+        answerCallback(ctx);
         const productId = ctx.match[1];
 
         const product = await prisma.product.findUnique({ where: { id: productId } });
@@ -693,7 +694,7 @@ export function registerAdminCommands(bot) {
 
     // Set fake sold count
     bot.action(/^ADMIN:FAKE_SOLD:(.+)$/, adminOnly, async (ctx) => {
-        await ctx.answerCbQuery();
+        answerCallback(ctx);
         const productId = ctx.match[1];
         const product = await prisma.product.findUnique({ where: { id: productId } });
         if (!product) return ctx.reply(`${iconOf("STATUS_ERROR")} Không tìm thấy sản phẩm`);
@@ -714,7 +715,7 @@ export function registerAdminCommands(bot) {
 
     // Change product icon
     bot.action(/^ADMIN:ICON_PRODUCT:(.+)$/, adminOnly, async (ctx) => {
-        await ctx.answerCbQuery();
+        answerCallback(ctx);
         const productId = ctx.match[1];
         const product = await prisma.product.findUnique({ where: { id: productId } });
         if (!product) return ctx.reply(`${iconOf("STATUS_ERROR")} Không tìm thấy sản phẩm`);
@@ -736,7 +737,7 @@ export function registerAdminCommands(bot) {
 
     // Set product image
     bot.action(/^ADMIN:IMG:(.+)$/, adminOnly, async (ctx) => {
-        await ctx.answerCbQuery();
+        answerCallback(ctx);
         const productId = ctx.match[1];
         const product = await prisma.product.findUnique({ where: { id: productId } });
         if (!product) return ctx.reply(`${iconOf("STATUS_ERROR")} Không tìm thấy sản phẩm`);
@@ -750,7 +751,7 @@ export function registerAdminCommands(bot) {
 
     // Delete product image
     bot.action(/^ADMIN:IMG_DEL:(.+)$/, adminOnly, async (ctx) => {
-        await ctx.answerCbQuery();
+        answerCallback(ctx);
         const productId = ctx.match[1];
         await prisma.product.update({ where: { id: productId }, data: { imageFileId: null, imageUrl: null } });
         invalidateCategoryCache();
@@ -759,7 +760,7 @@ export function registerAdminCommands(bot) {
 
     // Add stock - Select product
     bot.action("ADMIN:ADD_STOCK", adminOnly, async (ctx) => {
-        await ctx.answerCbQuery();
+        answerCallback(ctx);
 
         const products = await prisma.product.findMany({
             where: { deliveryMode: "STOCK_LINES" },
@@ -786,7 +787,7 @@ export function registerAdminCommands(bot) {
     });
 
     bot.action(/^ADMIN:STOCK:(.+)$/, adminOnly, async (ctx) => {
-        await ctx.answerCbQuery();
+        answerCallback(ctx);
         const productId = ctx.match[1];
 
         const product = await prisma.product.findUnique({ where: { id: productId } });
@@ -818,7 +819,7 @@ export function registerAdminCommands(bot) {
 
     // Mode 1: nhập theo dòng (text hoặc .txt nhiều dòng)
     bot.action(/^ADMIN:STOCK_LINES:(.+)$/, adminOnly, async (ctx) => {
-        await ctx.answerCbQuery();
+        answerCallback(ctx);
         const productId = ctx.match[1];
         const product = await prisma.product.findUnique({ where: { id: productId } });
         if (!product) return ctx.reply(`${iconOf("STATUS_ERROR")} Sản phẩm không tồn tại`);
@@ -840,7 +841,7 @@ export function registerAdminCommands(bot) {
 
     // Mode 2: mỗi file .txt = 1 stock item nguyên content
     bot.action(/^ADMIN:STOCK_FILE:(.+)$/, adminOnly, async (ctx) => {
-        await ctx.answerCbQuery();
+        answerCallback(ctx);
         const productId = ctx.match[1];
         const product = await prisma.product.findUnique({ where: { id: productId } });
         if (!product) return ctx.reply(`${iconOf("STATUS_ERROR")} Sản phẩm không tồn tại`);
@@ -867,7 +868,7 @@ export function registerAdminCommands(bot) {
     });
 
     bot.action(/^ADMIN:STOCK_FILE_DONE:(.+)$/, adminOnly, async (ctx) => {
-        await ctx.answerCbQuery();
+        answerCallback(ctx);
         const productId = ctx.match[1];
         const session = adminSessions.get(ctx.from.id);
         const uploaded = session?.action === "ADD_STOCK_FILE_PER_ITEM" ? (session.uploadedCount || 0) : 0;
@@ -889,7 +890,7 @@ export function registerAdminCommands(bot) {
     });
 
     bot.action(/^ADMIN:CLEAR_STOCK:(.+)$/, adminOnly, async (ctx) => {
-        await ctx.answerCbQuery();
+        answerCallback(ctx);
         const productId = ctx.match[1];
         const product = await prisma.product.findUnique({ where: { id: productId } });
         if (!product) return ctx.editMessageText(
@@ -924,7 +925,7 @@ export function registerAdminCommands(bot) {
 
     // === ORDERS ===
     bot.action("ADMIN:ORDERS", adminOnly, async (ctx) => {
-        await ctx.answerCbQuery();
+        answerCallback(ctx);
 
         const orders = await prisma.order.findMany({
             orderBy: { createdAt: "desc" },
@@ -968,7 +969,7 @@ export function registerAdminCommands(bot) {
     // giá, xác nhận tay mà không đối soát chain là tự tặng hàng. Crypto đã có luồng
     // "tôi đã chuyển tiền" riêng để khách tự đẩy đơn lên cho poller soát.
     bot.action("ADMIN:ORDERS:PENDING", adminOnly, async (ctx) => {
-        await ctx.answerCbQuery();
+        answerCallback(ctx);
 
         const orders = await prisma.order.findMany({
             where: { status: "PENDING", paymentMethod: "vietqr" },
@@ -1010,7 +1011,7 @@ export function registerAdminCommands(bot) {
 
     // List categories
     bot.action("ADMIN:CATEGORIES", adminOnly, async (ctx) => {
-        await ctx.answerCbQuery();
+        answerCallback(ctx);
 
         const categories = await prisma.category.findMany({
             orderBy: [{ order: 'asc' }, { name: 'asc' }],
@@ -1048,7 +1049,7 @@ export function registerAdminCommands(bot) {
 
     // Add category - Step 1: Enter name
     bot.action("ADMIN:ADD_CATEGORY", adminOnly, async (ctx) => {
-        await ctx.answerCbQuery();
+        answerCallback(ctx);
         adminSessions.set(ctx.from.id, { action: "ADD_CATEGORY_NAME" });
 
         await ctx.editMessageText(
@@ -1064,7 +1065,7 @@ export function registerAdminCommands(bot) {
 
     // Edit category
     bot.action(/^ADMIN:EDIT_CAT:(.+)$/i, adminOnly, async (ctx) => {
-        await ctx.answerCbQuery();
+        answerCallback(ctx);
         const catId = ctx.match[1];
 
         const category = await prisma.category.findUnique({ where: { id: catId } });
@@ -1098,7 +1099,7 @@ export function registerAdminCommands(bot) {
 
     // Change category name
     bot.action(/^ADMIN:CAT_NAME:(.+)$/i, adminOnly, async (ctx) => {
-        await ctx.answerCbQuery();
+        answerCallback(ctx);
         const catId = ctx.match[1];
         adminSessions.set(ctx.from.id, { action: "EDIT_CATEGORY_NAME", categoryId: catId });
 
@@ -1113,7 +1114,7 @@ export function registerAdminCommands(bot) {
 
     // Change category icon
     bot.action(/^ADMIN:CAT_ICON:(.+)$/i, adminOnly, async (ctx) => {
-        await ctx.answerCbQuery();
+        answerCallback(ctx);
         const catId = ctx.match[1];
         const category = await prisma.category.findUnique({ where: { id: catId } });
         if (!category) return ctx.reply(`${iconOf("STATUS_ERROR")} Không tìm thấy danh mục`);
@@ -1136,7 +1137,7 @@ export function registerAdminCommands(bot) {
 
     // Change category order
     bot.action(/^ADMIN:CAT_ORDER:(.+)$/i, adminOnly, async (ctx) => {
-        await ctx.answerCbQuery();
+        answerCallback(ctx);
         const catId = ctx.match[1];
         adminSessions.set(ctx.from.id, { action: "EDIT_CATEGORY_ORDER", categoryId: catId });
 
@@ -1152,7 +1153,7 @@ export function registerAdminCommands(bot) {
 
     // Edit category description
     bot.action(/^ADMIN:CAT_DESC:(.+)$/i, adminOnly, async (ctx) => {
-        await ctx.answerCbQuery();
+        answerCallback(ctx);
         const catId = ctx.match[1];
         adminSessions.set(ctx.from.id, { action: "EDIT_CATEGORY_DESC", categoryId: catId });
         await ctx.editMessageText(
@@ -1163,7 +1164,7 @@ export function registerAdminCommands(bot) {
 
     // Edit category banner image
     bot.action(/^ADMIN:CAT_IMAGE:(.+)$/i, adminOnly, async (ctx) => {
-        await ctx.answerCbQuery();
+        answerCallback(ctx);
         const catId = ctx.match[1];
         adminSessions.set(ctx.from.id, { action: "EDIT_CATEGORY_IMAGE", categoryId: catId });
         await ctx.editMessageText(
@@ -1214,7 +1215,7 @@ export function registerAdminCommands(bot) {
 
     // Delete category confirmation
     bot.action(/^ADMIN:CAT_DELETE:(.+)$/i, adminOnly, async (ctx) => {
-        await ctx.answerCbQuery();
+        answerCallback(ctx);
         const catId = ctx.match[1];
 
         const category = await prisma.category.findUnique({
@@ -1291,7 +1292,7 @@ export function registerAdminCommands(bot) {
     // Màn hỏi lại cũng là chỗ hiện SỐ TIỀN và NỘI DUNG CHUYỂN KHOẢN để admin đối chiếu
     // với sao kê ngân hàng — đó mới là lý do tồn tại của nút này.
     bot.action(/^ADMIN:CONFIRM_PAY:(.+)$/, adminOnly, async (ctx) => {
-        await ctx.answerCbQuery();
+        answerCallback(ctx);
         const orderId = ctx.match[1];
 
         const order = await prisma.order.findUnique({ where: { id: orderId }, include: { product: true } });
@@ -1494,7 +1495,7 @@ export function registerAdminCommands(bot) {
 
     // === STATS ===
     bot.action("ADMIN:STATS", adminOnly, async (ctx) => {
-        await ctx.answerCbQuery();
+        answerCallback(ctx);
 
         await ctx.editMessageText(
             `${iconOf("ADMIN_STATS")} *Chọn khoảng thời gian:*`,
@@ -1513,7 +1514,7 @@ export function registerAdminCommands(bot) {
     });
 
     bot.action(/^ADMIN:STATS:(.+)$/, adminOnly, async (ctx) => {
-        await ctx.answerCbQuery();
+        answerCallback(ctx);
         const period = ctx.match[1];
 
         if (period === "chart") {
@@ -1542,7 +1543,7 @@ export function registerAdminCommands(bot) {
 
     // === COUPONS ===
     bot.action("ADMIN:COUPONS", adminOnly, async (ctx) => {
-        await ctx.answerCbQuery();
+        answerCallback(ctx);
 
         const coupons = await listCoupons();
 
@@ -1563,7 +1564,7 @@ export function registerAdminCommands(bot) {
     });
 
     bot.action("ADMIN:ADD_COUPON", adminOnly, async (ctx) => {
-        await ctx.answerCbQuery();
+        answerCallback(ctx);
         adminSessions.set(ctx.from.id, { action: "ADD_COUPON" });
 
         await ctx.editMessageText(
@@ -1574,7 +1575,7 @@ export function registerAdminCommands(bot) {
 
     // === GIFTCODES ===
     bot.action("ADMIN:GIFTCODES", adminOnly, async (ctx) => {
-        await ctx.answerCbQuery();
+        answerCallback(ctx);
         await sendGiftCodeScreen(ctx, true);
     });
 
@@ -1615,7 +1616,7 @@ export function registerAdminCommands(bot) {
     }
 
     bot.action("ADMIN:ADD_GIFTCODE_KEY", adminOnly, async (ctx) => {
-        await ctx.answerCbQuery();
+        answerCallback(ctx);
         adminSessions.set(ctx.from.id, { action: "ADD_GIFTCODE_KEY" });
 
         await ctx.editMessageText(
@@ -1635,7 +1636,7 @@ export function registerAdminCommands(bot) {
     });
 
     bot.action("ADMIN:ADD_GIFTCODE", adminOnly, async (ctx) => {
-        await ctx.answerCbQuery();
+        answerCallback(ctx);
         adminSessions.set(ctx.from.id, { action: "ADD_GIFTCODE" });
 
         await ctx.editMessageText(
@@ -1654,7 +1655,7 @@ export function registerAdminCommands(bot) {
     });
 
     bot.action("ADMIN:ADD_GIFTCODE_BATCH", adminOnly, async (ctx) => {
-        await ctx.answerCbQuery();
+        answerCallback(ctx);
         adminSessions.set(ctx.from.id, { action: "ADD_GIFTCODE_BATCH" });
 
         await ctx.editMessageText(
@@ -1669,7 +1670,7 @@ export function registerAdminCommands(bot) {
     });
 
     bot.action("ADMIN:GIFTCODE_INFO", adminOnly, async (ctx) => {
-        await ctx.answerCbQuery();
+        answerCallback(ctx);
         adminSessions.set(ctx.from.id, { action: "GIFTCODE_INFO" });
 
         await ctx.editMessageText(
@@ -1679,7 +1680,7 @@ export function registerAdminCommands(bot) {
     });
 
     bot.action("ADMIN:TOGGLE_GIFTCODE", adminOnly, async (ctx) => {
-        await ctx.answerCbQuery();
+        answerCallback(ctx);
         adminSessions.set(ctx.from.id, { action: "TOGGLE_GIFTCODE" });
 
         await ctx.editMessageText(
@@ -1689,7 +1690,7 @@ export function registerAdminCommands(bot) {
     });
 
     bot.action("ADMIN:DELETE_GIFTCODE", adminOnly, async (ctx) => {
-        await ctx.answerCbQuery();
+        answerCallback(ctx);
         adminSessions.set(ctx.from.id, { action: "DELETE_GIFTCODE" });
 
         await ctx.editMessageText(
@@ -1701,7 +1702,7 @@ export function registerAdminCommands(bot) {
 
     // === USERS ===
     bot.action("ADMIN:USERS", adminOnly, async (ctx) => {
-        await ctx.answerCbQuery();
+        answerCallback(ctx);
 
         const totalUsers = await prisma.user.count();
         const activeToday = await prisma.order.findMany({
@@ -1736,7 +1737,7 @@ export function registerAdminCommands(bot) {
 
     // === BACKUP ===
     bot.action("ADMIN:BACKUP", adminOnly, async (ctx) => {
-        await ctx.answerCbQuery();
+        answerCallback(ctx);
 
         const backups = await listBackups();
 
@@ -1780,7 +1781,7 @@ export function registerAdminCommands(bot) {
 
     // === VIP MANAGEMENT ===
     bot.action("ADMIN:VIP", adminOnly, async (ctx) => {
-        await ctx.answerCbQuery();
+        answerCallback(ctx);
 
         const levels = await getVipLevels();
         let msg = `${iconOf("ADMIN_VIP")} *Quản lý VIP*\n\n`;
@@ -1805,7 +1806,7 @@ export function registerAdminCommands(bot) {
     });
 
     bot.action("ADMIN:SET_VIP", adminOnly, async (ctx) => {
-        await ctx.answerCbQuery();
+        answerCallback(ctx);
         adminSessions.set(ctx.from.id, { action: "SET_VIP" });
 
         await ctx.editMessageText(
@@ -1816,7 +1817,7 @@ export function registerAdminCommands(bot) {
 
     // === WALLET MANAGEMENT ===
     bot.action("ADMIN:WALLET", adminOnly, async (ctx) => {
-        await ctx.answerCbQuery();
+        answerCallback(ctx);
 
         // Get total wallet stats
         const wallets = await prisma.wallet.findMany();
@@ -1840,7 +1841,7 @@ export function registerAdminCommands(bot) {
     });
 
     bot.action("ADMIN:WALLET_CHECK", adminOnly, async (ctx) => {
-        await ctx.answerCbQuery();
+        answerCallback(ctx);
         adminSessions.set(ctx.from.id, { action: "WALLET_CHECK" });
 
         await ctx.editMessageText(
@@ -1850,7 +1851,7 @@ export function registerAdminCommands(bot) {
     });
 
     bot.action("ADMIN:WALLET_ADD", adminOnly, async (ctx) => {
-        await ctx.answerCbQuery();
+        answerCallback(ctx);
         adminSessions.set(ctx.from.id, { action: "WALLET_ADD" });
 
         await ctx.editMessageText(
@@ -1860,7 +1861,7 @@ export function registerAdminCommands(bot) {
     });
 
     bot.action("ADMIN:WALLET_DEDUCT", adminOnly, async (ctx) => {
-        await ctx.answerCbQuery();
+        answerCallback(ctx);
         adminSessions.set(ctx.from.id, { action: "WALLET_DEDUCT" });
 
         await ctx.editMessageText(
@@ -1871,7 +1872,7 @@ export function registerAdminCommands(bot) {
 
     // === BROADCAST ===
     bot.action("ADMIN:BROADCAST", adminOnly, async (ctx) => {
-        await ctx.answerCbQuery();
+        answerCallback(ctx);
 
         const history = await getBroadcastHistory(5);
         let msg = `${iconOf("ADMIN_BROADCAST")} *Broadcast*\n\nGửi thông báo đến tất cả users.\n\n`;
@@ -1895,7 +1896,7 @@ export function registerAdminCommands(bot) {
     });
 
     bot.action("ADMIN:SEND_BROADCAST", adminOnly, async (ctx) => {
-        await ctx.answerCbQuery();
+        answerCallback(ctx);
         adminSessions.set(ctx.from.id, { action: "BROADCAST" });
 
         await ctx.editMessageText(
@@ -1905,7 +1906,7 @@ export function registerAdminCommands(bot) {
     });
 
     bot.action("ADMIN:SEND_VIP_BROADCAST", adminOnly, async (ctx) => {
-        await ctx.answerCbQuery();
+        answerCallback(ctx);
         adminSessions.set(ctx.from.id, { action: "VIP_BROADCAST" });
 
         await ctx.editMessageText(
@@ -1961,12 +1962,12 @@ export function registerAdminCommands(bot) {
     }
 
     bot.action("ADMIN:SELLER_API", adminOnly, async (ctx) => {
-        await ctx.answerCbQuery();
+        answerCallback(ctx);
         await showSellerApiScreen(ctx);
     });
 
     bot.action("ADMIN:API_CREATE_KEY", adminOnly, async (ctx) => {
-        await ctx.answerCbQuery();
+        answerCallback(ctx);
         adminSessions.set(ctx.from.id, { action: "CREATE_API_KEY" });
         await ctx.reply(
             `${iconOf("ADMIN_SELLER_API")} <b>Tạo API Key mới</b>\n\nNhập tên cho key này (vd: Supplier A, Nhà cung cấp 1):`,
@@ -1975,7 +1976,7 @@ export function registerAdminCommands(bot) {
     });
 
     bot.action(/^ADMIN:API_TOGGLE:(.+)$/, adminOnly, async (ctx) => {
-        await ctx.answerCbQuery();
+        answerCallback(ctx);
         const id = ctx.match[1];
         const { withSellerKeysStoreLock } = await import("./seller-api.js");
         await withSellerKeysStoreLock(async () => {
@@ -1991,7 +1992,7 @@ export function registerAdminCommands(bot) {
     });
 
     bot.action(/^ADMIN:API_DEL:(.+)$/, adminOnly, async (ctx) => {
-        await ctx.answerCbQuery();
+        answerCallback(ctx);
         const id = ctx.match[1];
         const { withSellerKeysStoreLock } = await import("./seller-api.js");
         await withSellerKeysStoreLock(async () => {
@@ -2008,7 +2009,7 @@ export function registerAdminCommands(bot) {
 
     // === EXPORT ===
     bot.action("ADMIN:EXPORT", adminOnly, async (ctx) => {
-        await ctx.answerCbQuery();
+        answerCallback(ctx);
 
         await ctx.editMessageText(
             `${iconOf("ADMIN_IMPORT")} *Export Báo Cáo*\n\nChọn loại báo cáo:`,
@@ -2079,7 +2080,7 @@ export function registerAdminCommands(bot) {
 
     // === AUDIT LOGS ===
     bot.action("ADMIN:LOGS", adminOnly, async (ctx) => {
-        await ctx.answerCbQuery();
+        answerCallback(ctx);
 
         const logs = await getRecentLogs(15);
         let msg = `${iconOf("ADMIN_NOTE")} *Nhật ký Admin*\n\n`;
@@ -2326,7 +2327,7 @@ export function registerAdminCommands(bot) {
 
     // === WELCOME MESSAGE CONFIG ===
     bot.action("ADMIN:WELCOME_CONFIG", adminOnly, async (ctx) => {
-        await ctx.answerCbQuery();
+        answerCallback(ctx);
         const current = (await getWelcomeGreeting()) ?? DEFAULT_WELCOME_GREETING;
         adminSessions.set(ctx.from.id, { action: "EDIT_WELCOME_MSG" });
         await ctx.reply(
@@ -2361,12 +2362,12 @@ export function registerAdminCommands(bot) {
     }
 
     bot.action("ADMIN:PRODUCT_DISPLAY", adminOnly, async (ctx) => {
-        await ctx.answerCbQuery();
+        answerCallback(ctx);
         await sendProductDisplayScreen(ctx, true);
     });
 
     bot.action(/^ADMIN:TOGGLE_DISPLAY:(.+)$/, adminOnly, async (ctx) => {
-        await ctx.answerCbQuery();
+        answerCallback(ctx);
         const field = ctx.match[1];
         const valid = ["price", "stock", "sold", "description"];
         if (!valid.includes(field)) return;
@@ -2478,17 +2479,17 @@ export function registerAdminCommands(bot) {
     }
 
     bot.action("ADMIN:MENU_CONFIG", adminOnly, async (ctx) => {
-        await ctx.answerCbQuery();
+        answerCallback(ctx);
         await sendMenuConfigScreen(ctx, true);
     });
 
     bot.action(/^ADMIN:ICON_GRP:([a-z_]+)$/, adminOnly, async (ctx) => {
-        await ctx.answerCbQuery();
+        answerCallback(ctx);
         await sendIconGroupScreen(ctx, ctx.match[1], true);
     });
 
     bot.action(/^ADMIN:EDIT_BTN:(.+)$/, adminOnly, async (ctx) => {
-        await ctx.answerCbQuery();
+        answerCallback(ctx);
         const action = ctx.match[1];
         const label = BUTTON_LABELS[action];
         if (!label) return ctx.reply("Nút không hợp lệ.");
@@ -2521,7 +2522,7 @@ export function registerAdminCommands(bot) {
     });
 
     bot.action("ADMIN:RESET_ALL_ICONS", adminOnly, async (ctx) => {
-        await ctx.answerCbQuery();
+        answerCallback(ctx);
         await resetAllMenuIcons();
         invalidateMenuCache();
         const [newIcons, newIconIds, buttonStyles] = await Promise.all([getMenuIcons(), getMenuIconIds(), getMenuButtonStyles()]);
@@ -3397,7 +3398,7 @@ export function registerAdminCommands(bot) {
 
     // Mode selection for add product
     bot.action(/^ADMIN:MODE:(.+)$/, adminOnly, async (ctx) => {
-        await ctx.answerCbQuery();
+        answerCallback(ctx);
         const mode = ctx.match[1];
         const session = adminSessions.get(ctx.from.id);
 

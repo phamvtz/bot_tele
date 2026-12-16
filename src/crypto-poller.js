@@ -2,6 +2,7 @@ import prisma from "./lib/prisma.js";
 import { deliverOrder } from "./delivery.js";
 import { releaseOrderCoupon } from "./coupon.js";
 import { sendLog, warnIfScanTruncated } from "./lib/logger.js";
+import { isKeyKnownProcessed, markKeysProcessed as markEventKeysProcessed, batchAlreadyProcessed } from "./lib/event-idempotency.js";
 import { confirmDeposit, TxStatus, TxType } from "./wallet.js";
 import { getCryptoConfigSync } from "./shop-config.js";
 import { claimPaymentEvent, completePaymentEvent, releasePaymentEvent, isOrderSettledBy, SETTLED_ORDER_STATUSES } from "./lib/payment-events.js";
@@ -31,8 +32,13 @@ function matchingPendingPayments(transfer, orders, deposits) {
 // Transfer trùng nhiều đơn cùng lúc: mỗi tick (15s) đều gặp lại. Chỉ báo một lần
 // cho mỗi txid, nếu không channel log bị spam và admin bỏ qua cảnh báo thật.
 const _reportedConflicts = new Set();
+const MAX_REPORTED_CONFLICTS = 2000;
 function reportAmbiguousTransfer(eventKey, transfer, matches) {
     if (_reportedConflicts.has(eventKey)) return;
+    if (_reportedConflicts.size >= MAX_REPORTED_CONFLICTS) {
+        const oldest = _reportedConflicts.values().next().value;
+        if (oldest !== undefined) _reportedConflicts.delete(oldest);
+    }
     _reportedConflicts.add(eventKey);
     sendLog(
         "ERROR",
@@ -45,52 +51,8 @@ function reportAmbiguousTransfer(eventKey, transfer, matches) {
     );
 }
 
-const _processedKeyCache = new Map();
-function isKeyKnownProcessed(key) {
-    const exp = _processedKeyCache.get(key);
-    if (!exp) return false;
-    if (exp < Date.now()) {
-        _processedKeyCache.delete(key);
-        return false;
-    }
-    return true;
-}
-
 function markKeysProcessed(keys) {
-    const exp = Date.now() + 5 * 60 * 1000;
-    for (const key of keys) _processedKeyCache.set(key, exp);
-}
-
-// Sweeper dọn cache key đã xử lý. unref() để timer này không giữ event loop
-// sống mãi — nếu không, import module (vd trong test) sẽ khiến process không thoát.
-const _cacheSweeper = setInterval(() => {
-    const now = Date.now();
-    for (const [key, exp] of _processedKeyCache.entries()) {
-        if (exp < now) _processedKeyCache.delete(key);
-    }
-}, 5 * 60 * 1000);
-_cacheSweeper.unref?.();
-
-async function batchAlreadyProcessed(eventKeys) {
-    if (!eventKeys.length) return new Set();
-    const [orders, walletTxs, events] = await Promise.all([
-        prisma.order.findMany({
-            where: { paymentRef: { in: eventKeys } },
-            select: { paymentRef: true },
-        }),
-        prisma.walletTransaction.findMany({
-            where: { paymentRef: { in: eventKeys } },
-            select: { paymentRef: true },
-        }),
-        prisma.paymentEvent?.findMany
-            ? prisma.paymentEvent.findMany({ where: { eventKey: { in: eventKeys }, status: "PROCESSED" }, select: { eventKey: true } })
-            : Promise.resolve([]),
-    ]);
-    return new Set([
-        ...orders.map((order) => order.paymentRef),
-        ...walletTxs.map((tx) => tx.paymentRef),
-        ...events.map((event) => event.eventKey),
-    ]);
+    markEventKeysProcessed(keys, 5 * 60 * 1000);
 }
 
 /**

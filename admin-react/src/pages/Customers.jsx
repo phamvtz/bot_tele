@@ -8,6 +8,7 @@ import Pagination from "../components/Pagination";
 import Badge from "../components/Badge";
 import EmptyState from "../components/EmptyState";
 import { formatCurrency, formatDate } from "../utils/format";
+import { useDebouncedValue } from "../utils/useDebouncedValue";
 
 const VIP_CONFIG = [
   { name: "Thường",    badge: null },
@@ -62,6 +63,7 @@ export default function Customers() {
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(20);
   const [search, setSearch] = useState("");
+  const debouncedSearch = useDebouncedValue(search, 300);
   const [sort, setSort] = useState("newest");
   const [vipFilter, setVipFilter] = useState("");
   const [blockedFilter, setBlockedFilter] = useState("");
@@ -78,9 +80,9 @@ export default function Customers() {
   const qc = useQueryClient();
 
   const { data, isLoading } = useQuery({
-    queryKey: ["users", page, pageSize, search, sort, vipFilter, blockedFilter],
+    queryKey: ["users", page, pageSize, debouncedSearch, sort, vipFilter, blockedFilter],
     queryFn: () => api.users({
-      page, limit: pageSize, search, sort,
+      page, limit: pageSize, search: debouncedSearch, sort,
       ...(vipFilter !== "" ? { vipLevel: vipFilter } : {}),
       ...(blockedFilter !== "" ? { blocked: blockedFilter } : {})
     }),
@@ -223,7 +225,7 @@ export default function Customers() {
         <SearchBar
           placeholder="Tìm theo Chat ID, Username, tên..."
           value={search}
-          onChange={setSearch}
+          onChange={(v) => { setSearch(v); setPage(1); }}
           onSearch={() => setPage(1)}
           sortOptions={SORT_OPTIONS}
           sortValue={sort}

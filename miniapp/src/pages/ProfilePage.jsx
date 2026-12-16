@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from "react";
+import { useQuery } from "@tanstack/react-query";
 import { tmaFetch } from "../lib/api.js";
 import { formatVnd, formatTokensCompact } from "../lib/format.js";
 import {
@@ -19,8 +20,6 @@ export default function ProfilePage({
   onRewardKeyReceived,
   onOpenDeveloperApi,
 }) {
-  const [vipData, setVipData] = useState(null);
-  const [refData, setRefData] = useState(null);
   const [redeemPts, setRedeemPts] = useState("");
   const [redeemMode, setRedeemMode] = useState("newkey");
   const [selectedTopupKey, setSelectedTopupKey] = useState("");
@@ -28,23 +27,24 @@ export default function ProfilePage({
   const [busy, setBusy] = useState(false);
   const { showToast } = useToast();
 
-  const loadAll = async () => {
-    try {
-      const [v, r] = await Promise.all([tmaFetch("/vip"), tmaFetch("/referral")]);
-      setVipData(v);
-      setRefData(r);
-      if (r.welcomeCode) setWelcomeInput(r.welcomeCode);
-      if (r.eligibleTopupKeys?.length > 0) {
-        setSelectedTopupKey(r.eligibleTopupKeys[0].id);
-      }
-    } catch (err) {
-      showToast(err.message, "error");
-    }
-  };
+  const { data: profileBundle, refetch: loadAll } = useQuery({
+    queryKey: ["tma-profile-bundle"],
+    queryFn: async () => {
+      const [vip, ref] = await Promise.all([tmaFetch("/vip"), tmaFetch("/referral")]);
+      return { vip, ref };
+    },
+  });
+  const vipData = profileBundle?.vip || null;
+  const refData = profileBundle?.ref || null;
 
   useEffect(() => {
-    loadAll();
-  }, []);
+    if (refData?.welcomeCode && !welcomeInput) {
+      setWelcomeInput(refData.welcomeCode);
+    }
+    if (refData?.eligibleTopupKeys?.length > 0 && !selectedTopupKey) {
+      setSelectedTopupKey(refData.eligibleTopupKeys[0].id);
+    }
+  }, [refData?.welcomeCode, refData?.eligibleTopupKeys]);
 
   const inviteUrl = refData?.miniAppInviteLink || refData?.botInviteLink || "";
 

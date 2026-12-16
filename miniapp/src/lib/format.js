@@ -58,12 +58,6 @@ export function formatUsd(amount, digits = 2) {
   })}`;
 }
 
-export function formatDualPrice(amountVnd, usdVndRate = 26500) {
-  const rate = Number(usdVndRate) > 0 ? Number(usdVndRate) : 26500;
-  const usd = Number(amountVnd || 0) / rate;
-  return `${formatUsd(usd)} · ${formatVnd(amountVnd)}`;
-}
-
 export function formatTokensCompact(tokens) {
   const n = Number(tokens || 0);
   if (!Number.isFinite(n) || n <= 0) return "0";

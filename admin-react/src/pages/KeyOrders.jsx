@@ -8,7 +8,7 @@ import Badge from "../components/Badge";
 import EmptyState from "../components/EmptyState";
 import StatsCard from "../components/StatsCard";
 import Modal from "../components/Modal";
-import { formatCurrency, formatDate } from "../utils/format";
+import { formatCurrency, formatDate, fmtTokens } from "../utils/format";
 
 const STATUS_TABS = [
   { value: "", label: "Tất cả" },
@@ -23,13 +23,6 @@ const KIND_OPTIONS = [
   { value: "new", label: "🛍️ Mua mới" },
   { value: "renew", label: "🔄 Gia hạn" },
 ];
-
-function fmtTokens(n) {
-  const m = Number(n || 0) / 1e6;
-  if (m >= 1000) return `${Number((m / 1000).toFixed(1))}B`;
-  if (Number.isInteger(m)) return `${m}M`;
-  return `${Number(m.toFixed(2))}M`;
-}
 
 export default function KeyOrders() {
   const [tab, setTab] = useState("");

@@ -6,14 +6,7 @@ import Pagination from "../components/Pagination";
 import Modal from "../components/Modal";
 import EmptyState from "../components/EmptyState";
 import StatsCard from "../components/StatsCard";
-import { formatDate } from "../utils/format";
-
-function fmtTokens(n) {
-  const m = Number(n || 0) / 1e6;
-  if (m >= 1000) return `${Number((m / 1000).toFixed(1))}B`;
-  if (Number.isInteger(m)) return `${m}M`;
-  return `${Number(m.toFixed(2))}M`;
-}
+import { formatDate, fmtTokens } from "../utils/format";
 
 const SOURCE_META = {
   GIFTCODE: { label: "Quà tặng", cls: "bg-pink-950/60 text-pink-300 border-pink-800/50" },

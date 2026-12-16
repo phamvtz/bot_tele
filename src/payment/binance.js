@@ -167,9 +167,14 @@ async function signedGet(path, params, { retryOnClockSkew = true } = {}) {
  * để admin đối soát tay — đúng cách xử lý cho tiền không rõ chủ.
  */
 const _reportedUnmapped = new Set();
+const MAX_REPORTED_UNMAPPED = 2000;
 function reportUnmappedNetwork(item) {
     const key = String(item?.txId || item?.id || "");
     if (!key || _reportedUnmapped.has(key)) return;
+    if (_reportedUnmapped.size >= MAX_REPORTED_UNMAPPED) {
+        const oldest = _reportedUnmapped.values().next().value;
+        if (oldest !== undefined) _reportedUnmapped.delete(oldest);
+    }
     _reportedUnmapped.add(key);
     console.warn(
         `⚠️ Binance: nạp ${item?.amount} USDT trên mạng ${item?.network} (không phải BSC/TRX) — `

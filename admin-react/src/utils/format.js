@@ -19,13 +19,13 @@ export function formatDate(date) {
   }).format(d);
 }
 
-export function formatDateShort(date) {
-  if (!date) return "—";
-  const d = new Date(date);
-  if (isNaN(d.getTime())) return String(date);
-  return new Intl.DateTimeFormat("vi-VN", {
-    day: "2-digit", month: "2-digit", year: "numeric",
-  }).format(d);
+export function fmtTokens(n) {
+  const num = Number(n || 0);
+  if (!Number.isFinite(num) || num <= 0) return "0";
+  const m = num / 1e6;
+  if (m >= 1000) return `${Number((m / 1000).toFixed(2))}B`;
+  if (Number.isInteger(m)) return `${m}M`;
+  return `${Number(m.toFixed(2))}M`;
 }
 
 export function formatOrderCode(orderId) {

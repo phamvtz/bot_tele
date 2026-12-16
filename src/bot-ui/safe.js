@@ -46,9 +46,10 @@ async function withRetry(fn, attempts = 2) {
  * Có thể truyền text/extra để show alert.
  */
 export function answerCallback(ctx, text = undefined, extra = undefined) {
-    if (!ctx.callbackQuery) return;
+    if (typeof ctx?.answerCbQuery !== "function") return;
+    if (!ctx.callbackQuery && text === undefined && extra === undefined) return;
     // Không await — fire and forget
-    ctx.answerCbQuery(text, extra).catch(() => {});
+    Promise.resolve(ctx.answerCbQuery(text, extra)).catch(() => {});
 }
 
 /**

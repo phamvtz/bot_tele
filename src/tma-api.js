@@ -33,6 +33,7 @@ import { getStockCount } from "./inventory.js";
 import { getApiCallStockCount, getApiCallStockCounts } from "./api-provider-stock.js";
 import { hasTrackedStockCount, isProductInStock } from "./api-provider.js";
 import { splitCategoriesByVisibility, filterProductsByVisibleCategories, isProductHiddenByCategory } from "./catalog-visibility.js";
+import { getCategoryCacheVersion } from "./category.js";
 import { getProductTranslations } from "./product-i18n.js";
 import {
     validateCoupon,
@@ -318,31 +319,56 @@ export function createTmaApiRouter(deps = {}) {
         return product;
     }
 
-    async function readShopPublicMeta() {
+    let _cachedBotUsername = null;
+    let _shopMetaCache = { data: null, ts: 0, ver: -1, fnRef: null };
+    let _tmaCatalogBaseCache = { data: null, ts: 0, ver: -1, fnRef: null };
+
+    async function resolveBotUsername() {
+        if (process.env.TELEGRAM_BOT_USERNAME) return process.env.TELEGRAM_BOT_USERNAME;
         const bot = getBot();
+        if (bot?.botInfo?.username) return bot.botInfo.username;
+        if (_cachedBotUsername) return _cachedBotUsername;
         const me = await bot?.telegram?.getMe?.().catch(() => null);
-        const rows = await prisma.setting.findMany({
-            where: {
-                key: {
-                    in: [
-                        "SHOP_NAME",
-                        "SHOP_BANNER_TEXT",
-                        "SHOP_SUPPORT_USERNAME",
-                        "MINI_APP_SHORT_NAME",
-                    ],
+        if (me?.username) _cachedBotUsername = me.username;
+        return _cachedBotUsername || null;
+    }
+
+    async function readShopPublicMeta() {
+        const ver = getCategoryCacheVersion();
+        const findManyFn = prisma.setting?.findMany;
+        if (
+            _shopMetaCache.data
+            && _shopMetaCache.ver === ver
+            && _shopMetaCache.fnRef === findManyFn
+            && Date.now() - _shopMetaCache.ts < 30_000
+        ) {
+            return { ..._shopMetaCache.data, usdVndRate: getUsdVndRate() };
+        }
+        const [botUsername, rows] = await Promise.all([
+            resolveBotUsername(),
+            prisma.setting.findMany({
+                where: {
+                    key: {
+                        in: [
+                            "SHOP_NAME",
+                            "SHOP_BANNER_TEXT",
+                            "SHOP_SUPPORT_USERNAME",
+                            "MINI_APP_SHORT_NAME",
+                        ],
+                    },
                 },
-            },
-        }).catch(() => []);
+            }).catch(() => []),
+        ]);
         const map = Object.fromEntries((rows || []).map((r) => [r.key, r.value]));
         const bank = getBankConfigSync();
         const cryptoNetworks = getEnabledCryptoNetworks();
         const cryptoPayReady = isCryptoPayConfigured();
 
-        return {
+        const meta = {
             name: map.SHOP_NAME || process.env.SHOP_NAME || "VIESOP",
             bannerText: map.SHOP_BANNER_TEXT || null,
             supportUsername: map.SHOP_SUPPORT_USERNAME || process.env.ADMIN_TELEGRAM || null,
-            botUsername: process.env.TELEGRAM_BOT_USERNAME || me?.username || null,
+            botUsername,
             miniAppShortName: map.MINI_APP_SHORT_NAME || process.env.MINI_APP_SHORT_NAME || "",
             usdVndRate: getUsdVndRate(),
             payments: {
@@ -357,6 +383,8 @@ export function createTmaApiRouter(deps = {}) {
                 cryptopay: cryptoPayReady,
             },
         };
+        _shopMetaCache = { data: meta, ts: Date.now(), ver, fnRef: findManyFn };
+        return meta;
     }
 
     // ─── 1. AUTH, PROFILE & CHANNEL GATE ──────────────────────────────────────
@@ -554,56 +582,96 @@ export function createTmaApiRouter(deps = {}) {
     router.get("/catalog", tmaAuth, async (req, res) => {
         try {
             const tgId = req.tmaUser.telegramId;
-            const [allCategories, allActiveProducts, iconSetting, qtyDiscountSetting, shop, productTranslations] = await Promise.all([
-                prisma.category.findMany({
-                    orderBy: [{ order: "asc" }, { name: "asc" }],
-                }),
-                prisma.product.findMany({
-                    where: { isActive: true, unlisted: { not: true } },
-                    orderBy: { createdAt: "desc" },
-                    include: { category: true },
-                }),
-                prisma.setting.findUnique({ where: { key: "icon_overrides" } }).catch(() => null),
-                prisma.setting.findUnique({ where: { key: "quantity_discounts" } }).catch(() => null),
+            const ver = getCategoryCacheVersion();
+            const prodFindManyRef = prisma.product?.findMany;
+            let baseData = null;
+
+            if (
+                _tmaCatalogBaseCache.data
+                && _tmaCatalogBaseCache.ver === ver
+                && _tmaCatalogBaseCache.fnRef === prodFindManyRef
+                && Date.now() - _tmaCatalogBaseCache.ts < 10_000
+            ) {
+                baseData = _tmaCatalogBaseCache.data;
+            } else {
+                const [allCategories, allActiveProducts, iconSetting, qtyDiscountSetting, productTranslations] = await Promise.all([
+                    prisma.category.findMany({
+                        orderBy: [{ order: "asc" }, { name: "asc" }],
+                    }),
+                    prisma.product.findMany({
+                        where: { isActive: true, unlisted: { not: true } },
+                        orderBy: { createdAt: "desc" },
+                    }),
+                    prisma.setting.findUnique({ where: { key: "icon_overrides" } }).catch(() => null),
+                    prisma.setting.findUnique({ where: { key: "quantity_discounts" } }).catch(() => null),
+                    getProductTranslations({ prisma }).catch(() => ({})),
+                ]);
+
+                const catById = new Map(allCategories.map((c) => [String(c.id), c]));
+                const enrichedProducts = allActiveProducts.map((p) => ({
+                    ...p,
+                    category: p.categoryId ? (catById.get(String(p.categoryId)) || null) : null,
+                }));
+                const { activeCategories: categories, hiddenCategoryIds } = splitCategoriesByVisibility(allCategories);
+                const rawProducts = filterProductsByVisibleCategories(enrichedProducts, hiddenCategoryIds);
+
+                const iconOverrides = iconSetting?.value ? JSON.parse(iconSetting.value) : {};
+                let qtyMap = {};
+                try {
+                    qtyMap = qtyDiscountSetting?.value ? JSON.parse(qtyDiscountSetting.value) : {};
+                } catch {}
+
+                const stockProductIds = rawProducts
+                    .filter((p) => p.deliveryMode === "STOCK_LINES")
+                    .map((p) => p.id);
+
+                const [stockCounts, apiStockByProductId, soldCountRows] = await Promise.all([
+                    stockProductIds.length
+                        ? prisma.stockItem.groupBy({
+                            by: ["productId"],
+                            where: { productId: { in: stockProductIds }, isSold: false },
+                            _count: { _all: true },
+                        })
+                        : Promise.resolve([]),
+                    getApiCallStockCounts(rawProducts).catch(() => new Map()),
+                    rawProducts.length
+                        ? prisma.order.groupBy({
+                            by: ["productId"],
+                            where: { productId: { in: rawProducts.map((p) => p.id) }, status: { in: ["PAID", "DELIVERED"] } },
+                            _sum: { quantity: true },
+                        })
+                        : Promise.resolve([]),
+                ]);
+
+                baseData = {
+                    categories,
+                    rawProducts,
+                    iconOverrides,
+                    qtyMap,
+                    productTranslations,
+                    stockByProductId: new Map(stockCounts.map((r) => [r.productId, r._count._all])),
+                    apiStockByProductId,
+                    soldByProductId: new Map(soldCountRows.map((r) => [r.productId, Number(r._sum?.quantity ?? r._count?._all) || 0])),
+                };
+                _tmaCatalogBaseCache = { data: baseData, ts: Date.now(), ver, fnRef: prodFindManyRef };
+            }
+
+            const {
+                categories,
+                rawProducts,
+                iconOverrides,
+                qtyMap,
+                productTranslations,
+                stockByProductId,
+                apiStockByProductId,
+                soldByProductId,
+            } = baseData;
+
+            const [shop, flashedProducts, vipDiscountPercent] = await Promise.all([
                 readShopPublicMeta(),
-                getProductTranslations({ prisma }).catch(() => ({})),
-            ]);
-
-            const { activeCategories: categories, hiddenCategoryIds } = splitCategoriesByVisibility(allCategories);
-            const rawProducts = filterProductsByVisibleCategories(allActiveProducts, hiddenCategoryIds);
-
-            const iconOverrides = iconSetting?.value ? JSON.parse(iconSetting.value) : {};
-            let qtyMap = {};
-            try {
-                qtyMap = qtyDiscountSetting?.value ? JSON.parse(qtyDiscountSetting.value) : {};
-            } catch {}
-
-            const stockProductIds = rawProducts
-                .filter((p) => p.deliveryMode === "STOCK_LINES")
-                .map((p) => p.id);
-
-            const [stockCounts, apiStockByProductId, soldCountRows, flashedProducts, vipDiscountPercent] = await Promise.all([
-                stockProductIds.length
-                    ? prisma.stockItem.groupBy({
-                        by: ["productId"],
-                        where: { productId: { in: stockProductIds }, isSold: false },
-                        _count: { _all: true },
-                    })
-                    : Promise.resolve([]),
-                getApiCallStockCounts(rawProducts).catch(() => new Map()),
-                rawProducts.length
-                    ? prisma.order.groupBy({
-                        by: ["productId"],
-                        where: { productId: { in: rawProducts.map((p) => p.id) }, status: { in: ["PAID", "DELIVERED"] } },
-                        _sum: { quantity: true },
-                    })
-                    : Promise.resolve([]),
                 applyFlashToProducts(rawProducts, tgId),
                 req.tmaUser.vipLevel > 0 ? getVipDiscount(req.tmaUser.id).catch(() => 0) : Promise.resolve(0),
             ]);
-
-            const stockByProductId = new Map(stockCounts.map((r) => [r.productId, r._count._all]));
-            const soldByProductId = new Map(soldCountRows.map((r) => [r.productId, Number(r._sum?.quantity ?? r._count?._all) || 0]));
             const usdVndRate = shop.usdVndRate;
 
             const products = flashedProducts

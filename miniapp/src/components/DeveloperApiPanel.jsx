@@ -1,10 +1,11 @@
-import React, { useCallback, useEffect, useState } from "react";
+import React, { Suspense, lazy, useCallback, useEffect, useState } from "react";
 import { RotateCw, Eye, EyeOff, Copy, ExternalLink, Terminal } from "lucide-react";
 import { tmaFetch } from "../lib/api.js";
 import { formatVnd, formatTokensCompact } from "../lib/format.js";
 import { copyToClipboard, openTelegramUrl, hapticImpact, hapticNotify } from "../lib/telegram.js";
 import { useToast } from "./Toast.jsx";
-import SellerManagerPanel from "./SellerManagerPanel.jsx";
+
+const SellerManagerPanel = lazy(() => import("./SellerManagerPanel.jsx"));
 
 const METHOD_BADGE = {
   GET: "bg-emerald-500/15 text-emerald-300 border-emerald-500/25",
@@ -146,7 +147,9 @@ export default function DeveloperApiPanel({ onGoTopup, initialMode = "connect" }
       </div>
 
       {innerMode === "manage" ? (
-        <SellerManagerPanel devApi={data} onGoTopup={onGoTopup} />
+        <Suspense fallback={<div className="py-12 text-center text-[13px] text-zinc-500">Đang tải...</div>}>
+          <SellerManagerPanel devApi={data} onGoTopup={onGoTopup} />
+        </Suspense>
       ) : (
         <>
       {/* Thẻ API Key & Trạng thái */}

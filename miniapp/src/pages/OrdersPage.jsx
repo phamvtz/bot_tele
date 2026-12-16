@@ -1,4 +1,5 @@
-import React, { useEffect, useState } from "react";
+import React, { useState } from "react";
+import { useQuery } from "@tanstack/react-query";
 import { RotateCw } from "lucide-react";
 import { tmaFetch } from "../lib/api.js";
 import { formatVnd, formatDateTime } from "../lib/format.js";
@@ -13,25 +14,18 @@ const FILTERS = [
 
 export default function OrdersPage({ onOpenDelivery, onResumePayment }) {
   const [status, setStatus] = useState("ALL");
-  const [orders, setOrders] = useState([]);
-  const [loading, setLoading] = useState(true);
   const { showToast } = useToast();
 
-  const loadOrders = async (st = status) => {
-    setLoading(true);
-    try {
-      const res = await tmaFetch(`/orders?status=${encodeURIComponent(st)}`);
-      setOrders(res.orders || []);
-    } catch (err) {
-      showToast(err.message, "error");
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  useEffect(() => {
-    loadOrders(status);
-  }, [status]);
+  const { data, isLoading, isFetching, refetch } = useQuery({
+    queryKey: ["tma-orders", status],
+    queryFn: async () => {
+      const res = await tmaFetch(`/orders?status=${encodeURIComponent(status)}`);
+      return res.orders || [];
+    },
+  });
+  const orders = data || [];
+  const loading = isLoading;
+  const loadOrders = () => refetch();
 
   const handleOpenDetail = async (o) => {
     try {
@@ -69,7 +63,7 @@ export default function OrdersPage({ onOpenDelivery, onResumePayment }) {
           onClick={() => loadOrders(status)}
           className="w-9 h-9 rounded-full bg-card border border-white/[0.08] text-zinc-400 hover:text-zinc-100 flex items-center justify-center"
         >
-          <RotateCw className={`w-4 h-4 ${loading ? "animate-spin" : ""}`} strokeWidth={1.75} />
+          <RotateCw className={`w-4 h-4 ${isFetching ? "animate-spin" : ""}`} strokeWidth={1.75} />
         </button>
       </header>
 

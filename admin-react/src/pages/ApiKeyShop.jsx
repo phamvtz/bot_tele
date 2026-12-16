@@ -10,20 +10,13 @@ import Pagination from "../components/Pagination";
 import Modal from "../components/Modal";
 import EmptyState from "../components/EmptyState";
 import StatsCard from "../components/StatsCard";
-import { formatDate } from "../utils/format";
+import { formatDate, fmtTokens } from "../utils/format";
 
 const TABS = [
   { key: "connection", label: "Kết nối" },
   { key: "pricing", label: "Giá & giới hạn" },
   { key: "keys", label: "Key đã cấp" },
 ];
-
-function fmtTokens(n) {
-  const m = Number(n || 0) / 1e6;
-  if (m >= 1000) return `${Number((m / 1000).toFixed(1))}B`;
-  if (Number.isInteger(m)) return `${m}M`;
-  return `${Number(m.toFixed(2))}M`;
-}
 
 const SOURCE_META = {
   GIFTCODE: { label: "Quà tặng", cls: "bg-pink-950/60 text-pink-300 border-pink-800/50" },
@@ -1383,7 +1376,7 @@ function TextField({ label, k, form, config, eff, set, hint, placeholder }) {
  */
 function PresetPricePreview({ perM, presetsM }) {
   if (!(perM > 0) || !presetsM?.length) return null;
-  const fmtTokens = (m) => (m >= 1000 ? `${Number((m / 1000).toFixed(1))}B` : `${m}M`);
+  const fmtM = (m) => (m >= 1000 ? `${Number((m / 1000).toFixed(1))}B` : `${m}M`);
   const price = (m) => Math.ceil(m * perM * 100) / 100;
   return (
     <div className="rounded-lg border border-white/[0.08] bg-white/[0.02] p-3">
@@ -1394,7 +1387,7 @@ function PresetPricePreview({ perM, presetsM }) {
       <div className="flex flex-wrap gap-2">
         {presetsM.map((m) => (
           <span key={m} className="px-2 py-1 rounded-md bg-white/[0.04] border border-white/[0.08] text-xs text-gray-300">
-            {fmtTokens(m)} · <b className="text-emerald-300">${price(m).toFixed(2)}</b>
+            {fmtM(m)} · <b className="text-emerald-300">${price(m).toFixed(2)}</b>
           </span>
         ))}
       </div>

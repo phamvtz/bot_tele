@@ -255,12 +255,24 @@ export function createBot({ paymentProvider }) {
     const chatState = new Map();
 
     // Dá»n state cÅ© má»—i 10 phÃºt â€” trÃ¡nh memory leak
+    const _vipDisplayCache = new Map();
+    const VIP_DISPLAY_CACHE_MAX = 5000;
+    const _ownKeyStatusCache = new Map();
+    const OWN_KEY_STATUS_TTL_MS = 15_000;
+    const OWN_KEY_STATUS_CACHE_MAX = 1000;
     setInterval(() => {
-        const cutoff = Date.now() - 15 * 60 * 1000;
+        const now = Date.now();
+        const cutoff = now - 15 * 60 * 1000;
         for (const [id, s] of chatState.entries()) {
             if ((s.lastActionAt || 0) < cutoff) chatState.delete(id);
         }
-    }, 5 * 60 * 1000);
+        for (const [tgKey, entry] of _vipDisplayCache.entries()) {
+            if (!entry || now - entry.ts >= 30000) _vipDisplayCache.delete(tgKey);
+        }
+        for (const [extKey, entry] of _ownKeyStatusCache.entries()) {
+            if (!entry || now - entry.ts >= OWN_KEY_STATUS_TTL_MS) _ownKeyStatusCache.delete(extKey);
+        }
+    }, 5 * 60 * 1000).unref?.();
 
     // Cache bot info â€” trÃ¡nh gá»i API má»—i láº§n báº¥m REFERRAL
     let _botInfo = null;
@@ -2250,21 +2262,24 @@ export function createBot({ paymentProvider }) {
         return !isProductHiddenByCategory(product, hiddenIds);
     };
 
-    const getProductLiveStock = async (product) => {
+    const getProductLiveStock = async (product, { timeoutMs = 2000 } = {}) => {
         if (!product) return null;
         if (product.deliveryMode === "STOCK_LINES") return getStockCount(product.id);
-        if (product.deliveryMode === "API_CALL") return getApiCallStockCount(product);
+        if (product.deliveryMode === "API_CALL") return getApiCallStockCount(product, { timeoutMs });
         return null;
     };
 
     const validateStockForQuantity = async (product, quantity, lang = "vi") => {
         const ui = userUi(lang);
-        if (!(await isProductSellable(product))) {
+        const [sellable, stockCount] = await Promise.all([
+            isProductSellable(product),
+            getProductLiveStock(product),
+        ]);
+        if (!sellable) {
             return { ok: false, message: ui.productUnavailable };
         }
-        const stockCount = await getProductLiveStock(product);
         if (stockCount === null || stockCount === undefined) {
-            return { ok: true };
+            return { ok: true, stockCount };
         }
         if (stockCount <= 0) {
             return { ok: false, message: t("productOutOfStock", lang) };
@@ -2272,7 +2287,7 @@ export function createBot({ paymentProvider }) {
         if (stockCount < quantity) {
             return { ok: false, message: ui.notEnoughStock(stockCount) };
         }
-        return { ok: true };
+        return { ok: true, stockCount };
     };
 
     // Cache user count + offset 30 min
@@ -2291,7 +2306,6 @@ export function createBot({ paymentProvider }) {
     };
 
     // Cache VIP display data per-user 30s — tránh query user mỗi lần mở/điều hướng menu.
-    const _vipDisplayCache = new Map();
     const getCachedVipDisplay = async (telegramId) => {
         const vipVer = getVipLevelsVersion();
         const tgKey = String(telegramId);
@@ -2316,7 +2330,13 @@ export function createBot({ paymentProvider }) {
                 nextLevelMinSpent: nextLevel?.minSpent || 0,
             };
         }
-        _vipDisplayCache.set(String(telegramId), { value, ts: Date.now(), ver: vipVer });
+        if (_vipDisplayCache.has(tgKey)) {
+            _vipDisplayCache.delete(tgKey);
+        } else if (_vipDisplayCache.size >= VIP_DISPLAY_CACHE_MAX) {
+            const oldestKey = _vipDisplayCache.keys().next().value;
+            if (oldestKey !== undefined) _vipDisplayCache.delete(oldestKey);
+        }
+        _vipDisplayCache.set(tgKey, { value, ts: Date.now(), ver: vipVer });
         return value;
     };
 
@@ -3103,8 +3123,7 @@ export function createBot({ paymentProvider }) {
 
     // MY_ORDERS - Show user's orders with clickable list
     bot.action("MY_ORDERS", async (ctx) => {
-        await answerCallback(ctx);
-        sendChatAction(ctx, "typing");
+        answerCallback(ctx);
         const lang = getLang(ctx);
         const telegramId = String(ctx.from.id);
 
@@ -3115,8 +3134,7 @@ export function createBot({ paymentProvider }) {
 
     // ORDER detail - Show single order details
     bot.action(/^ORDER:(.+)$/, async (ctx) => {
-        await answerCallback(ctx);
-        sendChatAction(ctx, "typing");
+        answerCallback(ctx);
         const lang = getLang(ctx);
         const orderId = ctx.match[1];
 
@@ -4367,15 +4385,39 @@ ${uiText.apikeyCustomExample}`, {
     // Gia hạn TẠI CHỖ trên key cũ (PATCH quota_limit / expires_at), khách giữ
     // nguyên chuỗi sk-* nên không phải sửa cấu hình ở ứng dụng của họ.
 
-    /** Nạp dữ liệu một key của CHÍNH khách này + số liệu provider + cấu hình server. */
-    const loadOwnKey = async (ctx, keyId) => {
+    /** Nạp dữ liệu một key của CHÍNH khách này + số liệu provider + cấu hình server (cache ngắn 15s khi chuyển bước wizard). */
+    const invalidateOwnKeyStatusCache = (externalId, profileId = null) => {
+        if (!externalId) return;
+        _ownKeyStatusCache.delete(`${profileId ?? "default"}:${externalId}`);
+    };
+    const loadOwnKey = async (ctx, keyId, { fresh = false } = {}) => {
         const row = await prisma.issuedApiKey.findUnique({ where: { id: String(keyId) } }).catch(() => null);
         // Kiểm chủ sở hữu: id key nằm trong callback data, không được để ai bấm
         // id của người khác rồi gia hạn hộ (hoặc đọc trộm số liệu).
         if (!row || String(row.telegramId) !== String(ctx.from.id)) return null;
         const cfg = await getProfileConfig(row.profileId ?? null).catch(() => null);
         if (!cfg?.configured) return null;
-        const status = row.externalId ? await getKeyStatus(row.externalId, row.profileId ?? null) : { ok: false, code: "no_external_id" };
+        let status;
+        if (!row.externalId) {
+            status = { ok: false, code: "no_external_id" };
+        } else {
+            const cacheKey = `${row.profileId ?? "default"}:${row.externalId}`;
+            const cached = !fresh ? _ownKeyStatusCache.get(cacheKey) : null;
+            if (cached && Date.now() - cached.ts < OWN_KEY_STATUS_TTL_MS) {
+                status = cached.status;
+            } else {
+                status = await getKeyStatus(row.externalId, row.profileId ?? null);
+                if (status?.ok) {
+                    if (_ownKeyStatusCache.has(cacheKey)) {
+                        _ownKeyStatusCache.delete(cacheKey);
+                    } else if (_ownKeyStatusCache.size >= OWN_KEY_STATUS_CACHE_MAX) {
+                        const oldestKey = _ownKeyStatusCache.keys().next().value;
+                        if (oldestKey !== undefined) _ownKeyStatusCache.delete(oldestKey);
+                    }
+                    _ownKeyStatusCache.set(cacheKey, { status, ts: Date.now() });
+                }
+            }
+        }
         return { row, cfg, status };
     };
 
@@ -4811,6 +4853,7 @@ ${bd.upgradeRpm ? uiText.apikeyRenewRpmFormula(bd) : uiText.apikeyRenewPriceForm
                 // Giao ĐỒNG BỘ: deliverApiKey tự hoàn tiền nếu provider từ chối gia hạn.
                 deliveryEntered = true;
                 await deliverOrder({ prisma, telegram: ctx.telegram, order });
+                invalidateOwnKeyStatusCache(row.externalId, row.profileId ?? null);
                 sendLog("ORDER", `🔄 GIA HẠN key user ${ctx.from.id}: ${apikeyRenewSummary(addTokens, days, newRpm, uiText)} — ${formatPrice(priceVnd)}`);
             } catch (postDebitErr) {
                 if (!deliveryEntered && priceVnd > 0) {
@@ -5366,8 +5409,7 @@ ${bd.upgradeRpm ? uiText.apikeyRenewRpmFormula(bd) : uiText.apikeyRenewPriceForm
 
     // Wallet - Show balance and deposit options
     bot.action("WALLET", async (ctx) => {
-        await answerCallback(ctx);
-        sendChatAction(ctx, "typing");
+        answerCallback(ctx);
         const lang = getLang(ctx);
         // Rời màn nhập giftcode/số tiền → hủy flow, tránh tin nhắn kế tiếp bị nuốt.
         if (ctx.session?.pendingAction) ctx.session.pendingAction = null;
@@ -5512,9 +5554,12 @@ ${lines.join("\n\n")}`, {
     async function showProductDetail(ctx, productId, quantity = 1) {
         const lang = getLang(ctx);
         const uiText = userUi(lang);
-        const product = await getCachedProduct(productId);
+        const [product, hiddenIds] = await Promise.all([
+            getCachedProduct(productId),
+            getHiddenCategoryIds().catch(() => new Set()),
+        ]);
 
-        if (!(await isProductSellable(product))) {
+        if (!product || !product.isActive || (!product.unlisted && isProductHiddenByCategory(product, hiddenIds))) {
             return editMenu(ctx, uiText.productUnavailableLong, {
                 ...Markup.inlineKeyboard([
                     [Markup.button.callback(uiText.products, "LIST_PRODUCTS")],
@@ -5741,24 +5786,26 @@ ${lines.join("\n\n")}`, {
 
     // Custom quantity — prompt user to type a number
     bot.action(/^CUSTOM_QTY:(.+)$/i, async (ctx) => {
-        await answerCallback(ctx);
+        answerCallback(ctx);
         const lang = getLang(ctx);
         const uiText = userUi(lang);
         const productId = ctx.match[1];
 
-        const product = await prisma.product.findUnique({ where: { id: productId } });
+        const product = await getCachedProduct(productId);
         if (!product || !product.isActive) {
             return ctx.reply(uiText.productUnavailable);
         }
 
-        const liveStock = await getProductLiveStock(product);
+        const [liveStock, priced] = await Promise.all([
+            getProductLiveStock(product),
+            flashProduct(product, ctx),
+        ]);
         if (liveStock !== null && liveStock <= 0) {
             return ctx.reply(t("productOutOfStock", lang));
         }
 
         ctx.session.customQuantityProduct = productId;
 
-        const priced = await flashProduct(product, ctx);
         const stockInfo = liveStock !== null ? ` (${uiText.stockLeft(liveStock)})` : "";
         await editMenu(ctx,
             `<b>${escapeHtml(priced.name)}</b>\n${DIVIDER}\n` +
@@ -5768,40 +5815,45 @@ ${lines.join("\n\n")}`, {
         );
     });
 
-    // Fallback for old qty_set buttons â†’ buy now
+    // Fallback for old qty_set buttons → buy now
     bot.action(/^qty_set:(.+):(\d+)$/i, async (ctx) => {
         const lang = getLang(ctx);
-        await answerCallback(ctx, userUi(lang).preparingOrder);
+        answerCallback(ctx, userUi(lang).preparingOrder);
         const productId = ctx.match[1];
         const quantity = Math.max(1, Number(ctx.match[2]));
-        const product = await prisma.product.findUnique({ where: { id: productId } });
+        const product = await getCachedProduct(productId);
         if (!product || !product.isActive || product.price <= 0) return ctx.reply(userUi(lang).productUnavailable);
         const stockCheck = await validateStockForQuantity(product, quantity, lang);
         if (!stockCheck.ok) return ctx.reply(stockCheck.message);
         const orderData = await createPendingOrder(ctx, product, quantity);
-        await processPaymentFlow(ctx, orderData);
+        await processPaymentFlow(ctx, orderData, {
+            prefetchedProduct: product,
+            prefetchedStockCount: stockCheck.stockCount,
+        });
     });
 
-    // "Nhập số khác" â†’ prompt text input
+    // "Nhập số khác" → prompt text input
     bot.action(/^QTY_TYPE:(.+)$/i, async (ctx) => {
-        await answerCallback(ctx);
+        answerCallback(ctx);
         const lang = getLang(ctx);
         const uiText = userUi(lang);
         const productId = ctx.match[1];
 
-        const product = await prisma.product.findUnique({ where: { id: productId } });
+        const product = await getCachedProduct(productId);
         if (!product || !product.isActive) {
             return ctx.reply(uiText.productUnavailable);
         }
 
-        const liveStock = await getProductLiveStock(product);
+        const [liveStock, priced2] = await Promise.all([
+            getProductLiveStock(product),
+            flashProduct(product, ctx),
+        ]);
         if (liveStock !== null && liveStock <= 0) {
             return ctx.reply(t("productOutOfStock", lang));
         }
 
         ctx.session.customQuantityProduct = productId;
 
-        const priced2 = await flashProduct(product, ctx);
         await editMenu(ctx,
             `<b>${uiText.enterQuantityTitle}</b>\n${DIVIDER}\n` +
             `${uiText.product}: <b>${escapeHtml(priced2.name)}</b>\n` +
@@ -5813,12 +5865,12 @@ ${lines.join("\n\n")}`, {
 
     // Select quantity -> Ask for coupon
     bot.action(/^QTY:(.+):(\d+)$/i, async (ctx) => {
-        await answerCallback(ctx);
+        answerCallback(ctx);
         const lang = getLang(ctx);
         const productId = ctx.match[1];
         const quantity = Number(ctx.match[2]);
 
-        const product = await prisma.product.findUnique({ where: { id: productId } });
+        const product = await getCachedProduct(productId);
         if (!product || !product.isActive) {
             return ctx.reply(t("productOutOfStock", lang));
         }
@@ -5831,16 +5883,19 @@ ${lines.join("\n\n")}`, {
         await createPendingOrder(ctx, product, quantity);
 
         // Go directly to payment (skip coupon)
-        await processPaymentFlow(ctx, ctx.session.pendingOrder);
+        await processPaymentFlow(ctx, ctx.session.pendingOrder, {
+            prefetchedProduct: product,
+            prefetchedStockCount: stockCheck.stockCount,
+        });
     });
 
     bot.action(/^buy_now:(.+):(\d+)$/i, async (ctx) => {
         const lang = getLang(ctx);
-        await answerCallback(ctx, userUi(lang).preparingOrder);
+        answerCallback(ctx, userUi(lang).preparingOrder);
         const productId = ctx.match[1];
         const quantity = Math.max(1, Number(ctx.match[2]) || 1);
 
-        const product = await prisma.product.findUnique({ where: { id: productId } });
+        const product = await getCachedProduct(productId);
         if (!product || !product.isActive || product.price <= 0) {
             return ctx.reply(userUi(lang).productUnavailable);
         }
@@ -5851,7 +5906,10 @@ ${lines.join("\n\n")}`, {
         }
 
         const orderData = await createPendingOrder(ctx, product, quantity);
-        await processPaymentFlow(ctx, orderData);
+        await processPaymentFlow(ctx, orderData, {
+            prefetchedProduct: product,
+            prefetchedStockCount: stockCheck.stockCount,
+        });
     });
 
     // Reply-keyboard menu labels — never treat these as coupon/quantity/giftcode input.

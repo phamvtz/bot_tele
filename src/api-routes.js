@@ -133,9 +133,9 @@ function httpGetJson(urlStr, headers = {}) {
 }
 
 const router = Router();
-// Tăng giới hạn body — nhập kho bằng nhiều file (.txt/.json) có thể vượt 100KB mặc định.
-router.use(express.json({ limit: "25mb" }));
+// Xác thực admin TRƯỚC khi parse JSON body 25MB — chặn unauthenticated payload DoS.
 router.use(adminAuth);
+router.use(express.json({ limit: "25mb" }));
 
 // ─── Bot Status ───────────────────────────────────────────────────────────────
 let _cachedBotInfo = null;
@@ -268,11 +268,13 @@ router.get("/stats", async (req, res) => {
         // await tuần tự). topProductRows phụ thuộc topRaw nên fetch sau.
         const chartDays = req.query.chartDays === "30" ? 30 : 7;
         const [revenueChart, topRaw, allStockProducts] = await Promise.all([
-            getRevenueByDay(chartDays).catch(() => []),
+            Promise.resolve(getRevenueByDay(chartDays, periodOrderRows)).catch(() => []),
             prisma.order.groupBy({
-                by: ["productId"], _count: true,
+                by: ["productId"],
+                _count: true,
                 where: { status: { in: ["PAID", "DELIVERED"] }, createdAt: { gte: since30 }, productId: { not: null } },
-                take: 200,
+                orderBy: { _count: "desc" },
+                take: 5,
             }),
             prisma.product.findMany({
                 where: { deliveryMode: "STOCK_LINES", isActive: true },

@@ -9,7 +9,7 @@ import { api } from "../../api/endpoints";
 import StatsCard from "../../components/StatsCard";
 import TabFilter from "../../components/TabFilter";
 import EmptyState from "../../components/EmptyState";
-import { formatCurrency, formatDate } from "../../utils/format";
+import { formatCurrency, formatDate, fmtTokens } from "../../utils/format";
 
 const TABS = [
   { value: "leaderboard", label: "BXH & Đua Top" },
@@ -19,17 +19,6 @@ const TABS = [
   { value: "commissions", label: "Hoa hồng ví" },
   { value: "config", label: "Cài đặt & Luật" },
 ];
-
-function fmtTokens(n) {
-  const v = Number(n) || 0;
-  if (v <= 0) return "0";
-  if (v >= 1e9) {
-    const b = v / 1e9;
-    return Number.isInteger(b) ? `${b}B` : `${Number(b.toFixed(2))}B`;
-  }
-  const m = v / 1e6;
-  return Number.isInteger(m) ? `${m}M` : `${Number(m.toFixed(2))}M`;
-}
 
 function toMillionsInput(tokens, fallbackM = 0) {
   if (tokens === undefined || tokens === null || tokens === "") return String(fallbackM);

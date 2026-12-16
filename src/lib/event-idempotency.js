@@ -34,6 +34,7 @@ export function buildEventKey(item) {
 }
 
 const _processedKeyCache = new Map();
+const MAX_PROCESSED_KEY_CACHE = 10_000;
 
 export function isKeyKnownProcessed(key) {
     const exp = _processedKeyCache.get(key);
@@ -42,9 +43,17 @@ export function isKeyKnownProcessed(key) {
     return true;
 }
 
-export function markKeysProcessed(keys) {
-    const exp = Date.now() + 120000;
-    for (const k of keys) _processedKeyCache.set(k, exp);
+export function markKeysProcessed(keys, ttlMs = 120000) {
+    const exp = Date.now() + ttlMs;
+    for (const k of keys) {
+        if (_processedKeyCache.has(k)) {
+            _processedKeyCache.delete(k);
+        } else if (_processedKeyCache.size >= MAX_PROCESSED_KEY_CACHE) {
+            const oldestKey = _processedKeyCache.keys().next().value;
+            if (oldestKey !== undefined) _processedKeyCache.delete(oldestKey);
+        }
+        _processedKeyCache.set(k, exp);
+    }
 }
 
 // Chỉ dùng trong test — cache là state toàn cục theo process.

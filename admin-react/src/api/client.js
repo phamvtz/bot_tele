@@ -1,15 +1,16 @@
 import axios from "axios";
 
-const ADMIN_TOKEN = import.meta.env.VITE_ADMIN_TOKEN || localStorage.getItem("admin_token") || "";
-
 const client = axios.create({
   baseURL: "/api/admin-react",
-  headers: { "x-admin-token": ADMIN_TOKEN },
 });
 
 client.interceptors.request.use((config) => {
-  const token = localStorage.getItem("admin_token");
-  if (token) config.headers["x-admin-token"] = token;
+  const token = localStorage.getItem("admin_token") || import.meta.env.VITE_ADMIN_TOKEN || "";
+  if (token) {
+    config.headers["x-admin-token"] = token;
+  } else if (config.headers) {
+    delete config.headers["x-admin-token"];
+  }
   return config;
 });
 

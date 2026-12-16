@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createHmac } from "node:crypto";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import express from "express";
 import prisma from "../src/lib/prisma.js";
@@ -181,5 +181,11 @@ test("Mini App và build miniapp/dist chứa đầy đủ phần API Kết nối
     const cssBundlePath = path.join(process.cwd(), "miniapp", "dist", cssMatch[1]);
     assert.equal(existsSync(jsBundlePath), true);
     assert.equal(existsSync(cssBundlePath), true);
-    assert.match(readFileSync(jsBundlePath, "utf8"), /\/developer-api/);
+
+    const assetsDir = path.join(process.cwd(), "miniapp", "dist", "assets");
+    const allJsChunks = readdirSync(assetsDir)
+        .filter((f) => f.endsWith(".js"))
+        .map((f) => readFileSync(path.join(assetsDir, f), "utf8"))
+        .join("\n");
+    assert.match(allJsChunks, /\/developer-api/);
 });

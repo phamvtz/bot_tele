@@ -9,6 +9,7 @@ import { api } from "../api/endpoints";
 import StatsCard from "../components/StatsCard";
 import EmptyState from "../components/EmptyState";
 import { formatDate } from "../utils/format";
+import { useDebouncedValue } from "../utils/useDebouncedValue";
 
 function ToggleSwitch({ checked, onChange, label, hint }) {
   return (
@@ -47,6 +48,7 @@ const MILESTONE_STEPS = [25, 50, 75, 90];
 export default function Key1b() {
   const qc = useQueryClient();
   const [search, setSearch] = useState("");
+  const debouncedSearch = useDebouncedValue(search, 300);
   const [edits, setEdits] = useState({});
   const [newKeyInput, setNewKeyInput] = useState("");
   const [copiedId, setCopiedId] = useState("");
@@ -54,8 +56,8 @@ export default function Key1b() {
   const [copiedDeepLink, setCopiedDeepLink] = useState(false);
 
   const { data, isLoading, isFetching, refetch } = useQuery({
-    queryKey: ["key1b-status", search],
-    queryFn: () => api.key1bStatus({ limit: 250, q: search }),
+    queryKey: ["key1b-status", debouncedSearch],
+    queryFn: () => api.key1bStatus({ limit: 250, q: debouncedSearch }),
     refetchInterval: 30_000, // Tự động refresh danh sách & IP mỗi 30 giây theo đặc tả
   });
 

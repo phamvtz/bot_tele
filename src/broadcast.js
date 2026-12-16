@@ -4,7 +4,7 @@ import { formatUsdPrimary, liveUsdVndRate } from "./money-display.js";
 import { isOrderBotBroadcastEnabled } from "./shop-config.js";
 import { getProductDeepLink } from "./telegram-links.js";
 import { DEFAULT_ICONS, getMenuIconIds, getMenuIcons, iconOf } from "./menu-config.js";
-import { renderTelegramEmoji } from "./bot-ui/format.js";
+import { escapeHtml, renderTelegramEmoji } from "./bot-ui/format.js";
 import { isOrderNotificationMuted } from "./order-notifications.js";
 import { formatTokens } from "./apikey-pricing.js";
 import { getProfiles } from "./gpt2api.js";
@@ -197,10 +197,6 @@ export async function sendVipBroadcast(bot, message, minLevel = 1, adminId) {
     try { await logAction(adminId, Actions.BROADCAST, `VIP_${minLevel}`, { sentCount, failCount }); } catch (_) {}
 
     return { sentCount, failCount, total: users.length };
-}
-
-function escapeHtml(str) {
-    return String(str).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 }
 
 /**

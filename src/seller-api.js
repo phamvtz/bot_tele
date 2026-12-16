@@ -128,16 +128,36 @@ export function vndAmountForUsd(priceUsd, usdVndRate) {
     return Math.max(1, Math.round(usd * rate));
 }
 
+const SELLER_KEYS_CACHE_TTL_MS = 15_000;
+let _sellerKeysCache = { at: 0, list: null, fnRef: null };
+
+export function invalidateSellerApiKeysCache() {
+    _sellerKeysCache = { at: 0, list: null, fnRef: null };
+}
+
 export async function getApiKeys() {
+    const findUniqueFn = prisma.setting?.findUnique;
+    if (
+        _sellerKeysCache.list !== null
+        && _sellerKeysCache.fnRef === findUniqueFn
+        && Date.now() - _sellerKeysCache.at < SELLER_KEYS_CACHE_TTL_MS
+    ) {
+        return _sellerKeysCache.list;
+    }
     const s = await prisma.setting.findUnique({ where: { key: "seller_api_keys" } });
-    return s ? JSON.parse(s.value) : [];
+    const parsed = s?.value ? JSON.parse(s.value) : [];
+    const list = Array.isArray(parsed) ? parsed : [];
+    _sellerKeysCache = { at: Date.now(), list, fnRef: findUniqueFn };
+    return list;
 }
 export async function saveApiKeys(keys) {
+    const normalized = Array.isArray(keys) ? keys : [];
     await prisma.setting.upsert({
         where: { key: "seller_api_keys" },
-        update: { value: JSON.stringify(keys) },
-        create: { key: "seller_api_keys", value: JSON.stringify(keys) },
+        update: { value: JSON.stringify(normalized) },
+        create: { key: "seller_api_keys", value: JSON.stringify(normalized) },
     });
+    _sellerKeysCache = { at: Date.now(), list: normalized, fnRef: prisma.setting?.findUnique };
 }
 export const SELLER_SCOPES = Object.freeze({
     KEYS: "keys",

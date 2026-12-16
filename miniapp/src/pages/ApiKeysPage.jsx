@@ -1,10 +1,12 @@
-import React, { useEffect, useState } from "react";
+import React, { Suspense, lazy, useEffect, useState } from "react";
+import { useQuery } from "@tanstack/react-query";
 import { RotateCw, X } from "lucide-react";
 import { tmaFetch, makeClientRef } from "../lib/api.js";
 import { formatUsd, formatVnd, formatTokensCompact, formatDateTime } from "../lib/format.js";
 import { copyToClipboard, hapticImpact, hapticNotify } from "../lib/telegram.js";
 import { useToast } from "../components/Toast.jsx";
-import DeveloperApiPanel from "../components/DeveloperApiPanel.jsx";
+
+const DeveloperApiPanel = lazy(() => import("../components/DeveloperApiPanel.jsx"));
 
 export default function ApiKeysPage({
   shop,
@@ -17,8 +19,6 @@ export default function ApiKeysPage({
   onGoTopup,
 }) {
   const [subTab, setSubTab] = useState(initialSubTab);
-  const [profiles, setProfiles] = useState([]);
-  const [loadingProfiles, setLoadingProfiles] = useState(true);
 
   // Builder state
   const [profileId, setProfileId] = useState(null);
@@ -30,9 +30,7 @@ export default function ApiKeysPage({
   const [submitting, setSubmitting] = useState("");
 
   // My keys state
-  const [myKeysData, setMyKeysData] = useState(null);
   const [keyFilter, setKeyFilter] = useState("all");
-  const [loadingKeys, setLoadingKeys] = useState(false);
   const [revealedMap, setRevealedMap] = useState({});
 
   // Renew sheet state
@@ -54,31 +52,22 @@ export default function ApiKeysPage({
     if (initialSubTab) setSubTab(initialSubTab);
   }, [initialSubTab]);
 
+  const { data: profiles = [], isLoading: loadingProfiles } = useQuery({
+    queryKey: ["tma-apikey-profiles"],
+    queryFn: async () => {
+      const res = await tmaFetch("/apikey/profiles");
+      return res.profiles || [];
+    },
+  });
+
   useEffect(() => {
-    let cancelled = false;
-    (async () => {
-      setLoadingProfiles(true);
-      try {
-        const res = await tmaFetch("/apikey/profiles");
-        if (cancelled) return;
-        const list = res.profiles || [];
-        setProfiles(list);
-        if (list.length > 0) {
-          const first = list[0];
-          setProfileId(first.profileId);
-          setRpmInput(String(first.defaultRpm || 100));
-          setDaysInput(String(first.defaultValidDays ?? 30));
-        }
-      } catch (err) {
-        if (!cancelled) showToast(err.message, "error");
-      } finally {
-        if (!cancelled) setLoadingProfiles(false);
-      }
-    })();
-    return () => {
-      cancelled = true;
-    };
-  }, []);
+    if (profiles.length > 0 && profileId === null) {
+      const first = profiles[0];
+      setProfileId(first.profileId);
+      setRpmInput(String(first.defaultRpm || 100));
+      setDaysInput(String(first.defaultValidDays ?? 30));
+    }
+  }, [profiles, profileId]);
 
   const activeProfile = profiles.find((p) => p.profileId === profileId) || profiles[0] || null;
 
@@ -110,27 +99,24 @@ export default function ApiKeysPage({
     };
   }, [subTab, activeProfile?.profileId, tokensInput, rpmInput, daysInput]);
 
-  const loadMyKeys = async (f = keyFilter) => {
-    setLoadingKeys(true);
-    try {
-      const res = await tmaFetch(`/apikey/my-keys?filter=${encodeURIComponent(f)}`);
-      setMyKeysData(res);
-      if (initialRenewKeyId && !renewTarget) {
-        const found = (res.keys || []).find((k) => k.id === initialRenewKeyId);
-        if (found) openRenewSheet(found);
-      }
-    } catch (err) {
-      showToast(err.message, "error");
-    } finally {
-      setLoadingKeys(false);
-    }
-  };
+  const {
+    data: myKeysData = null,
+    isFetching: loadingKeys,
+    refetch: refetchMyKeys,
+  } = useQuery({
+    queryKey: ["tma-my-keys", keyFilter],
+    queryFn: () => tmaFetch(`/apikey/my-keys?filter=${encodeURIComponent(keyFilter)}`),
+    enabled: subTab === "mine",
+  });
+
+  const loadMyKeys = () => refetchMyKeys();
 
   useEffect(() => {
-    if (subTab === "mine") {
-      loadMyKeys(keyFilter);
+    if (initialRenewKeyId && !renewTarget && myKeysData?.keys?.length) {
+      const found = myKeysData.keys.find((k) => k.id === initialRenewKeyId);
+      if (found) openRenewSheet(found);
     }
-  }, [subTab, keyFilter]);
+  }, [initialRenewKeyId, myKeysData]);
 
   const openRenewSheet = (k) => {
     setRenewTarget(k);
@@ -721,11 +707,15 @@ export default function ApiKeysPage({
       )}
 
       {/* SUB-TAB 3: API KẾT NỐI (SELLER & USER API) */}
-      {subTab === "api" && <DeveloperApiPanel onGoTopup={onGoTopup} initialMode={initialDevMode} />}
+      {subTab === "api" && (
+        <Suspense fallback={<div className="py-12 text-center text-[13px] text-zinc-500">Đang tải...</div>}>
+          <DeveloperApiPanel onGoTopup={onGoTopup} initialMode={initialDevMode} />
+        </Suspense>
+      )}
 
       {/* SHEET GIA HẠN TẠI CHỖ */}
       {renewTarget && (
-        <div className="fixed inset-0 z-[65] flex items-end justify-center bg-black/80 backdrop-blur-sm animate-fade-in">
+        <div className="fixed inset-0 z-[65] flex items-end justify-center bg-black/85 animate-fade-in">
           <div className="w-full max-w-lg bg-card border-t border-white/10 rounded-t-[24px] px-5 pt-3 pb-safe-sheet max-h-[88vh] overflow-y-auto animate-sheet-up space-y-4">
             <div className="w-9 h-1 rounded-full bg-zinc-700/80 mx-auto" />
 

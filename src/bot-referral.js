@@ -1215,7 +1215,6 @@ export function createReferralBotModule({
 
         // Kiểm tra Join thủ công (mở khóa cho user đã đủ tuổi sau thời gian chờ Age Gate)
         bot.action("REF:CHECK_JOIN", async (ctx) => {
-            sendChatAction(ctx, "typing");
             const cfg = await getReferralConfig();
             const joined = await isGroupMember(ctx.from.id);
             if (!joined) {

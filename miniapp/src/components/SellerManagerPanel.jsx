@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { RotateCw, Plus, Copy, X, Power, Trash2, RefreshCw } from "lucide-react";
 import { makeClientRef } from "../lib/api.js";
 import { formatUsd, formatVnd, formatTokensCompact, formatDateTime } from "../lib/format.js";
@@ -295,19 +295,21 @@ export default function SellerManagerPanel({ devApi, onGoTopup }) {
   const expiredOrEmpty = (byStatus.expired || 0) + (byStatus.exhausted || 0);
   const disabledCount = byStatus.disabled || 0;
 
-  const q = search.trim().toLowerCase();
-  const visibleKeys = keys.filter((k) => {
-    const st = k.live?.status || "unknown";
-    if (filter === "visible" && k.hidden) return false;
-    if (filter === "active" && (k.hidden || st !== "active")) return false;
-    if (filter === "dead" && (k.hidden || !["expired", "exhausted"].includes(st))) return false;
-    if (filter === "disabled" && (k.hidden || st !== "disabled")) return false;
-    if (filter === "hidden" && !k.hidden) return false;
-    if (!q) return true;
-    return [k.key, k.profileName, k.telegramId, k.id].some((v) =>
-      String(v || "").toLowerCase().includes(q),
-    );
-  });
+  const visibleKeys = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return keys.filter((k) => {
+      const st = k.live?.status || "unknown";
+      if (filter === "visible" && k.hidden) return false;
+      if (filter === "active" && (k.hidden || st !== "active")) return false;
+      if (filter === "dead" && (k.hidden || !["expired", "exhausted"].includes(st))) return false;
+      if (filter === "disabled" && (k.hidden || st !== "disabled")) return false;
+      if (filter === "hidden" && !k.hidden) return false;
+      if (!q) return true;
+      return [k.key, k.profileName, k.telegramId, k.id].some((v) =>
+        String(v || "").toLowerCase().includes(q),
+      );
+    });
+  }, [keys, filter, search]);
 
   return (
     <div className="space-y-4">

@@ -55,10 +55,20 @@ export const TxStatus = {
     EXPIRED: "EXPIRED",
 };
 
+const WALLET_CACHE_TTL_MS = 15_000;
+const WALLET_CACHE_MAX = 5_000;
 const _walletCache = new Map();
 const _purchaseLocks = new Map();
 const _refundLocks = new Map();
 const _refundReversalLocks = new Map();
+
+setInterval(() => {
+    if (!_walletCache.size) return;
+    const now = Date.now();
+    for (const [k, entry] of _walletCache.entries()) {
+        if (!entry || now - entry.ts >= WALLET_CACHE_TTL_MS) _walletCache.delete(k);
+    }
+}, 2 * 60_000).unref?.();
 
 async function withKeyedLock(lockMap, key, operation) {
     const lockKey = String(key);
@@ -74,11 +84,19 @@ async function withKeyedLock(lockMap, key, operation) {
 }
 function _walletCacheGet(tgId) {
     const e = _walletCache.get(tgId);
-    if (e && Date.now() - e.ts < 15000) return e.value;
+    if (e && Date.now() - e.ts < WALLET_CACHE_TTL_MS) return e.value;
     _walletCache.delete(tgId);
     return null;
 }
-function _walletCacheSet(tgId, wallet) { _walletCache.set(tgId, { value: wallet, ts: Date.now() }); }
+function _walletCacheSet(tgId, wallet) {
+    if (_walletCache.has(tgId)) {
+        _walletCache.delete(tgId);
+    } else if (_walletCache.size >= WALLET_CACHE_MAX) {
+        const oldestKey = _walletCache.keys().next().value;
+        if (oldestKey !== undefined) _walletCache.delete(oldestKey);
+    }
+    _walletCache.set(tgId, { value: wallet, ts: Date.now() });
+}
 export function invalidateWalletCache(telegramId) { if (telegramId) _walletCache.delete(String(telegramId)); }
 
 export async function getOrCreateWallet(telegramId) {

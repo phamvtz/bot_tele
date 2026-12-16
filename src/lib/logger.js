@@ -46,9 +46,14 @@ export const sendLog = (type, message) => {
  * admin học cách bỏ qua — đúng lúc đó thì cảnh báo thật bị nuốt. Một lần là đủ.
  */
 const _warnedOnce = new Set();
+const MAX_WARNED_ONCE = 2000;
 
 export const warnOnce = (key, type, message) => {
     if (_warnedOnce.has(key)) return false;
+    if (_warnedOnce.size >= MAX_WARNED_ONCE) {
+        const oldest = _warnedOnce.values().next().value;
+        if (oldest !== undefined) _warnedOnce.delete(oldest);
+    }
     _warnedOnce.add(key);
     console.warn(`[warnOnce] ${key}: ${message}`);
     sendLog(type, message);

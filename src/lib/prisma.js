@@ -317,6 +317,44 @@ function applySelect(doc, select) {
     return selected;
 }
 
+function buildMongoProjection(select) {
+    if (!select || typeof select !== "object") return undefined;
+    const projection = { _id: 1 };
+    let hasEnabled = false;
+    for (const [key, enabled] of Object.entries(select)) {
+        if (enabled === true) {
+            hasEnabled = true;
+            if (key !== "id" && key !== "_id") projection[key] = 1;
+        }
+    }
+    return hasEnabled ? projection : undefined;
+}
+
+function mongoGroupFieldExpr(field) {
+    const mongoField = field === "id" ? "_id" : field;
+    if (mongoField === "_id" || REF_ID_FIELDS.has(field)) {
+        return {
+            $cond: [
+                { $eq: [{ $type: `$${mongoField}` }, "objectId"] },
+                { $toString: `$${mongoField}` },
+                `$${mongoField}`,
+            ],
+        };
+    }
+    return `$${mongoField}`;
+}
+
+function mongoNumericExpr(field) {
+    return {
+        $convert: {
+            input: `$${field}`,
+            to: "double",
+            onError: 0,
+            onNull: 0,
+        },
+    };
+}
+
 function getPathValue(value, path) {
     return path.split(".").reduce((current, part) => current?.[part], value);
 }
@@ -472,15 +510,77 @@ async function includeRelationsMany(db, model, docs, include) {
         }));
     }
 
+    if (model === "category" && include._count?.select?.products && !include.products) {
+        const catIds = [...new Set(docs.map((d) => d.id).filter(Boolean))];
+        const catMatchIds = catIds.flatMap((id) => (isObjectIdLike(id) ? [id, new ObjectId(id)] : [id]));
+        const prodWhere = include._count.select?.products?.where || {};
+        const counts = catMatchIds.length
+            ? await db.collection(MODEL_COLLECTIONS.product)
+                .aggregate([
+                    { $match: { ...mapWhere(prodWhere), categoryId: { $in: catMatchIds } } },
+                    { $group: { _id: { $toString: "$categoryId" }, count: { $sum: 1 } } },
+                ])
+                .toArray()
+                .catch(() => [])
+            : [];
+        const countByCat = new Map(counts.map((r) => [String(r._id), r.count]));
+        return docs.map((doc) => ({
+            ...doc,
+            _count: {
+                ...(doc._count || {}),
+                products: countByCat.get(String(doc.id)) || 0,
+            },
+        }));
+    }
+
+    if (model === "product" && (include.category || include._count?.select?.stockItems)) {
+        const catIds = include.category ? [...new Set(docs.map((d) => d.categoryId).filter(Boolean))] : [];
+        const prodIds = include._count?.select?.stockItems ? [...new Set(docs.map((d) => d.id).filter(Boolean))] : [];
+        const prodMatchIds = prodIds.flatMap((id) => (isObjectIdLike(id) ? [id, new ObjectId(id)] : [id]));
+        const stockWhere = include._count?.select?.stockItems?.where || {};
+        const [categories, stockCounts] = await Promise.all([
+            catIds.length
+                ? prisma.category.findMany({ where: { id: { in: catIds } }, select: include.category?.select }).catch(() => [])
+                : [],
+            prodMatchIds.length
+                ? db.collection(MODEL_COLLECTIONS.stockItem)
+                    .aggregate([
+                        { $match: { ...mapWhere(stockWhere), productId: { $in: prodMatchIds } } },
+                        { $group: { _id: { $toString: "$productId" }, count: { $sum: 1 } } },
+                    ])
+                    .toArray()
+                    .catch(() => [])
+                : [],
+        ]);
+        const catMap = new Map(categories.map((c) => [String(c.id), c]));
+        const stockMap = new Map(stockCounts.map((r) => [String(r._id), r.count]));
+        return docs.map((doc) => {
+            const out = { ...doc };
+            if (include.category) {
+                out.category = (doc.categoryId && catMap.get(String(doc.categoryId))) || null;
+            }
+            if (include._count?.select?.stockItems) {
+                out._count = {
+                    ...(out._count || {}),
+                    stockItems: stockMap.get(String(doc.id)) || 0,
+                };
+            }
+            return out;
+        });
+    }
+
     return Promise.all(docs.map((doc) => includeRelations(db, model, doc, include)));
 }
 
 async function findRaw(db, model, args = {}) {
     const collection = db.collection(MODEL_COLLECTIONS[model]);
-    let cursor = collection.find(mapWhere(args.where));
+    const hasDistinct = args.distinct?.length;
+    const projection = (!hasDistinct && !args.include && args.select)
+        ? buildMongoProjection(args.select)
+        : undefined;
+    let cursor = collection.find(mapWhere(args.where), projection ? { projection } : undefined);
     const sort = mapOrderBy(args.orderBy);
     if (sort) cursor = cursor.sort(sort);
-    const hasDistinct = args.distinct?.length;
     if (!hasDistinct && args.skip) cursor = cursor.skip(args.skip);
     if (!hasDistinct && args.take) cursor = cursor.limit(args.take);
     let docs = (await cursor.toArray()).map(normalize);
@@ -517,7 +617,13 @@ class ModelDelegate {
 
     async findUnique(args = {}) {
         const db = await connect();
-        const doc = normalize(await db.collection(this.collectionName).findOne(mapWhere(args.where)));
+        const projection = (!args.include && args.select) ? buildMongoProjection(args.select) : undefined;
+        const doc = normalize(
+            await db.collection(this.collectionName).findOne(
+                mapWhere(args.where),
+                projection ? { projection } : undefined,
+            ),
+        );
         const withIncludes = await includeRelations(db, this.model, doc, args.include);
         return applySelect(withIncludes, args.select);
     }
@@ -598,67 +704,105 @@ class ModelDelegate {
     }
 
     async aggregate(args = {}) {
-        const docs = await this.findMany({ where: args.where });
+        const collection = await this.collection();
+        const sumKeys = args._sum ? Object.keys(args._sum).filter((k) => args._sum[k]) : [];
+        const avgKeys = args._avg ? Object.keys(args._avg).filter((k) => args._avg[k]) : [];
+        const groupStage = { _id: null, __count: { $sum: 1 } };
+        for (const key of sumKeys) {
+            groupStage[`__sum_${key}`] = { $sum: mongoNumericExpr(key) };
+        }
+        for (const key of avgKeys) {
+            groupStage[`__sum_avg_${key}`] = { $sum: mongoNumericExpr(key) };
+        }
+
+        const pipeline = [];
+        const match = mapWhere(args.where);
+        if (Object.keys(match).length) pipeline.push({ $match: match });
+        pipeline.push({ $group: groupStage });
+
+        const [row] = await collection.aggregate(pipeline).toArray();
+        const count = row ? (Number(row.__count) || 0) : 0;
         const response = {};
         if (args._count === true) {
-            response._count = docs.length;
+            response._count = count;
         } else if (args._count && typeof args._count === "object") {
-            response._count = { _all: docs.length };
+            response._count = { _all: count };
         }
         if (args._sum) {
             response._sum = {};
             for (const key of Object.keys(args._sum)) {
-                response._sum[key] = docs.reduce((sum, doc) => sum + (Number(doc[key]) || 0), 0);
+                response._sum[key] = row ? (Number(row[`__sum_${key}`]) || 0) : 0;
             }
         }
         if (args._avg) {
             response._avg = {};
             for (const key of Object.keys(args._avg)) {
-                response._avg[key] = docs.length ? docs.reduce((s, d) => s + (Number(d[key]) || 0), 0) / docs.length : null;
+                response._avg[key] = count > 0 ? ((Number(row?.[`__sum_avg_${key}`]) || 0) / count) : null;
             }
         }
         return response;
     }
 
     async groupBy(args = {}) {
-        const by = args.by || [];
-        const docs = await this.findMany({ where: args.where });
-        const groups = new Map();
-
-        for (const doc of docs) {
-            const key = JSON.stringify(by.map((field) => doc[field]));
-            if (!groups.has(key)) {
-                groups.set(key, { docs: [], values: Object.fromEntries(by.map((field) => [field, doc[field]])) });
-            }
-            groups.get(key).docs.push(doc);
+        const by = Array.isArray(args.by) ? args.by : (args.by ? [args.by] : []);
+        const collection = await this.collection();
+        const sumKeys = args._sum ? Object.keys(args._sum).filter((k) => args._sum[k]) : [];
+        const idExpr = Object.fromEntries(by.map((field) => [field, mongoGroupFieldExpr(field)]));
+        const groupStage = { _id: idExpr };
+        if (args._count) {
+            groupStage.__count = { $sum: 1 };
+        }
+        for (const field of sumKeys) {
+            groupStage[`__sum_${field}`] = { $sum: mongoNumericExpr(field) };
         }
 
-        let result = [...groups.values()].map((group) => ({
-            ...group.values,
-            ...(args._count === true ? { _count: group.docs.length } : {}),
-            ...(args._count && args._count !== true ? { _count: { _all: group.docs.length } } : {}),
-            ...(args._sum ? {
-                _sum: Object.fromEntries(Object.keys(args._sum).map((field) => [
-                    field,
-                    group.docs.reduce((sum, doc) => sum + (Number(doc[field]) || 0), 0),
-                ])),
-            } : {}),
-        }));
+        const pipeline = [];
+        const match = mapWhere(args.where);
+        if (Object.keys(match).length) pipeline.push({ $match: match });
+        pipeline.push({ $group: groupStage });
 
         const sort = mapOrderBy(args.orderBy);
-        if (sort) {
-            result.sort((a, b) => {
-                for (const [field, dir] of Object.entries(sort)) {
-                    const av = getPathValue(a, field);
-                    const bv = getPathValue(b, field);
-                    if (av === bv) continue;
-                    return av > bv ? dir : -dir;
+        if (sort && Object.keys(sort).length) {
+            const mongoSort = {};
+            for (const [field, dir] of Object.entries(sort)) {
+                if (field === "_count" || field === "_count._all") {
+                    mongoSort.__count = dir;
+                } else if (field.startsWith("_sum.")) {
+                    mongoSort[`__sum_${field.slice(5)}`] = dir;
+                } else if (by.includes(field)) {
+                    mongoSort[`_id.${field}`] = dir;
+                } else if (field === "_id" && by.includes("id")) {
+                    mongoSort["_id.id"] = dir;
+                } else {
+                    mongoSort[field] = dir;
                 }
-                return 0;
-            });
+            }
+            pipeline.push({ $sort: mongoSort });
         }
-        if (args.take) result = result.slice(0, args.take);
-        return result;
+        if (args.take) {
+            pipeline.push({ $limit: Number(args.take) });
+        }
+
+        const rows = await collection.aggregate(pipeline).toArray();
+        return rows.map((row) => {
+            const values = {};
+            for (const field of by) {
+                const rawVal = row._id ? row._id[field] : undefined;
+                values[field] = rawVal instanceof ObjectId ? String(rawVal) : rawVal;
+            }
+            const countVal = Number(row.__count) || 0;
+            return {
+                ...values,
+                ...(args._count === true ? { _count: countVal } : {}),
+                ...(args._count && args._count !== true ? { _count: { _all: countVal } } : {}),
+                ...(args._sum ? {
+                    _sum: Object.fromEntries(Object.keys(args._sum).map((field) => [
+                        field,
+                        Number(row[`__sum_${field}`]) || 0,
+                    ])),
+                } : {}),
+            };
+        });
     }
 }
 

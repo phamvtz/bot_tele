@@ -977,12 +977,17 @@ function transferAddressMatches(transfer, expectedAddress) {
  * "không rõ thời điểm" này.
  */
 const _reportedUndatedTransfers = new Set();
+const MAX_REPORTED_UNDATED = 2000;
 function transferTimeMatches(transfer, createdAtMs) {
     const ts = Number(transfer.timestamp);
     if (Number.isFinite(ts) && ts > 0) return ts >= createdAtMs - 60_000;
 
     const key = `${transfer.network}:${transfer.txid}`;
     if (!_reportedUndatedTransfers.has(key)) {
+        if (_reportedUndatedTransfers.size >= MAX_REPORTED_UNDATED) {
+            const oldest = _reportedUndatedTransfers.values().next().value;
+            if (oldest !== undefined) _reportedUndatedTransfers.delete(oldest);
+        }
         _reportedUndatedTransfers.add(key);
         console.warn(
             `⚠️ Transfer không có thời điểm hợp lệ, bỏ qua kiểm tra tuổi giao dịch: `

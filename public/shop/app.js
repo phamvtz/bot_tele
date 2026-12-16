@@ -100,6 +100,7 @@ const state = {
   vipInfo: null,
   balanceVnd: 0,
   activeTab: "shop",
+  catalogLoaded: false,
   shop: null,
   categories: [],
   products: [],
@@ -135,6 +136,7 @@ const state = {
   revealAllKeys: false,
   webLogin: null,
   webLoginPollTimer: null,
+  webLoginVisHandler: null,
 
   // Developer API + Seller Manager state
   devApiMode: "connect", // connect | manage
@@ -160,14 +162,15 @@ const state = {
     rpm: "100",
     validDays: "30",
     tgId: "",
-    notify: false,
     createQuote: null,
+    createQuoteSeq: 0,
     creating: false,
     createdBanner: null,
     renewTarget: null,
     addM: 50,
     addDays: 0,
     renewQuote: null,
+    renewQuoteSeq: 0,
     renewing: false,
     togglingId: "",
     confirmRevokeId: "",
@@ -260,6 +263,7 @@ async function loadCatalog() {
     state.flashSales = data.flashSales || [];
     state.apiKeyProfiles = data.apiKeyProfiles || [];
     state.referral = data.referral || null;
+    state.catalogLoaded = true;
 
     if (state.apiKeyProfiles.length > 0 && state.apikeyProfileId === null) {
       const first = state.apiKeyProfiles[0];
@@ -515,7 +519,7 @@ function renderProducts() {
       const isContact = p.deliveryMode === "CONTACT" || priceVnd <= 0;
 
       const iconHtml = iconUrl
-        ? `<img src="${escapeAttr(iconUrl)}" alt="${escapeAttr(pCopy.name)}" loading="lazy" class="w-5 h-5 object-contain" data-fallback="monogram" data-monogram="${escapeAttr(monogram)}" />`
+        ? `<img src="${escapeAttr(iconUrl)}" alt="${escapeAttr(pCopy.name)}" width="20" height="20" loading="lazy" decoding="async" class="w-5 h-5 object-contain" data-fallback="monogram" data-monogram="${escapeAttr(monogram)}" />`
         : `<span class="font-mono text-[11px] font-semibold text-zinc-300">${escapeHtml(monogram)}</span>`;
 
       const stockLabel = !p.inStock
@@ -766,7 +770,7 @@ async function applyModalCoupon() {
   const afterQtyVnd = Math.max(0, grossVnd - Math.floor((grossVnd * qtyPct) / 100));
 
   try {
-    const tgQuery = state.user?.telegramId ? `&telegramId=${encodeURIComponent(state.user.telegramId)}` : "";
+    const tgQuery = state.authUser?.telegramId ? `&telegramId=${encodeURIComponent(state.authUser.telegramId)}` : "";
     const res = await fetch(`/api/shop/coupon/${encodeURIComponent(code)}?amount=${Math.round(afterQtyVnd)}${tgQuery}`);
     const data = await res.json();
     if (!res.ok || data.error) {
@@ -896,9 +900,11 @@ function applyAuthPayload(res) {
   state.balanceVnd = Number(res.balance ?? 0);
   state.vipInfo = res.vip || null;
   if (res.user?.language && ["vi", "en", "zh"].includes(res.user.language)) {
-    state.lang = res.user.language;
+    const nextLang = res.user.language;
+    const changed = nextLang !== state.lang;
+    state.lang = nextLang;
     try { localStorage.setItem("shop-lang", state.lang); } catch {}
-    applyLanguage();
+    if (changed) applyLanguage();
   }
   renderAuthBoundState();
   if (state.keysSubTab === "mine") loadMyKeys();
@@ -1027,8 +1033,9 @@ async function loadSellerManager() {
 async function updateSellerCreateQuote() {
   const mgr = state.sellerMgr;
   if (!mgr.showCreate || !state.devApiData?.apiKey) return;
+  const seq = ++mgr.createQuoteSeq;
   try {
-    mgr.createQuote = await sellerApiFetch("/quote", {
+    const quote = await sellerApiFetch("/quote", {
       method: "POST",
       body: {
         profileId: mgr.profileId,
@@ -1037,7 +1044,10 @@ async function updateSellerCreateQuote() {
         validDays: mgr.validDays,
       },
     });
+    if (seq !== mgr.createQuoteSeq) return;
+    mgr.createQuote = quote;
   } catch (err) {
+    if (seq !== mgr.createQuoteSeq) return;
     mgr.createQuote = { error: err.message };
   }
   const box = document.getElementById("seller-create-quote-box");
@@ -1067,17 +1077,21 @@ async function updateSellerRenewQuote() {
   if (!mgr.renewTarget || !state.devApiData?.apiKey) return;
   const addTokens = Math.max(0, Math.round(Number(mgr.addM || 0) * 1_000_000));
   const addDays = Math.max(0, Math.floor(Number(mgr.addDays || 0)));
+  const seq = ++mgr.renewQuoteSeq;
   if (!addTokens && !addDays) {
     mgr.renewQuote = null;
     renderDevApiContent();
     return;
   }
   try {
-    mgr.renewQuote = await sellerApiFetch("/quote", {
+    const quote = await sellerApiFetch("/quote", {
       method: "POST",
       body: { keyId: mgr.renewTarget.id, addTokens, addDays },
     });
+    if (seq !== mgr.renewQuoteSeq) return;
+    mgr.renewQuote = quote;
   } catch (err) {
+    if (seq !== mgr.renewQuoteSeq) return;
     mgr.renewQuote = { error: err.message };
   }
   renderDevApiContent();
@@ -1460,6 +1474,10 @@ function stopWebLoginPolling() {
     clearInterval(state.webLoginPollTimer);
     state.webLoginPollTimer = null;
   }
+  if (state.webLoginVisHandler) {
+    document.removeEventListener("visibilitychange", state.webLoginVisHandler);
+    state.webLoginVisHandler = null;
+  }
   state.webLogin = null;
 }
 
@@ -1485,10 +1503,16 @@ async function startWebLogin() {
     window.open(deepLink, "_blank", "noopener,noreferrer");
 
     let pollInFlight = false;
-    state.webLoginPollTimer = setInterval(async () => {
+    const pollOnce = async () => {
       if (pollInFlight) return;
       if (!state.webLogin?.token) {
         stopWebLoginPolling();
+        return;
+      }
+      if (state.webLogin.expiresAt && Date.now() > new Date(state.webLogin.expiresAt).getTime() + 5000) {
+        stopWebLoginPolling();
+        renderMyKeysAuthUI();
+        setWebLoginError("Phiên đăng nhập đã hết hạn, vui lòng bấm Đăng nhập lại.");
         return;
       }
       pollInFlight = true;
@@ -1512,6 +1536,14 @@ async function startWebLogin() {
         }
       } catch {}
       finally { pollInFlight = false; }
+    };
+    state.webLoginVisHandler = () => {
+      if (!document.hidden) pollOnce();
+    };
+    document.addEventListener("visibilitychange", state.webLoginVisHandler);
+    state.webLoginPollTimer = setInterval(() => {
+      if (document.hidden) return;
+      pollOnce();
     }, 1800);
   } catch (err) {
     setWebLoginError(err.message || "Không thể tạo phiên đăng nhập.");
@@ -1595,9 +1627,11 @@ function renderMyKeyFilters() {
     .join("");
 }
 
-async function loadMyKeys(filter = state.myKeysFilter) {
+async function loadMyKeys(filter = state.myKeysFilter, { force = false } = {}) {
   if (!isAuthenticated()) return;
-  state.myKeysFilter = filter || "all";
+  const nextFilter = filter || "all";
+  if (state.myKeysLoading && state.myKeysFilter === nextFilter && !force) return;
+  state.myKeysFilter = nextFilter;
   state.myKeysLoading = true;
   renderMyKeyFilters();
   toggleHidden("mykeys-loading", false);
@@ -2599,9 +2633,11 @@ function applyLanguage() {
     }`;
   });
 
-  renderFlashSales();
-  renderCategories();
-  renderProducts();
+  if (state.catalogLoaded) {
+    renderFlashSales();
+    renderCategories();
+    renderProducts();
+  }
   renderProfileTab();
   applyModalStaticLabels();
   const modal = $("product-modal");
@@ -2799,6 +2835,12 @@ function debounce(fn, wait = 140) {
 // ============================================================================
 
 const _debouncedRenderProducts = debounce(() => renderProducts(), 140);
+const _debouncedRenderMyKeys = debounce(() => renderMyKeys(), 140);
+const _debouncedRenderSellerKeys = debounce(() => {
+  const gridWrap = document.getElementById("seller-keys-grid-wrap");
+  if (gridWrap) gridWrap.innerHTML = buildSellerKeysGridHtml();
+}, 140);
+const _debouncedSellerCreateQuote = debounce(() => updateSellerCreateQuote(), 250);
 
 const SHOP_ACTIONS = {
   "switch-tab": (arg) => switchTab(arg || "shop"),
@@ -3244,20 +3286,19 @@ document.addEventListener("input", (ev) => {
     _debouncedRenderProducts();
   } else if (type === "mykeys-search") {
     state.myKeysSearch = el.value;
-    renderMyKeys();
+    _debouncedRenderMyKeys();
   } else if (type === "seller-search") {
     state.sellerMgr.search = el.value;
-    const gridWrap = document.getElementById("seller-keys-grid-wrap");
-    if (gridWrap) gridWrap.innerHTML = buildSellerKeysGridHtml();
+    _debouncedRenderSellerKeys();
   } else if (type === "seller-create-tokens") {
     state.sellerMgr.tokens = el.value;
-    updateSellerCreateQuote();
+    _debouncedSellerCreateQuote();
   } else if (type === "seller-create-rpm") {
     state.sellerMgr.rpm = el.value;
-    updateSellerCreateQuote();
+    _debouncedSellerCreateQuote();
   } else if (type === "seller-create-days") {
     state.sellerMgr.validDays = el.value;
-    updateSellerCreateQuote();
+    _debouncedSellerCreateQuote();
   } else if (type === "seller-create-tgid") {
     state.sellerMgr.tgId = el.value;
   } else if (type === "modal-coupon" || type === "giftcode") {

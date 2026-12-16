@@ -10,8 +10,9 @@
  *   cache.getOrLoad(key, loader) → cache-aside pattern (auto load + cache)
  */
 
-export function createCache(ttlMs = 30000) {
+export function createCache(ttlMs = 30000, { maxEntries = 5000 } = {}) {
     const store = new Map();
+    const inflight = new Map();
 
     function get(key) {
         const entry = store.get(key);
@@ -24,23 +25,40 @@ export function createCache(ttlMs = 30000) {
     }
 
     function set(key, value) {
+        if (store.has(key)) {
+            store.delete(key);
+        } else if (maxEntries > 0 && store.size >= maxEntries) {
+            const oldestKey = store.keys().next().value;
+            if (oldestKey !== undefined) store.delete(oldestKey);
+        }
         store.set(key, { value, ts: Date.now() });
     }
 
     function invalidate(key) {
         if (key === null || key === undefined) {
             store.clear();
+            inflight.clear();
         } else {
             store.delete(key);
+            inflight.delete(key);
         }
     }
 
     async function getOrLoad(key, loader) {
         const cached = get(key);
         if (cached !== undefined) return cached;
-        const value = await loader();
-        if (value !== undefined && value !== null) set(key, value);
-        return value;
+        if (inflight.has(key)) return inflight.get(key);
+        const promise = (async () => {
+            try {
+                const value = await loader();
+                if (value !== undefined && value !== null) set(key, value);
+                return value;
+            } finally {
+                if (inflight.get(key) === promise) inflight.delete(key);
+            }
+        })();
+        inflight.set(key, promise);
+        return promise;
     }
 
     function size() {
@@ -60,8 +78,7 @@ export function createCache(ttlMs = 30000) {
 }
 
 // Caches dùng chung cho bot
-export const userCache = createCache(60_000); // 60s — user info
-export const balanceCache = createCache(60_000); // 60s — wallet balance (invalidated explicitly on every tx)
-export const settingsCache = createCache(120_000); // 2 min — shop settings
+export const userCache = createCache(60_000, { maxEntries: 10_000 }); // 60s — user info
+export const balanceCache = createCache(60_000, { maxEntries: 10_000 }); // 60s — wallet balance (invalidated explicitly on every tx)
 
-export default { createCache, userCache, balanceCache, settingsCache };
+export default { createCache, userCache, balanceCache };

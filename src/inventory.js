@@ -1,5 +1,6 @@
 import { prisma } from "./db.js";
 import { iconOf } from "./menu-config.js";
+import { escapeHtml } from "./bot-ui/format.js";
 
 /**
  * Inventory Manager Module
@@ -78,7 +79,7 @@ export async function checkStock(bot, productId, { notifyUsers = false } = {}) {
         // Dynamic import: category.js đã import inventory.js, tránh vòng lặp import.
         import("./category.js").then(m => m.invalidateCategoryCache()).catch(() => {});
 
-        const safeName = String(product.name || "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+        const safeName = escapeHtml(product.name || "");
         // Notify all admins in parallel
         await Promise.allSettled(
             ADMIN_IDS.map(id => bot.telegram.sendMessage(
@@ -92,7 +93,7 @@ export async function checkStock(bot, productId, { notifyUsers = false } = {}) {
 
     // Low stock alert
     if (stockCount > 0 && stockCount <= product.stockAlertAt) {
-        const safeName = String(product.name || "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+        const safeName = escapeHtml(product.name || "");
         await Promise.allSettled(
             ADMIN_IDS.map(id => bot.telegram.sendMessage(
                 id,

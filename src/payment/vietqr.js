@@ -6,6 +6,7 @@
  */
 
 import { getBankConfigSync, getOrderExpireMinutesSync } from "../shop-config.js";
+import { escapeHtml } from "../bot-ui/format.js";
 import { secretEquals } from "../lib/secret-compare.js";
 import QRCode from "qrcode";
 
@@ -217,15 +218,6 @@ const SEPAY_CONFIG = {
     merchantId: process.env.SEPAY_MERCHANT_ID || "",
     secretKey: process.env.SEPAY_SECRET_KEY || "",
 };
-
-function escapeHtml(value = "") {
-    return String(value)
-        .replace(/&/g, "&amp;")
-        .replace(/</g, "&lt;")
-        .replace(/>/g, "&gt;")
-        .replace(/"/g, "&quot;")
-        .replace(/'/g, "&#39;");
-}
 
 // Order expiration time mặc định (phút) — fallback khi DB chưa cấu hình.
 export const ORDER_EXPIRE_MINUTES = 10;

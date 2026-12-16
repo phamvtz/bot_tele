@@ -9,6 +9,7 @@ import { api } from "../../api/endpoints";
 import Pagination from "../../components/Pagination";
 import EmptyState from "../../components/EmptyState";
 import { formatDate } from "../../utils/format";
+import { useDebouncedValue } from "../../utils/useDebouncedValue";
 
 // ── Action config ──────────────────────────────────────────────────────────────
 const ACTION_CFG = {
@@ -141,6 +142,7 @@ export default function BotLogs() {
   const [startDate, setStartDate] = useState("");
   const [endDate, setEndDate] = useState("");
   const [targetSearch, setTargetSearch] = useState("");
+  const debouncedTarget = useDebouncedValue(targetSearch, 300);
 
   function setPreset(days) {
     const now = new Date();
@@ -161,8 +163,8 @@ export default function BotLogs() {
   const actionsParam = activeTab?.actions ? activeTab.actions.join(",") : undefined;
 
   const { data, isLoading, refetch, isFetching } = useQuery({
-    queryKey: ["audit-logs", page, pageSize, tab, startDate, endDate, targetSearch],
-    queryFn: () => api.auditLogs({ page, limit: pageSize, ...(actionsParam ? { actions: actionsParam } : {}), ...(startDate ? { startDate } : {}), ...(endDate ? { endDate } : {}), ...(targetSearch ? { target: targetSearch } : {}) }),
+    queryKey: ["audit-logs", page, pageSize, tab, startDate, endDate, debouncedTarget],
+    queryFn: () => api.auditLogs({ page, limit: pageSize, ...(actionsParam ? { actions: actionsParam } : {}), ...(startDate ? { startDate } : {}), ...(endDate ? { endDate } : {}), ...(debouncedTarget ? { target: debouncedTarget } : {}) }),
     staleTime: 30_000,
   });
 
