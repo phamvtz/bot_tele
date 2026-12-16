@@ -1,14 +1,26 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
-import { Plus, Package, Pencil, Trash2, X, Eye, EyeOff, Copy, Check, ChevronDown, ChevronUp, Link2, Link2Off, Sparkles } from "lucide-react";
+import {
+  Plus, Package, Pencil, Trash2, X, Eye, EyeOff, Copy, Check,
+  ChevronDown, ChevronUp, Link2, Link2Off, Sparkles, CheckSquare,
+  Square, MinusSquare, Layers
+} from "lucide-react";
 import { api } from "../api/endpoints";
 import SearchBar from "../components/SearchBar";
 import Pagination from "../components/Pagination";
 import TabFilter from "../components/TabFilter";
 import EmptyState from "../components/EmptyState";
+import { ToastContainer, useToast } from "../components/Toast";
 import { formatCurrency, formatDate } from "../utils/format";
 import { useDebouncedValue } from "../utils/useDebouncedValue";
+import {
+  BulkActionToolbar,
+  BulkTranslateModal,
+  BulkEditModal,
+  BulkCreateModal,
+  BulkDeleteModal,
+} from "./ProductBulkTools";
 
 const normalizeFormTranslations = (raw) => ({
   en: {
@@ -87,6 +99,7 @@ export default function Products() {
   const [status, setStatus] = useState("all");
   const [categoryFilter, setCategoryFilter] = useState("");
   const [modeFilter, setModeFilter] = useState("");
+  const [translationFilter, setTranslationFilter] = useState("");
   const [sortCol, setSortCol] = useState("createdAt");
   const [sortDir, setSortDir] = useState("desc");
   const [modal, setModal] = useState(null);
@@ -97,7 +110,13 @@ export default function Products() {
   const [stockPage, setStockPage] = useState(1);
   const [showSold, setShowSold] = useState(false);
   const [copied, setCopied] = useState(null);
+  const [selectedMap, setSelectedMap] = useState({});
+  const [selectingAllFiltered, setSelectingAllFiltered] = useState(false);
+  const [bulkModal, setBulkModal] = useState(null); // null | "translate" | "edit" | "create" | "delete"
+  const [quickTranslatingId, setQuickTranslatingId] = useState(null);
+  const lastClickedIdxRef = useRef(null);
   const qc = useQueryClient();
+  const toast = useToast();
 
   function toggleSort(col) {
     if (sortCol === col) setSortDir((d) => (d === "asc" ? "desc" : "asc"));
@@ -106,11 +125,12 @@ export default function Products() {
   }
 
   const { data, isLoading } = useQuery({
-    queryKey: ["products", page, pageSize, debouncedSearch, status, categoryFilter, modeFilter, sortCol, sortDir],
+    queryKey: ["products", page, pageSize, debouncedSearch, status, categoryFilter, modeFilter, translationFilter, sortCol, sortDir],
     queryFn: () => api.products({
       page, limit: pageSize, search: debouncedSearch, status, sort: sortCol, order: sortDir,
       ...(categoryFilter ? { categoryId: categoryFilter } : {}),
-      ...(modeFilter ? { deliveryMode: modeFilter } : {})
+      ...(modeFilter ? { deliveryMode: modeFilter } : {}),
+      ...(translationFilter ? { translationStatus: translationFilter } : {}),
     }),
   });
   const { data: catData } = useQuery({ queryKey: ["categories"], queryFn: api.categories });
@@ -163,6 +183,68 @@ export default function Products() {
     onSuccess: () => { qc.invalidateQueries({ queryKey: ["stock-items", stockProduct.id] }); qc.invalidateQueries({ queryKey: ["products"] }); },
   });
 
+  const bulkMut = useMutation({
+    mutationFn: (payload) => api.bulkProducts(payload),
+    onSuccess: (res, vars) => {
+      qc.invalidateQueries({ queryKey: ["products"] });
+      qc.invalidateQueries({ queryKey: ["categories"] });
+      const act = vars?.action;
+      if (act === "translate") {
+        if (vars.mode === "clear") {
+          toast.success(`✓ Đã xóa bản dịch của ${res?.cleared ?? 0} sản phẩm`);
+        } else {
+          const parts = [`Đã dịch ${res?.translated ?? 0} SP`];
+          if (res?.skipped) parts.push(`bỏ qua ${res.skipped} SP đã đủ`);
+          if (res?.failed) parts.push(`lỗi ${res.failed} SP`);
+          toast.success(`✓ ${parts.join(" · ")}`);
+        }
+        setBulkModal(null);
+      } else if (act === "edit") {
+        toast.success(
+          res?.skippedCostMarkup
+            ? `✓ Đã cập nhật ${res.affected} SP (${res.skippedCostMarkup} SP chưa có giá vốn nên giữ nguyên giá)`
+            : `✓ Đã cập nhật ${res?.affected ?? 0} sản phẩm`,
+        );
+        setBulkModal(null);
+      } else if (act === "delete") {
+        const msgParts = [];
+        if (res?.deleted) msgParts.push(`xóa hẳn ${res.deleted} SP`);
+        if (res?.hidden) msgParts.push(`tạm ẩn ${res.hidden} SP`);
+        toast.success(`✓ Đã xử lý: ${msgParts.join(", ") || `${res?.affected ?? 0} SP`}`);
+        setSelectedMap({});
+        setBulkModal(null);
+      } else if (act === "duplicate") {
+        toast.success(`✓ Đã nhân bản ${res?.affected ?? 0} sản phẩm (ở trạng thái Đã ẩn)`);
+      } else if (act === "activate") {
+        toast.success(`✓ Đã mở bán ${res?.affected ?? 0} sản phẩm`);
+      } else if (act === "deactivate") {
+        toast.success(`✓ Đã tạm ẩn ${res?.affected ?? 0} sản phẩm`);
+      } else if (act === "set_unlisted") {
+        toast.success(`✓ Đã chuyển ${res?.affected ?? 0} sản phẩm sang Bán riêng`);
+      }
+    },
+    onError: (e) => {
+      toast.error(`❌ ${e?.response?.data?.error || e.message || "Thao tác hàng loạt thất bại"}`);
+    },
+  });
+
+  const bulkCreateMut = useMutation({
+    mutationFn: (payload) => api.bulkCreateProducts(payload),
+    onSuccess: (res) => {
+      qc.invalidateQueries({ queryKey: ["products"] });
+      qc.invalidateQueries({ queryKey: ["categories"] });
+      setBulkModal(null);
+      toast.success(
+        res?.translated
+          ? `✓ Đã tạo ${res.created} sản phẩm và tự dịch EN/ZH cho ${res.translated} SP!`
+          : `✓ Đã tạo nhanh ${res?.created ?? 0} sản phẩm!`,
+      );
+    },
+    onError: (e) => {
+      toast.error(`❌ ${e?.response?.data?.error || e.message || "Tạo hàng loạt thất bại"}`);
+    },
+  });
+
   const products      = data?.products || [];
   const total         = data?.total || 0;
   const totalPages    = Math.ceil(total / pageSize) || 1;
@@ -173,6 +255,130 @@ export default function Products() {
   const stockUnsoldCount = !showSold && stockData ? stockTotal : (stockProduct?._count?.stockItems ?? 0);
   const stockTotalPages  = Math.ceil(stockTotal / 50) || 1;
   const stockLineCount   = stockLines.trim().split("\n").filter(Boolean).length;
+
+  const selectedIds = Object.keys(selectedMap);
+  const selectedCount = selectedIds.length;
+  const pageSelectedCount = products.filter((p) => Boolean(selectedMap[p.id])).length;
+  const allPageSelected = products.length > 0 && pageSelectedCount === products.length;
+  const somePageSelected = pageSelectedCount > 0 && !allPageSelected;
+
+  function hasFullTranslations(p) {
+    const enOk = Boolean(p.translations?.en?.name || p.translations?.en?.description || p.translations?.en?.note);
+    const zhOk = Boolean(p.translations?.zh?.name || p.translations?.zh?.description || p.translations?.zh?.note);
+    return enOk && zhOk;
+  }
+
+  function toggleRowSelect(prod, idx, shiftKey = false) {
+    setSelectedMap((prev) => {
+      const next = { ...prev };
+      const willSelect = !next[prod.id];
+      if (shiftKey && lastClickedIdxRef.current !== null && products.length > 0) {
+        const start = Math.max(0, Math.min(lastClickedIdxRef.current, idx));
+        const end = Math.min(products.length - 1, Math.max(lastClickedIdxRef.current, idx));
+        for (let i = start; i <= end; i++) {
+          const item = products[i];
+          if (!item) continue;
+          if (willSelect) next[item.id] = { id: item.id, name: item.name, price: item.price };
+          else delete next[item.id];
+        }
+      } else if (willSelect) {
+        next[prod.id] = { id: prod.id, name: prod.name, price: prod.price };
+      } else {
+        delete next[prod.id];
+      }
+      lastClickedIdxRef.current = idx;
+      return next;
+    });
+  }
+
+  function togglePageSelect() {
+    setSelectedMap((prev) => {
+      const next = { ...prev };
+      if (allPageSelected) {
+        for (const p of products) delete next[p.id];
+      } else {
+        for (const p of products) next[p.id] = { id: p.id, name: p.name, price: p.price };
+      }
+      return next;
+    });
+  }
+
+  function selectUntranslatedOnPage() {
+    const missing = products.filter((p) => !hasFullTranslations(p));
+    if (missing.length === 0) {
+      toast.success("✓ Tất cả sản phẩm trên trang này đã có đủ bản dịch EN & ZH");
+      return;
+    }
+    setSelectedMap((prev) => {
+      const next = { ...prev };
+      for (const p of missing) next[p.id] = { id: p.id, name: p.name, price: p.price };
+      return next;
+    });
+    toast.success(`✓ Đã chọn ${missing.length} sản phẩm chưa dịch đủ trên trang này`);
+  }
+
+  async function selectAllFiltered() {
+    setSelectingAllFiltered(true);
+    try {
+      const res = await api.products({
+        page: 1,
+        limit: 500,
+        search: debouncedSearch,
+        status,
+        sort: sortCol,
+        order: sortDir,
+        ...(categoryFilter ? { categoryId: categoryFilter } : {}),
+        ...(modeFilter ? { deliveryMode: modeFilter } : {}),
+        ...(translationFilter ? { translationStatus: translationFilter } : {}),
+      });
+      const list = res?.products || [];
+      const next = {};
+      for (const p of list) {
+        next[p.id] = { id: p.id, name: p.name, price: p.price };
+      }
+      setSelectedMap(next);
+      toast.success(`✓ Đã chọn toàn bộ ${list.length} sản phẩm theo bộ lọc`);
+    } catch (e) {
+      toast.error(`❌ Không thể tải danh sách chọn: ${e?.response?.data?.error || e.message}`);
+    } finally {
+      setSelectingAllFiltered(false);
+    }
+  }
+
+  function copySelectedLinks() {
+    if (!botUsername || selectedIds.length === 0) return;
+    const lines = selectedIds.map((id) => {
+      const info = selectedMap[id];
+      const url = `https://t.me/${botUsername}?start=product_${id}`;
+      return info?.name
+        ? `${info.name} (${info.price > 0 ? formatCurrency(info.price) : "Liên hệ"}): ${url}`
+        : url;
+    });
+    navigator.clipboard?.writeText(lines.join("\n"));
+    toast.success(`✓ Đã copy ${lines.length} link sản phẩm vào clipboard`);
+  }
+
+  async function quickTranslateRow(prod) {
+    setQuickTranslatingId(prod.id);
+    try {
+      const res = await api.bulkProducts({
+        ids: [prod.id],
+        action: "translate",
+        mode: hasFullTranslations(prod) ? "overwrite" : "missing",
+        targets: ["en", "zh"],
+      });
+      qc.invalidateQueries({ queryKey: ["products"] });
+      toast.success(
+        res?.translated
+          ? `✓ Đã tự dịch EN / ZH cho "${prod.name}"`
+          : `✓ "${prod.name}" đã có sẵn đủ bản dịch`,
+      );
+    } catch (e) {
+      toast.error(`❌ Dịch thất bại: ${e?.response?.data?.error || e.message}`);
+    } finally {
+      setQuickTranslatingId(null);
+    }
+  }
 
   function openCreate() {
     setDescLang("vi");
@@ -231,7 +437,14 @@ export default function Products() {
           </p>
         </div>
 
-        <div>
+        <div className="flex items-center gap-2 flex-wrap">
+          <button
+            onClick={() => setBulkModal("create")}
+            className="flex items-center gap-1.5 px-3 py-1.5 bg-slate-900/80 hover:bg-slate-800 text-indigo-300 border border-indigo-500/30 rounded-lg text-xs font-mono font-medium transition-all cursor-pointer"
+          >
+            <Layers size={13} />
+            <span>+ THÊM HÀNG LOẠT</span>
+          </button>
           <button
             onClick={openCreate}
             className="flex items-center gap-1.5 px-3 py-1.5 bg-indigo-600 hover:bg-indigo-500 text-white rounded-lg text-xs font-mono font-medium transition-all shadow-sm cursor-pointer"
@@ -258,7 +471,18 @@ export default function Products() {
             className="dev-input rounded-lg px-2.5 py-1 text-xs font-mono text-slate-300"
           >
             <option value="">Tất cả danh mục</option>
+            <option value="__none__">— Chưa gắn danh mục —</option>
             {categories.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
+          </select>
+
+          <select
+            value={translationFilter}
+            onChange={(e) => { setTranslationFilter(e.target.value); setPage(1); }}
+            className="dev-input rounded-lg px-2.5 py-1 text-xs font-mono text-slate-300"
+          >
+            <option value="">Tất cả bản dịch</option>
+            <option value="missing">Chưa dịch đủ EN / ZH</option>
+            <option value="translated">Đã dịch đủ EN / ZH</option>
           </select>
 
           {[["", "TẤT CẢ KIỂU"], ["STOCK_LINES", "STOCK"], ["TEXT", "TEXT"], ["FILE", "FILE"], ["API_CALL", "API"]].map(([v, label]) => (
@@ -274,7 +498,47 @@ export default function Products() {
               {label}
             </button>
           ))}
+
+          {products.length > 0 && (
+            <div className="flex items-center gap-1.5 ml-auto flex-wrap">
+              <button
+                type="button"
+                onClick={selectUntranslatedOnPage}
+                className="inline-flex items-center gap-1 text-[11px] font-mono px-2.5 py-1 rounded-md bg-slate-900/70 text-indigo-300 border border-indigo-500/25 hover:bg-indigo-500/15 transition-colors cursor-pointer"
+                title="Chọn tất cả sản phẩm chưa có đủ bản dịch EN/ZH trên trang hiện tại"
+              >
+                <Sparkles size={11} />
+                <span>Chọn chưa dịch</span>
+              </button>
+              {total > 0 && (
+                <button
+                  type="button"
+                  disabled={selectingAllFiltered}
+                  onClick={selectAllFiltered}
+                  className="inline-flex items-center gap-1 text-[11px] font-mono px-2.5 py-1 rounded-md bg-slate-900/70 text-slate-300 border border-slate-800 hover:text-white hover:bg-slate-800 transition-colors cursor-pointer disabled:opacity-40"
+                >
+                  <CheckSquare size={11} />
+                  <span>{selectingAllFiltered ? "Đang chọn..." : `Chọn hết (${total})`}</span>
+                </button>
+              )}
+            </div>
+          )}
         </div>
+
+        <BulkActionToolbar
+          selectedCount={selectedCount}
+          totalFiltered={total}
+          selectingAllFiltered={selectingAllFiltered}
+          busy={bulkMut.isPending}
+          botUsername={botUsername}
+          onSelectAllFiltered={selectAllFiltered}
+          onClearSelection={() => setSelectedMap({})}
+          onQuickAction={(action) => bulkMut.mutate({ ids: selectedIds, action })}
+          onOpenTranslate={() => setBulkModal("translate")}
+          onOpenEdit={() => setBulkModal("edit")}
+          onOpenDelete={() => setBulkModal("delete")}
+          onCopyLinks={copySelectedLinks}
+        />
 
         {isLoading ? (
           <div className="py-16 text-center text-xs font-mono text-slate-500 animate-pulse">
@@ -288,6 +552,22 @@ export default function Products() {
               <table className="w-full text-left text-xs">
                 <thead>
                   <tr className="bg-slate-900/60 border-b border-slate-800/80 text-[10px] font-mono text-slate-400 uppercase tracking-wider">
+                    <th className="pl-3.5 pr-1 py-2.5 w-9">
+                      <button
+                        type="button"
+                        onClick={togglePageSelect}
+                        title={allPageSelected ? "Bỏ chọn trang này" : "Chọn tất cả trang này"}
+                        className="text-slate-400 hover:text-indigo-400 transition-colors flex items-center cursor-pointer"
+                      >
+                        {allPageSelected ? (
+                          <CheckSquare size={14} className="text-indigo-400" />
+                        ) : somePageSelected ? (
+                          <MinusSquare size={14} className="text-indigo-400" />
+                        ) : (
+                          <Square size={14} />
+                        )}
+                      </button>
+                    </th>
                     <th
                       className="px-3.5 py-2.5 font-medium cursor-pointer select-none hover:text-slate-200 transition-colors"
                       onClick={() => toggleSort("name")}
@@ -320,11 +600,31 @@ export default function Products() {
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-800/60 font-sans">
-                  {products.map((p) => (
+                  {products.map((p, idx) => {
+                    const isSelected = Boolean(selectedMap[p.id]);
+                    return (
                     <tr
                       key={p.id}
-                      className={`hover:bg-slate-800/30 transition-colors ${!p.isActive ? "opacity-50" : ""}`}
+                      className={`transition-colors ${
+                        isSelected
+                          ? "bg-indigo-500/[0.08] hover:bg-indigo-500/[0.12]"
+                          : "hover:bg-slate-800/30"
+                      } ${!p.isActive ? "opacity-60" : ""}`}
                     >
+                      <td className="pl-3.5 pr-1 py-3 w-9">
+                        <button
+                          type="button"
+                          onClick={(e) => toggleRowSelect(p, idx, e.shiftKey)}
+                          title="Chọn sản phẩm (giữ Shift để chọn theo dãy)"
+                          className="text-slate-400 hover:text-indigo-400 transition-colors flex items-center cursor-pointer"
+                        >
+                          {isSelected ? (
+                            <CheckSquare size={14} className="text-indigo-400" />
+                          ) : (
+                            <Square size={14} />
+                          )}
+                        </button>
+                      </td>
                       <td className="px-3.5 py-3 max-w-[240px]">
                         <p className="font-medium text-slate-100 truncate text-xs">{p.name}</p>
                         <div className="flex items-center gap-1.5 mt-0.5 flex-wrap">
@@ -406,6 +706,20 @@ export default function Products() {
                             </button>
                           )}
                           <button
+                            onClick={() => quickTranslateRow(p)}
+                            disabled={quickTranslatingId === p.id || bulkMut.isPending}
+                            title={hasFullTranslations(p) ? "Dịch lại EN / ZH" : "Tự dịch nhanh EN / ZH"}
+                            className={`p-1.5 rounded border border-transparent hover:border-slate-700 transition-all cursor-pointer ${
+                              quickTranslatingId === p.id
+                                ? "text-indigo-300 animate-pulse"
+                                : hasFullTranslations(p)
+                                  ? "text-sky-400/80 hover:text-sky-300 hover:bg-slate-800/60"
+                                  : "text-slate-500 hover:text-indigo-400 hover:bg-slate-800/60"
+                            }`}
+                          >
+                            <Sparkles size={13} />
+                          </button>
+                          <button
                             onClick={() => openEdit(p)}
                             title="Sửa sản phẩm"
                             className="p-1.5 text-slate-400 hover:text-indigo-400 hover:bg-slate-800/60 rounded border border-transparent hover:border-slate-700 transition-all cursor-pointer"
@@ -413,8 +727,8 @@ export default function Products() {
                             <Pencil size={13} />
                           </button>
                           <button
-                            onClick={() => { if (confirm(`Xóa "${p.name}"?`)) delMut.mutate(p.id); }}
-                            title="Xóa sản phẩm"
+                            onClick={() => { if (confirm(`Ẩn sản phẩm "${p.name}"? (Muốn xóa vĩnh viễn hãy tick chọn rồi bấm Xóa / Dọn)`)) delMut.mutate(p.id); }}
+                            title="Ẩn sản phẩm"
                             className="p-1.5 text-slate-400 hover:text-rose-400 hover:bg-slate-800/60 rounded border border-transparent hover:border-slate-700 transition-all cursor-pointer"
                           >
                             <Trash2 size={13} />
@@ -422,7 +736,8 @@ export default function Products() {
                         </div>
                       </td>
                     </tr>
-                  ))}
+                    );
+                  })}
                 </tbody>
               </table>
             </div>
@@ -930,6 +1245,48 @@ export default function Products() {
         </div>,
         document.body
       )}
+
+      {/* ── Bulk Modals & Toasts ───────────────────────────── */}
+      <BulkTranslateModal
+        open={bulkModal === "translate"}
+        count={selectedCount}
+        busy={bulkMut.isPending}
+        onClose={() => setBulkModal(null)}
+        onConfirm={({ mode, targets }) =>
+          bulkMut.mutate({ ids: selectedIds, action: "translate", mode, targets })
+        }
+      />
+
+      <BulkEditModal
+        open={bulkModal === "edit"}
+        count={selectedCount}
+        categories={categories}
+        busy={bulkMut.isPending}
+        onClose={() => setBulkModal(null)}
+        onConfirm={(patch) =>
+          bulkMut.mutate({ ids: selectedIds, action: "edit", patch })
+        }
+      />
+
+      <BulkCreateModal
+        open={bulkModal === "create"}
+        categories={categories}
+        busy={bulkCreateMut.isPending}
+        onClose={() => setBulkModal(null)}
+        onConfirm={(payload) => bulkCreateMut.mutate(payload)}
+      />
+
+      <BulkDeleteModal
+        open={bulkModal === "delete"}
+        count={selectedCount}
+        busy={bulkMut.isPending}
+        onClose={() => setBulkModal(null)}
+        onConfirm={(deleteMode) =>
+          bulkMut.mutate({ ids: selectedIds, action: "delete", deleteMode })
+        }
+      />
+
+      <ToastContainer toasts={toast.toasts} onRemove={toast.removeToast} />
     </div>
   );
 }

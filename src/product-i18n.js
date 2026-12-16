@@ -168,6 +168,39 @@ export async function setProductTranslation(productId, entry, { prisma: db = def
 }
 
 /**
+ * Lưu / xóa bản dịch hàng loạt cho nhiều sản phẩm trong 1 lần ghi DB duy nhất (tránh race condition).
+ * patchById: { [productId]: entry | null } — nếu entry rỗng/null sẽ xóa bản dịch của productId đó.
+ */
+export async function setProductTranslationsBatch(patchById, { prisma: db = defaultPrisma } = {}) {
+    if (!patchById || typeof patchById !== "object") {
+        return getProductTranslations({ prisma: db });
+    }
+    const entries = Object.entries(patchById);
+    if (entries.length === 0) {
+        return getProductTranslations({ prisma: db });
+    }
+
+    const current = { ...(await getProductTranslations({ force: true, prisma: db })) };
+    let changed = false;
+    for (const [rawId, entry] of entries) {
+        const id = String(rawId || "").trim();
+        if (!id) continue;
+        const cleanEntry = entry ? normalizeProductTranslationEntry(entry) : {};
+        if (Object.keys(cleanEntry).length === 0) {
+            if (Object.prototype.hasOwnProperty.call(current, id)) {
+                delete current[id];
+                changed = true;
+            }
+        } else {
+            current[id] = cleanEntry;
+            changed = true;
+        }
+    }
+    if (!changed) return current;
+    return saveProductTranslationsMap(current, db);
+}
+
+/**
  * Xóa bản dịch khi sản phẩm bị xóa.
  */
 export async function deleteProductTranslation(productId, { prisma: db = defaultPrisma } = {}) {

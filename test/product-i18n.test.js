@@ -42,6 +42,7 @@ const {
     getProductTranslations,
     getProductTranslationsSync,
     setProductTranslation,
+    setProductTranslationsBatch,
     deleteProductTranslation,
     invalidateProductTranslationsCache,
     resolveProductCopy,
@@ -219,6 +220,20 @@ test("translateProductCopy falls back to secondary providers when primary return
         en: { name: "[fallback:en] Hàng live trâu" },
         zh: { name: "[fallback:zh-CN] Hàng live trâu" },
     });
+});
+
+test("setProductTranslationsBatch atomically merges and removes multiple product entries", async () => {
+    resetState();
+    await setProductTranslation("p1", { en: { name: "One" } });
+    await setProductTranslationsBatch({
+        p1: null,
+        p2: { en: { name: "Two" }, zh: { name: "二" } },
+        p3: { en: { description: "Three desc" } },
+    });
+    const all = await getProductTranslations({ force: true });
+    assert.equal(all.p1, undefined);
+    assert.deepEqual(all.p2, { en: { name: "Two" }, zh: { name: "二" } });
+    assert.deepEqual(all.p3, { en: { description: "Three desc" } });
 });
 
 test("bot UI messages and keyboard labels render localized product copy in vi/en/zh", async () => {

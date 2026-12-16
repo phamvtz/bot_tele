@@ -43,7 +43,7 @@ import { buildCustomEmojiCheckResult, normalizeCustomEmojiId } from "./icon-util
 import { reverseRefundTransaction, adminAddBalance, adminDeductBalance } from "./wallet.js";
 import { createGiftCode, updateGiftCode, createGiftCodeBatch, listGiftCodes, toggleGiftCode, deleteGiftCode, getGiftCodeRedemptions } from "./giftcode.js";
 import { getConfig as getGpt2apiConfig, getProfileConfig, invalidateGpt2apiConfig, invalidateGpt2apiGroups, listModelGroups, createApiKey, listKeyStatusesCached, listAllProfilesKeyStatusesCached, lookupKeyStatus, renewApiKey, setApiKeyEnabled } from "./gpt2api.js";
-import { getProductTranslations, setProductTranslation, translateProductCopy } from "./product-i18n.js";
+import { getProductTranslations, setProductTranslation, setProductTranslationsBatch, translateProductCopy } from "./product-i18n.js";
 import { parseProfiles, normalizeProfiles, serializeProfiles, MAX_PROFILES, KEY_SOURCE_NAMES, sourceSettingKey, resolveSourceProfileId } from "./apikey-profiles.js";
 import { listAllIssuedKeys, countAllIssuedKeys, setIssuedKeyHidden, saveIssuedKey, scanIssuedKeysForStatus, ADMIN_STATUS_SCAN_MAX, KeySource } from "./apikey-store.js";
 import { keyLifecycle, toDisplayTokens, classifyKeyStatus } from "./apikey-renew.js";
@@ -326,26 +326,49 @@ router.get("/stats", async (req, res) => {
 });
 
 // ─── Products ─────────────────────────────────────────────────────────────────
+function hasAnyTranslatedField(langObj) {
+    return Boolean(langObj && (langObj.name || langObj.description || langObj.note));
+}
+
 router.get("/products", async (req, res) => {
     try {
         const page = Math.max(1, Number(req.query.page) || 1);
-        const limit = Math.min(100, Number(req.query.limit) || 20);
-        const search = req.query.search || "";
+        const limit = Math.min(500, Math.max(1, Number(req.query.limit) || 20));
+        const search = String(req.query.search || "").trim();
         const status = req.query.status || "all"; // active | inactive | unlisted | all
+        const translationStatus = String(req.query.translationStatus || "all"); // all | missing | translated
+        const translationsMap = await getProductTranslations().catch(() => ({}));
+
         const where = {};
-        if (search) where.name = { contains: search, mode: "insensitive" };
+        if (search) {
+            where.OR = [
+                { name: { contains: search, mode: "insensitive" } },
+                { code: { contains: search, mode: "insensitive" } },
+            ];
+        }
         if (status === "active") where.isActive = true;
         else if (status === "inactive") where.isActive = false;
         else if (status === "unlisted") where.unlisted = true;
-        if (req.query.categoryId) where.categoryId = req.query.categoryId;
+        if (req.query.categoryId) {
+            where.categoryId = req.query.categoryId === "__none__" ? null : req.query.categoryId;
+        }
         if (req.query.deliveryMode) where.deliveryMode = req.query.deliveryMode;
+
+        if (translationStatus === "missing" || translationStatus === "translated") {
+            const fullyTranslatedIds = Object.entries(translationsMap)
+                .filter(([, tr]) => hasAnyTranslatedField(tr?.en) && hasAnyTranslatedField(tr?.zh))
+                .map(([id]) => id);
+            where.id = translationStatus === "translated"
+                ? { in: fullyTranslatedIds }
+                : { notIn: fullyTranslatedIds };
+        }
+
         const PROD_SORT = { name: true, price: true, createdAt: true };
         const prodSortField = PROD_SORT[req.query.sort] ? req.query.sort : "createdAt";
         const prodSortDir = req.query.order === "asc" ? "asc" : "desc";
-        const [products, total, translationsMap] = await Promise.all([
+        const [products, total] = await Promise.all([
             prisma.product.findMany({ where, skip: (page - 1) * limit, take: limit, include: { category: { select: { name: true } }, _count: { select: { stockItems: { where: { isSold: false } } } } }, orderBy: { [prodSortField]: prodSortDir } }),
             prisma.product.count({ where }),
-            getProductTranslations().catch(() => ({})),
         ]);
         res.json({
             products: products.map((p) => ({ ...p, translations: translationsMap[p.id] || {} })),
@@ -446,11 +469,517 @@ router.put("/products/:id", async (req, res) => {
 
 router.delete("/products/:id", async (req, res) => {
     try {
+        if (req.query.hard === "true" || req.query.hard === "1") {
+            await prisma.stockItem.deleteMany({ where: { productId: req.params.id } }).catch(() => {});
+            await setProductTranslationsBatch({ [req.params.id]: null }).catch(() => {});
+            await prisma.product.delete({ where: { id: req.params.id } });
+            invalidateCategoryCache();
+            invalidateEmojiCache();
+            invalidateApiCallStockCache();
+            logAction("web-admin", "HARD_DELETE_PRODUCT", req.params.id);
+            return res.json({ ok: true, deleted: true });
+        }
         await prisma.product.update({ where: { id: req.params.id }, data: { isActive: false } });
         invalidateCategoryCache();
         logAction("web-admin", "DELETE_PRODUCT", req.params.id);
         res.json({ ok: true });
     } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
+async function runPool(items, concurrency, worker) {
+    const limit = Math.max(1, Math.min(concurrency, items.length || 1));
+    let cursor = 0;
+    const runners = Array.from({ length: limit }, async () => {
+        while (cursor < items.length) {
+            const index = cursor++;
+            await worker(items[index], index);
+        }
+    });
+    await Promise.all(runners);
+}
+
+router.post("/products/bulk-create", async (req, res) => {
+    try {
+        const {
+            items = [],
+            categoryId = null,
+            deliveryMode = "STOCK_LINES",
+            currency = "VND",
+            note = "",
+            unlisted = false,
+            minQty = 1,
+            maxQty = null,
+            autoTranslate = false,
+        } = req.body || {};
+
+        if (!Array.isArray(items) || items.length === 0) {
+            return res.status(400).json({ error: "Danh sách sản phẩm trống" });
+        }
+        if (items.length > 100) {
+            return res.status(400).json({ error: "Tối đa 100 sản phẩm mỗi lần thêm hàng loạt" });
+        }
+
+        const iconFields = parseIconFields(req.body || {}, "📦");
+        const toNum = (v) => (v !== undefined && v !== null && v !== "") ? Number(v) : null;
+        const allowedModes = new Set(["STOCK_LINES", "TEXT", "FILE", "API_CALL"]);
+        const safeMode = allowedModes.has(deliveryMode) ? deliveryMode : "STOCK_LINES";
+        const asUnlisted = unlisted === true || unlisted === "true";
+
+        const validRows = items
+            .map((it) => ({
+                name: String(it?.name || "").trim(),
+                price: Math.max(0, Number(it?.price) || 0),
+                costPrice: toNum(it?.costPrice),
+                description: String(it?.description || "").trim() || null,
+                note: String(it?.note ?? note ?? "").trim() || null,
+                payload: it?.payload !== undefined ? String(it.payload) : null,
+            }))
+            .filter((it) => it.name.length > 0);
+
+        if (validRows.length === 0) {
+            return res.status(400).json({ error: "Không có dòng sản phẩm hợp lệ nào (cần ít nhất tên sản phẩm)" });
+        }
+
+        const created = [];
+        for (let i = 0; i < validRows.length; i++) {
+            const row = validRows[i];
+            const prod = await prisma.product.create({
+                data: {
+                    code: autoCode(row.name, i),
+                    name: row.name,
+                    price: row.price,
+                    costPrice: row.costPrice,
+                    currency: currency || "VND",
+                    deliveryMode: safeMode,
+                    payload: row.payload,
+                    description: row.description,
+                    note: row.note,
+                    categoryId: categoryId || null,
+                    isActive: true,
+                    unlisted: asUnlisted,
+                    minQty: Math.max(1, toNum(minQty) ?? 1),
+                    maxQty: toNum(maxQty),
+                    ...iconFields,
+                },
+            });
+            created.push(prod);
+        }
+
+        let translated = 0;
+        if (autoTranslate && created.length > 0) {
+            const patchById = {};
+            await runPool(created, 3, async (prod) => {
+                try {
+                    const tr = await translateProductCopy({
+                        name: prod.name || "",
+                        description: prod.description || "",
+                        note: prod.note || "",
+                        targets: ["en", "zh"],
+                    });
+                    if (Object.keys(tr).length > 0) {
+                        patchById[prod.id] = tr;
+                        translated += 1;
+                    }
+                } catch {}
+            });
+            if (Object.keys(patchById).length > 0) {
+                await setProductTranslationsBatch(patchById).catch(() => {});
+            }
+        }
+
+        invalidateCategoryCache();
+        invalidateEmojiCache();
+        logAction("web-admin", "BULK_CREATE_PRODUCTS", `${created.length} products`, {
+            created: created.length,
+            translated,
+            deliveryMode: safeMode,
+            categoryId: categoryId || null,
+        });
+        res.json({ ok: true, created: created.length, translated });
+    } catch (e) {
+        res.status(/Custom Emoji ID/.test(e.message) ? 400 : 500).json({ error: e.message });
+    }
+});
+
+router.post("/products/bulk", async (req, res) => {
+    try {
+        const body = req.body || {};
+        const rawIds = Array.isArray(body.ids) ? body.ids : [];
+        const ids = [...new Set(rawIds.map((id) => String(id || "").trim()).filter(Boolean))];
+        const action = String(body.action || "").trim();
+
+        if (ids.length === 0) {
+            return res.status(400).json({ error: "Chưa chọn sản phẩm nào" });
+        }
+        if (ids.length > 500) {
+            return res.status(400).json({ error: "Tối đa 500 sản phẩm mỗi thao tác hàng loạt" });
+        }
+
+        if (action === "activate") {
+            const r = await prisma.product.updateMany({
+                where: { id: { in: ids } },
+                data: { isActive: true, unlisted: false },
+            });
+            invalidateCategoryCache();
+            logAction("web-admin", "BULK_PRODUCTS", "activate", { count: ids.length, affected: r.count });
+            return res.json({ ok: true, affected: r.count });
+        }
+
+        if (action === "deactivate") {
+            const r = await prisma.product.updateMany({
+                where: { id: { in: ids } },
+                data: { isActive: false },
+            });
+            invalidateCategoryCache();
+            logAction("web-admin", "BULK_PRODUCTS", "deactivate", { count: ids.length, affected: r.count });
+            return res.json({ ok: true, affected: r.count });
+        }
+
+        if (action === "set_unlisted") {
+            const r = await prisma.product.updateMany({
+                where: { id: { in: ids } },
+                data: { isActive: true, unlisted: true },
+            });
+            invalidateCategoryCache();
+            logAction("web-admin", "BULK_PRODUCTS", "set_unlisted", { count: ids.length, affected: r.count });
+            return res.json({ ok: true, affected: r.count });
+        }
+
+        if (action === "set_public") {
+            const r = await prisma.product.updateMany({
+                where: { id: { in: ids } },
+                data: { unlisted: false },
+            });
+            invalidateCategoryCache();
+            logAction("web-admin", "BULK_PRODUCTS", "set_public", { count: ids.length, affected: r.count });
+            return res.json({ ok: true, affected: r.count });
+        }
+
+        if (action === "translate") {
+            const mode = ["missing", "overwrite", "clear"].includes(body.mode) ? body.mode : "missing";
+            const requestedTargets = Array.isArray(body.targets) && body.targets.length > 0 ? body.targets : ["en", "zh"];
+            const targets = requestedTargets.filter((t) => t === "en" || t === "zh");
+            if (targets.length === 0) {
+                return res.status(400).json({ error: "Ngôn ngữ đích không hợp lệ" });
+            }
+
+            const existingMap = await getProductTranslations({ force: true }).catch(() => ({}));
+
+            if (mode === "clear") {
+                const patchById = {};
+                let cleared = 0;
+                for (const id of ids) {
+                    const prev = existingMap[id];
+                    if (!prev) continue;
+                    const next = { ...prev };
+                    let touched = false;
+                    for (const lang of targets) {
+                        if (next[lang]) {
+                            delete next[lang];
+                            touched = true;
+                        }
+                    }
+                    if (touched) {
+                        patchById[id] = Object.keys(next).length > 0 ? next : null;
+                        cleared += 1;
+                    }
+                }
+                if (cleared > 0) await setProductTranslationsBatch(patchById);
+                invalidateCategoryCache();
+                logAction("web-admin", "BULK_PRODUCTS", "translate_clear", { count: ids.length, cleared, targets });
+                return res.json({ ok: true, cleared, affected: cleared });
+            }
+
+            const rows = await prisma.product.findMany({
+                where: { id: { in: ids } },
+                select: { id: true, name: true, description: true, note: true },
+            });
+
+            const patchById = {};
+            let translated = 0;
+            let skipped = 0;
+            let failed = 0;
+            let firstError = "";
+
+            await runPool(rows, 3, async (prod) => {
+                const prev = existingMap[prod.id] || {};
+                const hasName = Boolean(String(prod.name || "").trim());
+                const hasDesc = Boolean(String(prod.description || "").trim());
+                const hasNote = Boolean(String(prod.note || "").trim());
+                if (!hasName && !hasDesc && !hasNote) {
+                    skipped += 1;
+                    return;
+                }
+
+                const langsToRun = mode === "overwrite"
+                    ? targets
+                    : targets.filter((lang) => {
+                        const cur = prev[lang] || {};
+                        if (hasName && !String(cur.name || "").trim()) return true;
+                        if (hasDesc && !String(cur.description || "").trim()) return true;
+                        if (hasNote && !String(cur.note || "").trim()) return true;
+                        return false;
+                    });
+
+                if (langsToRun.length === 0) {
+                    skipped += 1;
+                    return;
+                }
+
+                try {
+                    const fresh = await translateProductCopy({
+                        name: prod.name || "",
+                        description: prod.description || "",
+                        note: prod.note || "",
+                        targets: langsToRun,
+                    });
+                    const merged = { ...prev };
+                    for (const lang of langsToRun) {
+                        if (!fresh[lang]) continue;
+                        if (mode === "overwrite") {
+                            merged[lang] = fresh[lang];
+                        } else {
+                            const cur = prev[lang] || {};
+                            merged[lang] = {
+                                name: String(cur.name || "").trim() || fresh[lang]?.name || "",
+                                description: String(cur.description || "").trim() || fresh[lang]?.description || "",
+                                note: String(cur.note || "").trim() || fresh[lang]?.note || "",
+                            };
+                        }
+                    }
+                    patchById[prod.id] = merged;
+                    translated += 1;
+                } catch (err) {
+                    failed += 1;
+                    if (!firstError) firstError = err?.message || "Translate failed";
+                }
+            });
+
+            if (Object.keys(patchById).length > 0) {
+                await setProductTranslationsBatch(patchById);
+            }
+            invalidateCategoryCache();
+            logAction("web-admin", "BULK_PRODUCTS", `translate_${mode}`, {
+                count: ids.length,
+                translated,
+                skipped,
+                failed,
+                targets,
+            });
+            if (translated === 0 && failed > 0) {
+                return res.status(502).json({ error: firstError || "Dịch hàng loạt thất bại", translated, skipped, failed });
+            }
+            return res.json({ ok: true, translated, skipped, failed, firstError: firstError || undefined });
+        }
+
+        if (action === "edit") {
+            const patch = body.patch || {};
+            const toNum = (v) => (v !== undefined && v !== null && v !== "") ? Number(v) : null;
+            const rows = await prisma.product.findMany({
+                where: { id: { in: ids } },
+                select: { id: true, price: true, costPrice: true, note: true, description: true },
+            });
+
+            const parsedIcon = patch.icon?.enabled ? parseIconFields(patch.icon, "📦") : null;
+            let updatedCount = 0;
+            let skippedCostMarkup = 0;
+
+            await runPool(rows, 10, async (row) => {
+                const data = {};
+
+                if (patch.category?.enabled) {
+                    data.categoryId = patch.category.categoryId || null;
+                }
+                if (patch.deliveryMode?.enabled && ["STOCK_LINES", "TEXT", "FILE", "API_CALL"].includes(patch.deliveryMode.value)) {
+                    data.deliveryMode = patch.deliveryMode.value;
+                }
+                if (patch.costPrice?.enabled) {
+                    data.costPrice = toNum(patch.costPrice.value);
+                }
+                if (patch.price?.enabled) {
+                    const pMode = patch.price.mode || "set";
+                    const val = Number(patch.price.value) || 0;
+                    let nextPrice = Number(row.price) || 0;
+                    let canApplyPrice = true;
+
+                    if (pMode === "set") {
+                        nextPrice = val;
+                    } else if (pMode === "percent") {
+                        nextPrice = nextPrice * (1 + val / 100);
+                    } else if (pMode === "delta") {
+                        nextPrice = nextPrice + val;
+                    } else if (pMode === "cost_markup") {
+                        const baseCost = patch.costPrice?.enabled
+                            ? Number(patch.costPrice.value)
+                            : Number(row.costPrice);
+                        if (Number.isFinite(baseCost) && baseCost > 0) {
+                            nextPrice = baseCost * (1 + val / 100);
+                        } else {
+                            canApplyPrice = false;
+                            skippedCostMarkup += 1;
+                        }
+                    }
+
+                    if (canApplyPrice) {
+                        if (patch.price.roundTo1k) {
+                            nextPrice = Math.round(nextPrice / 1000) * 1000;
+                        } else {
+                            nextPrice = Math.round(nextPrice);
+                        }
+                        data.price = Math.max(0, nextPrice);
+                    }
+                }
+                if (parsedIcon) {
+                    Object.assign(data, parsedIcon);
+                }
+                if (patch.qtyLimits?.enabled) {
+                    const nextMin = toNum(patch.qtyLimits.minQty);
+                    if (nextMin !== null) data.minQty = Math.max(1, nextMin);
+                    data.maxQty = toNum(patch.qtyLimits.maxQty);
+                }
+                if (patch.note?.enabled) {
+                    const nMode = patch.note.mode || "replace";
+                    const txt = String(patch.note.text || "").trim();
+                    if (nMode === "clear") {
+                        data.note = null;
+                    } else if (nMode === "append") {
+                        const cur = String(row.note || "").trim();
+                        data.note = [cur, txt].filter(Boolean).join("\n") || null;
+                    } else {
+                        data.note = txt || null;
+                    }
+                }
+                if (patch.description?.enabled) {
+                    const dMode = patch.description.mode || "replace";
+                    const txt = String(patch.description.text || "").trim();
+                    if (dMode === "clear") {
+                        data.description = null;
+                    } else if (dMode === "append") {
+                        const cur = String(row.description || "").trim();
+                        data.description = [cur, txt].filter(Boolean).join("\n\n") || null;
+                    } else {
+                        data.description = txt || null;
+                    }
+                }
+
+                if (Object.keys(data).length > 0) {
+                    await prisma.product.update({ where: { id: row.id }, data });
+                    updatedCount += 1;
+                }
+            });
+
+            invalidateCategoryCache();
+            invalidateEmojiCache();
+            invalidateApiCallStockCache();
+            logAction("web-admin", "BULK_PRODUCTS", "edit", {
+                count: ids.length,
+                updated: updatedCount,
+                fields: Object.keys(patch).filter((k) => patch[k]?.enabled),
+            });
+            return res.json({ ok: true, affected: updatedCount, skippedCostMarkup });
+        }
+
+        if (action === "duplicate") {
+            const [rows, existingMap] = await Promise.all([
+                prisma.product.findMany({ where: { id: { in: ids } } }),
+                getProductTranslations().catch(() => ({})),
+            ]);
+            const transPatch = {};
+            let createdCount = 0;
+            for (let i = 0; i < rows.length; i++) {
+                const src = rows[i];
+                const cloneName = `${src.name} (Copy)`;
+                const clone = await prisma.product.create({
+                    data: {
+                        code: autoCode(cloneName, i),
+                        name: cloneName,
+                        description: src.description ?? null,
+                        price: Number(src.price) || 0,
+                        costPrice: src.costPrice ?? null,
+                        currency: src.currency || "VND",
+                        deliveryMode: src.deliveryMode === "STOCK_LINES" ? "STOCK_LINES" : src.deliveryMode,
+                        payload: src.deliveryMode === "STOCK_LINES" ? null : (src.payload ?? null),
+                        note: src.note ?? null,
+                        categoryId: src.categoryId || null,
+                        isActive: false,
+                        unlisted: Boolean(src.unlisted),
+                        minQty: src.minQty ?? 1,
+                        maxQty: src.maxQty ?? null,
+                        ...(src.icon ? { icon: src.icon } : {}),
+                        ...(src.iconEmojiId ? { iconEmojiId: src.iconEmojiId } : {}),
+                    },
+                });
+                createdCount += 1;
+                if (existingMap[src.id]) {
+                    transPatch[clone.id] = existingMap[src.id];
+                }
+            }
+            if (Object.keys(transPatch).length > 0) {
+                await setProductTranslationsBatch(transPatch).catch(() => {});
+            }
+            invalidateCategoryCache();
+            invalidateEmojiCache();
+            logAction("web-admin", "BULK_PRODUCTS", "duplicate", { count: ids.length, created: createdCount });
+            return res.json({ ok: true, affected: createdCount });
+        }
+
+        if (action === "delete") {
+            const deleteMode = ["hide", "safe_hard", "force_hard"].includes(body.deleteMode) ? body.deleteMode : "hide";
+            if (deleteMode === "hide") {
+                const r = await prisma.product.updateMany({
+                    where: { id: { in: ids } },
+                    data: { isActive: false },
+                });
+                invalidateCategoryCache();
+                logAction("web-admin", "BULK_PRODUCTS", "delete_hide", { count: ids.length, hidden: r.count });
+                return res.json({ ok: true, deleted: 0, hidden: r.count, affected: r.count });
+            }
+
+            let hardIds = ids;
+            let softIds = [];
+            if (deleteMode === "safe_hard") {
+                const orderCounts = await prisma.order.groupBy({
+                    by: ["productId"],
+                    where: { productId: { in: ids } },
+                    _count: true,
+                });
+                const hasOrdersSet = new Set(
+                    orderCounts.filter((r) => (r._count || 0) > 0 && r.productId).map((r) => String(r.productId))
+                );
+                hardIds = ids.filter((id) => !hasOrdersSet.has(id));
+                softIds = ids.filter((id) => hasOrdersSet.has(id));
+            }
+
+            if (softIds.length > 0) {
+                await prisma.product.updateMany({
+                    where: { id: { in: softIds } },
+                    data: { isActive: false },
+                });
+            }
+            let deletedCount = 0;
+            if (hardIds.length > 0) {
+                await prisma.stockItem.deleteMany({ where: { productId: { in: hardIds } } }).catch(() => {});
+                const clearMap = Object.fromEntries(hardIds.map((id) => [id, null]));
+                await setProductTranslationsBatch(clearMap).catch(() => {});
+                const delRes = await prisma.product.deleteMany({ where: { id: { in: hardIds } } });
+                deletedCount = delRes.count;
+            }
+
+            invalidateCategoryCache();
+            invalidateEmojiCache();
+            invalidateApiCallStockCache();
+            logAction("web-admin", "BULK_PRODUCTS", `delete_${deleteMode}`, {
+                count: ids.length,
+                deleted: deletedCount,
+                hidden: softIds.length,
+            });
+            return res.json({ ok: true, deleted: deletedCount, hidden: softIds.length, affected: deletedCount + softIds.length });
+        }
+
+        return res.status(400).json({ error: `Thao tác hàng loạt không hợp lệ: ${action}` });
+    } catch (e) {
+        res.status(/Custom Emoji ID/.test(e.message) ? 400 : 500).json({ error: e.message });
+    }
 });
 
 // ─── Categories ───────────────────────────────────────────────────────────────

@@ -8,8 +8,11 @@ export const api = {
   // Products
   products: (params) => client.get("/products", { params }).then((r) => r.data),
   createProduct: (data) => client.post("/products", data).then((r) => r.data),
+  bulkCreateProducts: (data) => client.post("/products/bulk-create", data).then((r) => r.data),
+  bulkProducts: (data) => client.post("/products/bulk", data).then((r) => r.data),
   updateProduct: (id, data) => client.put(`/products/${id}`, data).then((r) => r.data),
-  deleteProduct: (id) => client.delete(`/products/${id}`).then((r) => r.data),
+  deleteProduct: (id, hard = false) =>
+    client.delete(`/products/${id}`, { params: hard ? { hard: "true" } : undefined }).then((r) => r.data),
   toggleProductActive: (id) => client.put(`/products/${id}/toggle-active`).then((r) => r.data),
   // unlisted: ẩn khỏi danh mục/web shop nhưng vẫn bán được qua deep link
   toggleProductUnlisted: (id) => client.put(`/products/${id}/toggle-unlisted`).then((r) => r.data),
