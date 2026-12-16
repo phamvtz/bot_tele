@@ -25,6 +25,9 @@ export const api = {
   createCategory: (data) => client.post("/categories", data).then((r) => r.data),
   updateCategory: (id, data) => client.put(`/categories/${id}`, data).then((r) => r.data),
   deleteCategory: (id) => client.delete(`/categories/${id}`).then((r) => r.data),
+  translateCategory: (data) => client.post("/categories/translate", data).then((r) => r.data),
+  bulkCreateCategories: (data) => client.post("/categories/bulk-create", data).then((r) => r.data),
+  bulkCategories: (data) => client.post("/categories/bulk", data).then((r) => r.data),
 
   // Orders
   orders: (params) => client.get("/orders", { params }).then((r) => r.data),

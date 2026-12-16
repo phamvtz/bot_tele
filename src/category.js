@@ -15,6 +15,7 @@ import { isProductInStock } from "./api-provider.js";
 import { splitCategoriesByVisibility, filterProductsByVisibleCategories } from "./catalog-visibility.js";
 import { iconOf } from "./menu-config.js";
 import { applyFlashToProducts, applyOfferToProduct, getActiveFlashOffers } from "./flash-sale.js";
+import { getCategoryTranslations, localizeCategory } from "./product-i18n.js";
 
 const CATEGORY_PAGE_SIZE = 50;
 const PRODUCT_PAGE_SIZE = 6;
@@ -154,7 +155,10 @@ export async function renderCategoryList(page = 1, { lang = "vi" } = {}) {
     const totalPages = Math.max(1, Math.ceil(categories.length / CATEGORY_PAGE_SIZE));
     const safePage = Math.min(Math.max(Number(page) || 1, 1), totalPages);
     const start = (safePage - 1) * CATEGORY_PAGE_SIZE;
-    const visibleCategories = categories.slice(start, start + CATEGORY_PAGE_SIZE);
+    const catTranslations = lang && lang !== "vi" ? await getCategoryTranslations().catch(() => ({})) : null;
+    const visibleCategories = categories
+        .slice(start, start + CATEGORY_PAGE_SIZE)
+        .map((c) => (catTranslations ? localizeCategory(c, lang, catTranslations) : c));
     const productTotal = categories.reduce((sum, category) => {
         return sum + (category._count?.products || 0);
     }, 0);
@@ -239,14 +243,17 @@ export async function renderAllProducts(page = 1, { lang = "vi", telegramId = nu
 }
 
 export async function renderProductsInCategory(categoryId, page = 1, { lang = "vi", telegramId = null, isAdmin = false, forceRefresh = false } = {}) {
-    const category = await getCategoryById(categoryId);
-    if (!category) {
+    const rawCategory = await getCategoryById(categoryId);
+    if (!rawCategory) {
         return {
             text: categoryCopy(lang).missing,
             keyboard: buildCategoriesKeyboard([], { lang }),
             parseMode: "HTML",
         };
     }
+    const category = lang && lang !== "vi"
+        ? localizeCategory(rawCategory, lang, await getCategoryTranslations().catch(() => ({})))
+        : rawCategory;
 
     const products = category.products || [];
     if (!products.length) {

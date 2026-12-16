@@ -43,7 +43,15 @@ import { buildCustomEmojiCheckResult, normalizeCustomEmojiId } from "./icon-util
 import { reverseRefundTransaction, adminAddBalance, adminDeductBalance } from "./wallet.js";
 import { createGiftCode, updateGiftCode, createGiftCodeBatch, listGiftCodes, toggleGiftCode, deleteGiftCode, getGiftCodeRedemptions } from "./giftcode.js";
 import { getConfig as getGpt2apiConfig, getProfileConfig, invalidateGpt2apiConfig, invalidateGpt2apiGroups, listModelGroups, createApiKey, listKeyStatusesCached, listAllProfilesKeyStatusesCached, lookupKeyStatus, renewApiKey, setApiKeyEnabled } from "./gpt2api.js";
-import { getProductTranslations, setProductTranslation, setProductTranslationsBatch, translateProductCopy } from "./product-i18n.js";
+import {
+    getProductTranslations,
+    setProductTranslation,
+    setProductTranslationsBatch,
+    getCategoryTranslations,
+    setCategoryTranslation,
+    setCategoryTranslationsBatch,
+    translateProductCopy,
+} from "./product-i18n.js";
 import { parseProfiles, normalizeProfiles, serializeProfiles, MAX_PROFILES, KEY_SOURCE_NAMES, sourceSettingKey, resolveSourceProfileId } from "./apikey-profiles.js";
 import { listAllIssuedKeys, countAllIssuedKeys, setIssuedKeyHidden, saveIssuedKey, scanIssuedKeysForStatus, ADMIN_STATUS_SCAN_MAX, KeySource } from "./apikey-store.js";
 import { keyLifecycle, toDisplayTokens, classifyKeyStatus } from "./apikey-renew.js";
@@ -1281,41 +1289,610 @@ router.post("/products/bulk", async (req, res) => {
 // ─── Categories ───────────────────────────────────────────────────────────────
 router.get("/categories", async (req, res) => {
     try {
-        const categories = await prisma.category.findMany({ orderBy: { order: "asc" }, include: { _count: { select: { products: true } } } });
-        res.json({ categories });
+        const [categories, activeCountsRaw, translationsMap] = await Promise.all([
+            prisma.category.findMany({
+                orderBy: [{ order: "asc" }, { name: "asc" }],
+                include: { _count: { select: { products: true } } },
+            }),
+            prisma.product.groupBy({
+                by: ["categoryId"],
+                where: { isActive: true, categoryId: { not: null } },
+                _count: true,
+            }).catch(() => []),
+            getCategoryTranslations().catch(() => ({})),
+        ]);
+        const activeByCat = new Map(
+            activeCountsRaw
+                .filter((r) => r.categoryId)
+                .map((r) => [String(r.categoryId), Number(r._count) || 0]),
+        );
+        res.json({
+            categories: categories.map((c) => ({
+                ...c,
+                activeProductsCount: activeByCat.get(String(c.id)) || 0,
+                translations: translationsMap[c.id] || {},
+            })),
+        });
     } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
+router.post("/categories/translate", async (req, res) => {
+    try {
+        const { name = "", description = "", from = "vi", targets } = req.body || {};
+        if (!String(name || "").trim() && !String(description || "").trim()) {
+            return res.json({ translations: {} });
+        }
+        const translations = await translateProductCopy({
+            name: String(name || ""),
+            description: String(description || ""),
+            note: "",
+            from,
+            targets,
+        });
+        res.json({ translations });
+    } catch (e) {
+        res.status(502).json({ error: e.message || "Auto translate failed" });
+    }
 });
 
 router.post("/categories", async (req, res) => {
     try {
-        const iconFields = parseIconFields(req.body, "📁");
-        const cat = await prisma.category.create({ data: { name: req.body.name, description: req.body.description, icon: req.body.icon || "📁", ...iconFields } });
+        const { name, description, isActive = true, order, translations } = req.body || {};
+        if (!String(name || "").trim()) {
+            return res.status(400).json({ error: "Tên danh mục không được để trống" });
+        }
+        const iconFields = parseIconFields(req.body || {}, "📁");
+        let resolvedOrder = Number(order);
+        if (!Number.isFinite(resolvedOrder)) {
+            const lastCat = await prisma.category.findFirst({ orderBy: { order: "desc" }, select: { order: true } });
+            resolvedOrder = (Number(lastCat?.order) || 0) + 1;
+        }
+        const cat = await prisma.category.create({
+            data: {
+                name: String(name).trim(),
+                description: description ? String(description).trim() : null,
+                icon: req.body.icon || "📁",
+                order: Math.floor(resolvedOrder),
+                isActive: isActive !== false && isActive !== "false",
+                ...iconFields,
+            },
+        });
+        const savedTranslations = translations !== undefined
+            ? await setCategoryTranslation(cat.id, translations).catch(() => ({}))
+            : {};
         invalidateCategoryCache();
-        res.json(cat);
+        logAction("web-admin", "CREATE_CATEGORY", cat.id, { name: cat.name });
+        res.json({ ...cat, activeProductsCount: 0, translations: savedTranslations });
     } catch (e) { res.status(/Custom Emoji ID/.test(e.message) ? 400 : 500).json({ error: e.message }); }
 });
 
 router.put("/categories/:id", async (req, res) => {
     try {
-        const { name, description, icon, isActive } = req.body;
+        const { name, description, icon, isActive, order, translations } = req.body || {};
         const data = {};
-        if (name !== undefined) data.name = name;
-        if (description !== undefined) data.description = description;
+        if (name !== undefined) data.name = String(name).trim();
+        if (description !== undefined) data.description = description ? String(description).trim() : null;
         if (icon !== undefined) data.icon = icon;
-        Object.assign(data, parseIconFields(req.body, "📁"));
-        if (isActive !== undefined) data.isActive = isActive;
-        const cat = await prisma.category.update({ where: { id: req.params.id }, data });
+        Object.assign(data, parseIconFields(req.body || {}, "📁"));
+        if (isActive !== undefined) data.isActive = Boolean(isActive);
+        if (order !== undefined && Number.isFinite(Number(order))) data.order = Math.floor(Number(order));
+
+        const cat = Object.keys(data).length > 0
+            ? await prisma.category.update({ where: { id: req.params.id }, data })
+            : await prisma.category.findUnique({ where: { id: req.params.id } });
+        if (!cat) return res.status(404).json({ error: "Không tìm thấy danh mục" });
+
+        const savedTranslations = translations !== undefined
+            ? await setCategoryTranslation(cat.id, translations).catch(() => ({}))
+            : ((await getCategoryTranslations().catch(() => ({})))[cat.id] || {});
         invalidateCategoryCache();
-        res.json(cat);
+        logAction("web-admin", "UPDATE_CATEGORY", req.params.id, { name: cat.name, isActive: cat.isActive });
+        res.json({ ...cat, translations: savedTranslations });
     } catch (e) { res.status(/Custom Emoji ID/.test(e.message) ? 400 : 500).json({ error: e.message }); }
 });
 
 router.delete("/categories/:id", async (req, res) => {
     try {
+        await prisma.product.updateMany({
+            where: { categoryId: req.params.id },
+            data: { categoryId: null },
+        }).catch(() => {});
+        await setCategoryTranslationsBatch({ [req.params.id]: null }).catch(() => {});
         await prisma.category.delete({ where: { id: req.params.id } });
         invalidateCategoryCache();
+        logAction("web-admin", "DELETE_CATEGORY", req.params.id);
         res.json({ ok: true });
     } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
+router.post("/categories/bulk-create", async (req, res) => {
+    try {
+        const { items = [], isActive = true, autoTranslate = false } = req.body || {};
+        if (!Array.isArray(items) || items.length === 0) {
+            return res.status(400).json({ error: "Danh sách danh mục trống" });
+        }
+        if (items.length > 100) {
+            return res.status(400).json({ error: "Tối đa 100 danh mục mỗi lần tạo hàng loạt" });
+        }
+
+        const existingCats = await prisma.category.findMany({ select: { name: true, order: true } });
+        const existingNamesLower = new Set(existingCats.map((c) => String(c.name || "").trim().toLowerCase()));
+        let nextOrder = existingCats.reduce((max, c) => Math.max(max, Number(c.order) || 0), 0) + 1;
+
+        const created = [];
+        let skippedDuplicate = 0;
+        for (const raw of items) {
+            const cleanName = String(raw?.name || "").trim();
+            if (!cleanName) continue;
+            if (existingNamesLower.has(cleanName.toLowerCase())) {
+                skippedDuplicate += 1;
+                continue;
+            }
+            existingNamesLower.add(cleanName.toLowerCase());
+            const iconFields = parseIconFields({ icon: raw?.icon || "📁", iconEmojiId: raw?.iconEmojiId || "" }, "📁");
+            const cat = await prisma.category.create({
+                data: {
+                    name: cleanName,
+                    description: raw?.description ? String(raw.description).trim() : null,
+                    order: nextOrder++,
+                    isActive: isActive !== false && isActive !== "false",
+                    ...iconFields,
+                },
+            });
+            created.push(cat);
+        }
+
+        let translated = 0;
+        if (autoTranslate && created.length > 0) {
+            const patchById = {};
+            await runPool(created, 3, async (cat) => {
+                try {
+                    const tr = await translateProductCopy({
+                        name: cat.name || "",
+                        description: cat.description || "",
+                        note: "",
+                        targets: ["en", "zh"],
+                    });
+                    if (Object.keys(tr).length > 0) {
+                        patchById[cat.id] = tr;
+                        translated += 1;
+                    }
+                } catch {}
+            });
+            if (Object.keys(patchById).length > 0) {
+                await setCategoryTranslationsBatch(patchById).catch(() => {});
+            }
+        }
+
+        invalidateCategoryCache();
+        logAction("web-admin", "BULK_CREATE_CATEGORIES", `${created.length} categories`, {
+            created: created.length,
+            skippedDuplicate,
+            translated,
+        });
+        res.json({ ok: true, created: created.length, skippedDuplicate, translated });
+    } catch (e) {
+        res.status(/Custom Emoji ID/.test(e.message) ? 400 : 500).json({ error: e.message });
+    }
+});
+
+router.post("/categories/bulk", async (req, res) => {
+    try {
+        const body = req.body || {};
+        const action = String(body.action || "").trim();
+        const rawIds = Array.isArray(body.ids) ? body.ids : [];
+        const ids = [...new Set(rawIds.map((id) => String(id || "").trim()).filter(Boolean))];
+
+        // Reorder có thể truyền orderedIds trên toàn bộ danh sách mà không cần ids chọn
+        if (action === "reorder") {
+            const reorderMode = String(body.reorderMode || "explicit");
+            const allCats = await prisma.category.findMany({
+                orderBy: [{ order: "asc" }, { name: "asc" }],
+                include: { _count: { select: { products: true } } },
+            });
+            let sorted = [...allCats];
+
+            if (reorderMode === "explicit" && Array.isArray(body.orderedIds) && body.orderedIds.length > 0) {
+                const rank = new Map(body.orderedIds.map((id, idx) => [String(id), idx]));
+                sorted.sort((a, b) => (rank.get(String(a.id)) ?? 99999) - (rank.get(String(b.id)) ?? 99999));
+            } else if (reorderMode === "move_top" && ids.length > 0) {
+                const sel = new Set(ids);
+                sorted = [...allCats.filter((c) => sel.has(String(c.id))), ...allCats.filter((c) => !sel.has(String(c.id)))];
+            } else if (reorderMode === "move_bottom" && ids.length > 0) {
+                const sel = new Set(ids);
+                sorted = [...allCats.filter((c) => !sel.has(String(c.id))), ...allCats.filter((c) => sel.has(String(c.id)))];
+            } else if (reorderMode === "sort_az") {
+                const sel = ids.length > 0 ? new Set(ids) : null;
+                if (!sel) {
+                    sorted.sort((a, b) => String(a.name || "").localeCompare(String(b.name || ""), "vi"));
+                } else {
+                    const picked = allCats.filter((c) => sel.has(String(c.id)))
+                        .sort((a, b) => String(a.name || "").localeCompare(String(b.name || ""), "vi"));
+                    let pIdx = 0;
+                    sorted = allCats.map((c) => (sel.has(String(c.id)) ? picked[pIdx++] : c));
+                }
+            } else if (reorderMode === "sort_by_products") {
+                const activeGroups = await prisma.product.groupBy({
+                    by: ["categoryId"],
+                    where: { isActive: true, categoryId: { not: null } },
+                    _count: true,
+                }).catch(() => []);
+                const activeMap = new Map(activeGroups.map((r) => [String(r.categoryId), Number(r._count) || 0]));
+                sorted.sort((a, b) => {
+                    const diffActive = (activeMap.get(String(b.id)) || 0) - (activeMap.get(String(a.id)) || 0);
+                    if (diffActive !== 0) return diffActive;
+                    return (b._count?.products || 0) - (a._count?.products || 0);
+                });
+            }
+
+            await runPool(sorted, 10, async (cat, idx) => {
+                if (cat.order !== idx + 1) {
+                    await prisma.category.update({ where: { id: cat.id }, data: { order: idx + 1 } });
+                }
+            });
+            invalidateCategoryCache();
+            logAction("web-admin", "BULK_CATEGORIES", `reorder_${reorderMode}`, { total: sorted.length });
+            return res.json({ ok: true, affected: sorted.length });
+        }
+
+        if (ids.length === 0) {
+            return res.status(400).json({ error: "Chưa chọn danh mục nào" });
+        }
+        if (ids.length > 500) {
+            return res.status(400).json({ error: "Tối đa 500 danh mục mỗi thao tác" });
+        }
+
+        if (action === "activate") {
+            const r = await prisma.category.updateMany({ where: { id: { in: ids } }, data: { isActive: true } });
+            invalidateCategoryCache();
+            logAction("web-admin", "BULK_CATEGORIES", "activate", { count: ids.length, affected: r.count });
+            return res.json({ ok: true, affected: r.count });
+        }
+
+        if (action === "deactivate") {
+            const r = await prisma.category.updateMany({ where: { id: { in: ids } }, data: { isActive: false } });
+            invalidateCategoryCache();
+            logAction("web-admin", "BULK_CATEGORIES", "deactivate", { count: ids.length, affected: r.count });
+            return res.json({ ok: true, affected: r.count });
+        }
+
+        if (action === "activate_products") {
+            const r = await prisma.product.updateMany({ where: { categoryId: { in: ids } }, data: { isActive: true } });
+            invalidateCategoryCache();
+            logAction("web-admin", "BULK_CATEGORIES", "activate_products", { categories: ids.length, affectedProducts: r.count });
+            return res.json({ ok: true, affected: r.count });
+        }
+
+        if (action === "deactivate_products") {
+            const r = await prisma.product.updateMany({ where: { categoryId: { in: ids } }, data: { isActive: false } });
+            invalidateCategoryCache();
+            logAction("web-admin", "BULK_CATEGORIES", "deactivate_products", { categories: ids.length, affectedProducts: r.count });
+            return res.json({ ok: true, affected: r.count });
+        }
+
+        if (action === "hide_empty") {
+            const activeGroups = await prisma.product.groupBy({
+                by: ["categoryId"],
+                where: { isActive: true, categoryId: { in: ids } },
+                _count: true,
+            }).catch(() => []);
+            const nonEmptySet = new Set(
+                activeGroups.filter((r) => (Number(r._count) || 0) > 0 && r.categoryId).map((r) => String(r.categoryId)),
+            );
+            const emptyIds = ids.filter((id) => !nonEmptySet.has(id));
+            let hidden = 0;
+            if (emptyIds.length > 0) {
+                const r = await prisma.category.updateMany({ where: { id: { in: emptyIds } }, data: { isActive: false } });
+                hidden = r.count;
+            }
+            invalidateCategoryCache();
+            logAction("web-admin", "BULK_CATEGORIES", "hide_empty", { checked: ids.length, hidden });
+            return res.json({ ok: true, affected: hidden });
+        }
+
+        if (action === "translate") {
+            const mode = ["missing", "overwrite", "clear"].includes(body.mode) ? body.mode : "missing";
+            const requestedTargets = Array.isArray(body.targets) && body.targets.length > 0 ? body.targets : ["en", "zh"];
+            const targets = requestedTargets.filter((t) => t === "en" || t === "zh");
+            if (targets.length === 0) return res.status(400).json({ error: "Ngôn ngữ đích không hợp lệ" });
+
+            const existingMap = await getCategoryTranslations({ force: true }).catch(() => ({}));
+            if (mode === "clear") {
+                const patchById = {};
+                let cleared = 0;
+                for (const id of ids) {
+                    const prev = existingMap[id];
+                    if (!prev) continue;
+                    const next = { ...prev };
+                    let touched = false;
+                    for (const lang of targets) {
+                        if (next[lang]) { delete next[lang]; touched = true; }
+                    }
+                    if (touched) {
+                        patchById[id] = Object.keys(next).length > 0 ? next : null;
+                        cleared += 1;
+                    }
+                }
+                if (cleared > 0) await setCategoryTranslationsBatch(patchById);
+                invalidateCategoryCache();
+                logAction("web-admin", "BULK_CATEGORIES", "translate_clear", { count: ids.length, cleared });
+                return res.json({ ok: true, cleared, affected: cleared });
+            }
+
+            const rows = await prisma.category.findMany({
+                where: { id: { in: ids } },
+                select: { id: true, name: true, description: true },
+            });
+            const patchById = {};
+            let translated = 0;
+            let skipped = 0;
+            let failed = 0;
+            let firstError = "";
+
+            await runPool(rows, 3, async (cat) => {
+                const prev = existingMap[cat.id] || {};
+                const hasName = Boolean(String(cat.name || "").trim());
+                const hasDesc = Boolean(String(cat.description || "").trim());
+                if (!hasName && !hasDesc) { skipped += 1; return; }
+
+                const langsToRun = mode === "overwrite"
+                    ? targets
+                    : targets.filter((lang) => {
+                        const cur = prev[lang] || {};
+                        if (hasName && !String(cur.name || "").trim()) return true;
+                        if (hasDesc && !String(cur.description || "").trim()) return true;
+                        return false;
+                    });
+                if (langsToRun.length === 0) { skipped += 1; return; }
+
+                try {
+                    const fresh = await translateProductCopy({
+                        name: cat.name || "",
+                        description: cat.description || "",
+                        note: "",
+                        targets: langsToRun,
+                    });
+                    const merged = { ...prev };
+                    for (const lang of langsToRun) {
+                        if (!fresh[lang]) continue;
+                        if (mode === "overwrite") {
+                            merged[lang] = fresh[lang];
+                        } else {
+                            const cur = prev[lang] || {};
+                            merged[lang] = {
+                                name: String(cur.name || "").trim() || fresh[lang]?.name || "",
+                                description: String(cur.description || "").trim() || fresh[lang]?.description || "",
+                            };
+                        }
+                    }
+                    patchById[cat.id] = merged;
+                    translated += 1;
+                } catch (err) {
+                    failed += 1;
+                    if (!firstError) firstError = err?.message || "Translate failed";
+                }
+            });
+
+            if (Object.keys(patchById).length > 0) await setCategoryTranslationsBatch(patchById);
+            invalidateCategoryCache();
+            logAction("web-admin", "BULK_CATEGORIES", `translate_${mode}`, { count: ids.length, translated, skipped, failed });
+            if (translated === 0 && failed > 0) {
+                return res.status(502).json({ error: firstError || "Dịch danh mục thất bại" });
+            }
+            return res.json({ ok: true, translated, skipped, failed });
+        }
+
+        if (action === "translate_products") {
+            const prods = await prisma.product.findMany({
+                where: { categoryId: { in: ids } },
+                select: { id: true, name: true, description: true, note: true },
+            });
+            if (prods.length === 0) {
+                return res.json({ ok: true, translated: 0, skipped: 0, failed: 0 });
+            }
+            const existingMap = await getProductTranslations({ force: true }).catch(() => ({}));
+            const patchById = {};
+            let translated = 0;
+            let skipped = 0;
+            let failed = 0;
+
+            await runPool(prods, 3, async (prod) => {
+                const prev = existingMap[prod.id] || {};
+                const hasName = Boolean(String(prod.name || "").trim());
+                const hasDesc = Boolean(String(prod.description || "").trim());
+                const hasNote = Boolean(String(prod.note || "").trim());
+                const langsToRun = ["en", "zh"].filter((lang) => {
+                    const cur = prev[lang] || {};
+                    if (hasName && !String(cur.name || "").trim()) return true;
+                    if (hasDesc && !String(cur.description || "").trim()) return true;
+                    if (hasNote && !String(cur.note || "").trim()) return true;
+                    return false;
+                });
+                if (langsToRun.length === 0) { skipped += 1; return; }
+                try {
+                    const fresh = await translateProductCopy({
+                        name: prod.name || "",
+                        description: prod.description || "",
+                        note: prod.note || "",
+                        targets: langsToRun,
+                    });
+                    const merged = { ...prev };
+                    for (const lang of langsToRun) {
+                        if (!fresh[lang]) continue;
+                        const cur = prev[lang] || {};
+                        merged[lang] = {
+                            name: String(cur.name || "").trim() || fresh[lang]?.name || "",
+                            description: String(cur.description || "").trim() || fresh[lang]?.description || "",
+                            note: String(cur.note || "").trim() || fresh[lang]?.note || "",
+                        };
+                    }
+                    patchById[prod.id] = merged;
+                    translated += 1;
+                } catch {
+                    failed += 1;
+                }
+            });
+            if (Object.keys(patchById).length > 0) await setProductTranslationsBatch(patchById);
+            invalidateCategoryCache();
+            logAction("web-admin", "BULK_CATEGORIES", "translate_products", { categories: ids.length, translated, skipped, failed });
+            return res.json({ ok: true, translated, skipped, failed });
+        }
+
+        if (action === "edit") {
+            const patch = body.patch || {};
+            const rows = await prisma.category.findMany({
+                where: { id: { in: ids } },
+                orderBy: [{ order: "asc" }, { name: "asc" }],
+            });
+            const parsedIcon = patch.icon?.enabled ? parseIconFields(patch.icon, "📁") : null;
+            const hasOrderStart = patch.orderStart?.enabled && Number.isFinite(Number(patch.orderStart.value));
+            const baseOrder = hasOrderStart ? Math.floor(Number(patch.orderStart.value)) : 1;
+            let updated = 0;
+
+            await runPool(rows, 10, async (row, idx) => {
+                const data = {};
+                if (parsedIcon) Object.assign(data, parsedIcon);
+                if (patch.status?.enabled) data.isActive = Boolean(patch.status.isActive);
+                if (hasOrderStart) data.order = baseOrder + idx;
+                if (patch.description?.enabled) {
+                    const dMode = patch.description.mode || "replace";
+                    const txt = String(patch.description.text || "").trim();
+                    if (dMode === "clear") data.description = null;
+                    else if (dMode === "append") data.description = [String(row.description || "").trim(), txt].filter(Boolean).join("\n") || null;
+                    else data.description = txt || null;
+                }
+                if (Object.keys(data).length > 0) {
+                    await prisma.category.update({ where: { id: row.id }, data });
+                    updated += 1;
+                }
+            });
+            invalidateCategoryCache();
+            logAction("web-admin", "BULK_CATEGORIES", "edit", { count: ids.length, updated });
+            return res.json({ ok: true, affected: updated });
+        }
+
+        if (action === "move_products") {
+            const targetCategoryId = body.targetCategoryId ? String(body.targetCategoryId).trim() : null;
+            const afterSourceMode = ["keep", "hide", "delete"].includes(body.afterSourceMode) ? body.afterSourceMode : "keep";
+            const sourceIds = targetCategoryId ? ids.filter((id) => id !== targetCategoryId) : ids;
+            if (sourceIds.length === 0) {
+                return res.status(400).json({ error: "Danh mục đích trùng với danh mục nguồn duy nhất" });
+            }
+
+            const moved = await prisma.product.updateMany({
+                where: { categoryId: { in: sourceIds } },
+                data: { categoryId: targetCategoryId },
+            });
+
+            if (afterSourceMode === "hide") {
+                await prisma.category.updateMany({ where: { id: { in: sourceIds } }, data: { isActive: false } });
+            } else if (afterSourceMode === "delete") {
+                const clearTrans = Object.fromEntries(sourceIds.map((id) => [id, null]));
+                await setCategoryTranslationsBatch(clearTrans).catch(() => {});
+                await prisma.category.deleteMany({ where: { id: { in: sourceIds } } });
+            }
+
+            invalidateCategoryCache();
+            logAction("web-admin", "BULK_CATEGORIES", "move_products", {
+                from: sourceIds.length,
+                to: targetCategoryId,
+                movedProducts: moved.count,
+                afterSourceMode,
+            });
+            return res.json({ ok: true, movedProducts: moved.count, affectedCategories: sourceIds.length });
+        }
+
+        if (action === "duplicate") {
+            const [rows, allCats, existingTrans] = await Promise.all([
+                prisma.category.findMany({ where: { id: { in: ids } }, orderBy: { order: "asc" } }),
+                prisma.category.findMany({ select: { name: true, order: true } }),
+                getCategoryTranslations().catch(() => ({})),
+            ]);
+            const usedNames = new Set(allCats.map((c) => String(c.name || "").toLowerCase()));
+            let nextOrder = allCats.reduce((max, c) => Math.max(max, Number(c.order) || 0), 0) + 1;
+            const transPatch = {};
+            let createdCount = 0;
+
+            for (const src of rows) {
+                let candidate = `${src.name} (Copy)`;
+                let suffix = 2;
+                while (usedNames.has(candidate.toLowerCase())) {
+                    candidate = `${src.name} (Copy ${suffix++})`;
+                }
+                usedNames.add(candidate.toLowerCase());
+                const clone = await prisma.category.create({
+                    data: {
+                        name: candidate,
+                        description: src.description ?? null,
+                        icon: src.icon || "📁",
+                        ...(src.iconEmojiId ? { iconEmojiId: src.iconEmojiId } : {}),
+                        order: nextOrder++,
+                        isActive: false,
+                    },
+                });
+                createdCount += 1;
+                if (existingTrans[src.id]) transPatch[clone.id] = existingTrans[src.id];
+            }
+            if (Object.keys(transPatch).length > 0) await setCategoryTranslationsBatch(transPatch).catch(() => {});
+            invalidateCategoryCache();
+            logAction("web-admin", "BULK_CATEGORIES", "duplicate", { count: ids.length, created: createdCount });
+            return res.json({ ok: true, affected: createdCount });
+        }
+
+        if (action === "delete") {
+            const deleteMode = ["unlink", "empty_only", "hide"].includes(body.deleteMode) ? body.deleteMode : "unlink";
+            const reassignTo = body.reassignCategoryId ? String(body.reassignCategoryId).trim() : null;
+
+            if (deleteMode === "hide") {
+                const r = await prisma.category.updateMany({ where: { id: { in: ids } }, data: { isActive: false } });
+                invalidateCategoryCache();
+                logAction("web-admin", "BULK_CATEGORIES", "delete_hide", { count: ids.length, hidden: r.count });
+                return res.json({ ok: true, deleted: 0, hidden: r.count });
+            }
+
+            let deleteIds = ids.filter((id) => id !== reassignTo);
+            let hideIds = [];
+
+            if (deleteMode === "empty_only") {
+                const prodCounts = await prisma.product.groupBy({
+                    by: ["categoryId"],
+                    where: { categoryId: { in: deleteIds } },
+                    _count: true,
+                }).catch(() => []);
+                const nonEmpty = new Set(
+                    prodCounts.filter((r) => (Number(r._count) || 0) > 0 && r.categoryId).map((r) => String(r.categoryId)),
+                );
+                hideIds = deleteIds.filter((id) => nonEmpty.has(id));
+                deleteIds = deleteIds.filter((id) => !nonEmpty.has(id));
+            }
+
+            if (hideIds.length > 0) {
+                await prisma.category.updateMany({ where: { id: { in: hideIds } }, data: { isActive: false } });
+            }
+            let deletedCount = 0;
+            if (deleteIds.length > 0) {
+                await prisma.product.updateMany({
+                    where: { categoryId: { in: deleteIds } },
+                    data: { categoryId: reassignTo || null },
+                });
+                const clearTrans = Object.fromEntries(deleteIds.map((id) => [id, null]));
+                await setCategoryTranslationsBatch(clearTrans).catch(() => {});
+                const delRes = await prisma.category.deleteMany({ where: { id: { in: deleteIds } } });
+                deletedCount = delRes.count;
+            }
+            invalidateCategoryCache();
+            logAction("web-admin", "BULK_CATEGORIES", `delete_${deleteMode}`, {
+                count: ids.length,
+                deleted: deletedCount,
+                hidden: hideIds.length,
+            });
+            return res.json({ ok: true, deleted: deletedCount, hidden: hideIds.length });
+        }
+
+        return res.status(400).json({ error: `Thao tác danh mục hàng loạt không hợp lệ: ${action}` });
+    } catch (e) {
+        res.status(/Custom Emoji ID/.test(e.message) ? 400 : 500).json({ error: e.message });
+    }
 });
 
 // ─── Orders ───────────────────────────────────────────────────────────────────

@@ -445,3 +445,118 @@ export async function translateProductCopy({
     }
     return out;
 }
+
+// ─── Category Translations (EN / ZH) ─────────────────────────────────────────
+export const CATEGORY_TRANSLATIONS_SETTING_KEY = "category_translations";
+let cachedCategoryTranslations = null;
+let categoryLoadPromise = null;
+
+export function invalidateCategoryTranslationsCache() {
+    cachedCategoryTranslations = null;
+    categoryLoadPromise = null;
+}
+
+export async function getCategoryTranslations({ force = false, prisma: db = defaultPrisma } = {}) {
+    const usesCustomDb = db && db !== defaultPrisma;
+    if (usesCustomDb) {
+        if (typeof db?.setting?.findUnique !== "function") return cachedCategoryTranslations || {};
+        try {
+            const row = await db.setting.findUnique({ where: { key: CATEGORY_TRANSLATIONS_SETTING_KEY } });
+            return normalizeProductTranslationsMap(row?.value);
+        } catch {
+            return cachedCategoryTranslations || {};
+        }
+    }
+    if (!force && cachedCategoryTranslations !== null) return cachedCategoryTranslations;
+    if (!force && categoryLoadPromise) return categoryLoadPromise;
+
+    categoryLoadPromise = (async () => {
+        try {
+            if (typeof defaultPrisma?.setting?.findUnique !== "function") {
+                return cachedCategoryTranslations || {};
+            }
+            const row = await defaultPrisma.setting.findUnique({ where: { key: CATEGORY_TRANSLATIONS_SETTING_KEY } });
+            cachedCategoryTranslations = normalizeProductTranslationsMap(row?.value);
+            return cachedCategoryTranslations;
+        } catch {
+            return cachedCategoryTranslations || {};
+        } finally {
+            categoryLoadPromise = null;
+        }
+    })();
+    return categoryLoadPromise;
+}
+
+async function saveCategoryTranslationsMap(nextMap, db = defaultPrisma) {
+    const normalized = normalizeProductTranslationsMap(nextMap);
+    if (!db || db === defaultPrisma) {
+        cachedCategoryTranslations = normalized;
+    }
+    if (typeof db?.setting?.upsert === "function") {
+        await db.setting.upsert({
+            where: { key: CATEGORY_TRANSLATIONS_SETTING_KEY },
+            update: { value: JSON.stringify(normalized) },
+            create: { key: CATEGORY_TRANSLATIONS_SETTING_KEY, value: JSON.stringify(normalized) },
+        });
+    }
+    return normalized;
+}
+
+export async function setCategoryTranslation(categoryId, entry, { prisma: db = defaultPrisma } = {}) {
+    const id = String(categoryId || "").trim();
+    if (!id) return {};
+    const current = { ...(await getCategoryTranslations({ force: true, prisma: db })) };
+    const cleanEntry = normalizeProductTranslationEntry(entry);
+    if (Object.keys(cleanEntry).length === 0) {
+        delete current[id];
+    } else {
+        current[id] = cleanEntry;
+    }
+    const saved = await saveCategoryTranslationsMap(current, db);
+    return saved[id] || {};
+}
+
+export async function setCategoryTranslationsBatch(patchById, { prisma: db = defaultPrisma } = {}) {
+    if (!patchById || typeof patchById !== "object") {
+        return getCategoryTranslations({ prisma: db });
+    }
+    const entries = Object.entries(patchById);
+    if (entries.length === 0) return getCategoryTranslations({ prisma: db });
+
+    const current = { ...(await getCategoryTranslations({ force: true, prisma: db })) };
+    let changed = false;
+    for (const [rawId, entry] of entries) {
+        const id = String(rawId || "").trim();
+        if (!id) continue;
+        const cleanEntry = entry ? normalizeProductTranslationEntry(entry) : {};
+        if (Object.keys(cleanEntry).length === 0) {
+            if (Object.prototype.hasOwnProperty.call(current, id)) {
+                delete current[id];
+                changed = true;
+            }
+        } else {
+            current[id] = cleanEntry;
+            changed = true;
+        }
+    }
+    if (!changed) return current;
+    return saveCategoryTranslationsMap(current, db);
+}
+
+export function localizeCategory(category, lang = "vi", translationsMap = null) {
+    if (!category || typeof category !== "object") return category;
+    const normLang = normalizeLangCode(lang);
+    if (normLang === "vi") return category;
+    const id = category.id ? String(category.id) : "";
+    const entry =
+        (translationsMap && id ? translationsMap[id] : null) ??
+        category.translations ??
+        (id && cachedCategoryTranslations ? cachedCategoryTranslations[id] : null);
+    const tr = entry && typeof entry === "object" ? entry[normLang] : null;
+    if (!tr || typeof tr !== "object") return category;
+    return {
+        ...category,
+        name: cleanString(tr.name) || category.name,
+        description: cleanString(tr.description) || category.description,
+    };
+}
