@@ -15,6 +15,8 @@ import { fetchBankHistory } from "./bank-history.js";
 import { balanceCache } from "./lib/cache.js";
 import { bankAmountsMatch } from "./payment/amounts.js";
 import { iconOf } from "./menu-config.js";
+import { claimPaymentEvent, completePaymentEvent, releasePaymentEvent } from "./lib/payment-events.js";
+import { buildEventKey } from "./lib/event-idempotency.js";
 
 /**
  * Đơn này trả bằng VÍ nội bộ?
@@ -129,16 +131,20 @@ function invalidateBalance(telegramId) {
 export async function createDeposit(telegramId, amount) {
     const wallet = await getOrCreateWallet(telegramId);
 
-    // Expire deposit cũ + tạo deposit mới ĐỘC LẬP nhau (create dùng wallet.balance có sẵn,
-    // không phụ thuộc kết quả expire) → chạy song song để user thấy QR nhanh hơn.
+    // Chỉ đóng lệnh nạp cũ khi: (1) nạp VietQR không có cryptoNetwork đã quá 15 phút,
+    // hoặc (2) lệnh nạp có expiresAt (CryptoPay 30p / USDT) đã thật sự hết hạn + 2 phút ân hạn.
     const expireBefore = new Date(Date.now() - 15 * 60 * 1000);
+    const expireWithGrace = new Date(Date.now() - 2 * 60 * 1000);
     const [, transaction] = await Promise.all([
         prisma.walletTransaction.updateMany({
             where: {
                 walletId: wallet.id,
                 type: TxType.DEPOSIT,
                 status: TxStatus.PENDING,
-                createdAt: { lt: expireBefore },
+                OR: [
+                    { cryptoNetwork: null, createdAt: { lt: expireBefore } },
+                    { expiresAt: { lt: expireWithGrace } },
+                ],
             },
             data: { status: TxStatus.EXPIRED },
         }),
@@ -169,22 +175,22 @@ export async function createDeposit(telegramId, amount) {
  * Nếu bước 2 fail (mất kết nối DB...), tx đã ở SUCCESS nhưng ví chưa cộng:
  *  - Tự revert tx về PENDING để lần IPN sau hoặc bank-poller retry được.
  */
-export async function confirmDeposit(transactionId, paymentRef) {
+export async function confirmDeposit(transactionId, paymentRef, db = prisma) {
     // Atomic gate: chỉ 1 caller thắng, tránh double-confirm.
-    const claimed = await prisma.walletTransaction.updateMany({
+    const claimed = await db.walletTransaction.updateMany({
         where: { id: transactionId, status: TxStatus.PENDING },
         data: { status: TxStatus.SUCCESS, paymentRef },
     });
 
     if (claimed.count === 0) return { success: false, error: "Transaction already processed" };
 
-    const tx = await prisma.walletTransaction.findUnique({
+    const tx = await db.walletTransaction.findUnique({
         where: { id: transactionId },
         include: { wallet: true },
     });
 
     if (!tx?.wallet) {
-        await prisma.walletTransaction.update({
+        await db.walletTransaction.update({
             where: { id: transactionId },
             data: { status: TxStatus.PENDING, paymentRef: null },
         }).catch(() => {});
@@ -195,12 +201,12 @@ export async function confirmDeposit(transactionId, paymentRef) {
     try {
         // Bước tài chính duy nhất. Chỉ khi bước này fail mới được mở transaction
         // lại để poller/IPN retry.
-        updatedWallet = await prisma.wallet.update({
+        updatedWallet = await db.wallet.update({
             where: { id: tx.walletId },
             data: { balance: { increment: tx.amount } },
         });
     } catch (err) {
-        await prisma.walletTransaction.update({
+        await db.walletTransaction.update({
             where: { id: transactionId },
             data: { status: TxStatus.PENDING, paymentRef: null },
         }).catch(() => {});
@@ -210,7 +216,7 @@ export async function confirmDeposit(transactionId, paymentRef) {
 
     let auditPending = false;
     try {
-        await prisma.walletTransaction.update({
+        await db.walletTransaction.update({
             where: { id: transactionId },
             data: { balanceAfter: updatedWallet.balance },
         });
@@ -225,8 +231,8 @@ export async function confirmDeposit(transactionId, paymentRef) {
     return { success: true, auditPending, newBalance: updatedWallet.balance };
 }
 
-export async function confirmDepositByBankScan(transactionId, telegramId) {
-    const tx = await prisma.walletTransaction.findUnique({
+export async function confirmDepositByBankScan(transactionId, telegramId, db = prisma, fetchBankHistoryFn = fetchBankHistory) {
+    const tx = await db.walletTransaction.findUnique({
         where: { id: transactionId },
         include: { wallet: true },
     });
@@ -240,16 +246,19 @@ export async function confirmDepositByBankScan(transactionId, telegramId) {
     if (tx.status === TxStatus.SUCCESS) {
         return { success: true, alreadyProcessed: true, newBalance: tx.wallet.balance, paymentRef: tx.paymentRef || null };
     }
+    if (tx.status !== TxStatus.PENDING) {
+        return { success: false, error: `Deposit transaction is ${tx.status}` };
+    }
 
     const txSuffix = tx.id.slice(-8).toUpperCase();
-    const items = await fetchBankHistory();
+    const items = await fetchBankHistoryFn();
     const matchedItem = items.find((item) => {
         const depositInfo = parseDepositContent(item.content || "");
         if (!depositInfo) return false;
         if (depositInfo.telegramId !== String(telegramId)) return false;
         if (depositInfo.transactionIdSuffix !== txSuffix) return false;
         if (!bankAmountsMatch(item.amount, tx.amount)) return false;
-        if (!item.transactionId) return false;
+        if (!item.transactionId && !item.refNo) return false;
         return true;
     });
 
@@ -257,11 +266,43 @@ export async function confirmDepositByBankScan(transactionId, telegramId) {
         return { success: false, error: "Deposit not found in bank history yet" };
     }
 
-    const result = await confirmDeposit(transactionId, matchedItem.transactionId);
+    const eventKey = buildEventKey(matchedItem);
+    const eventClaim = await claimPaymentEvent(eventKey, {
+        kind: "BANK_DEPOSIT",
+        targetId: tx.id,
+        metadata: { amount: matchedItem.amount, content: matchedItem.content, source: "manual_scan" },
+    }, db);
+    if (eventClaim.conflict) {
+        return { success: false, error: "Giao dịch ngân hàng này đã được dùng cho thanh toán khác" };
+    }
+
+    const result = await confirmDeposit(transactionId, eventKey, db);
+    if (!result.success) {
+        const freshTx = await db.walletTransaction.findUnique({
+            where: { id: tx.id },
+            include: { wallet: true },
+        }).catch(() => null);
+        if (freshTx?.status === TxStatus.SUCCESS && freshTx.paymentRef === eventKey) {
+            await completePaymentEvent(eventKey, { status: "PROCESSED" }, db).catch(() => {});
+            return {
+                success: true,
+                alreadyProcessed: true,
+                newBalance: freshTx.wallet?.balance ?? tx.wallet.balance,
+                matched: matchedItem,
+                paymentRef: eventKey,
+            };
+        }
+        await releasePaymentEvent(eventKey, { kind: "BANK_DEPOSIT", targetId: tx.id }, db).catch(() => {});
+        return result;
+    }
+
+    await completePaymentEvent(eventKey, { status: "PROCESSED" }, db).catch((error) => {
+        console.error(`[bank-scan] mark deposit event failed ${eventKey}:`, error.message);
+    });
     return {
         ...result,
         matched: matchedItem,
-        paymentRef: matchedItem.transactionId,
+        paymentRef: eventKey,
     };
 }
 
@@ -394,6 +435,7 @@ export async function refund(telegramId, amount, orderId, reason) {
                     orderId,
                     type: TxType.REFUND,
                     status: { in: [TxStatus.SUCCESS, TxStatus.PENDING] },
+                    reversedAt: null,
                 },
                 orderBy: { createdAt: "asc" },
             });
@@ -427,7 +469,7 @@ export async function refund(telegramId, amount, orderId, reason) {
         } catch (error) {
             // Một process khác có thể vừa tạo refundKey trước process hiện tại.
             const raced = orderId ? await prisma.walletTransaction.findFirst({
-                where: { orderId, type: TxType.REFUND, status: { in: [TxStatus.SUCCESS, TxStatus.PENDING] } },
+                where: { orderId, type: TxType.REFUND, status: { in: [TxStatus.SUCCESS, TxStatus.PENDING] }, reversedAt: null },
                 orderBy: { createdAt: "asc" },
             }).catch(() => null) : null;
             if (raced) {
@@ -447,7 +489,10 @@ export async function refund(telegramId, amount, orderId, reason) {
         } catch (err) {
             await prisma.walletTransaction.update({
                 where: { id: tx.id },
-                data: { status: TxStatus.FAILED },
+                data: {
+                    status: TxStatus.FAILED,
+                    ...(orderId ? { refundKey: `FAILED:${tx.id}` } : {}),
+                },
             }).catch(() => {});
             console.error("refund failed to credit wallet:", err.message);
             return { success: false, error: err.message };
@@ -545,6 +590,7 @@ export async function reverseRefundTransaction(refundTransactionId, adminId, db 
                 reversedAt: new Date(),
                 reversedBy: String(adminId),
                 reversalTransactionId: reversalTx.id,
+                ...(refundTx.refundKey ? { refundKey: `REVERSED:${refundTx.id}` } : {}),
             },
         }).catch((error) => console.error("mark refund reversed failed:", error.message));
 

@@ -498,7 +498,12 @@ export function classifyKeyStatus(life, { enabled = true, missing = false } = {}
  */
 export function decorateKeys(keys = [], { statusById = null, now = Date.now(), thresholds } = {}) {
     return keys.map((k) => {
-        const st = statusById?.get?.(k.externalId) || null;
+        const st = (statusById?._byProfile instanceof Map && k?.profileId != null
+            ? statusById._byProfile.get(Number(k.profileId))?.get(String(k.externalId))
+            : null)
+            || statusById?.get?.(k.externalId)
+            || (k?.externalId != null ? statusById?.get?.(String(k.externalId)) : null)
+            || null;
         const expMs = k.expiresAt ? new Date(k.expiresAt).getTime() : null;
         const expiredByDate = expMs !== null && Number.isFinite(expMs) && expMs <= now;
         const life = st

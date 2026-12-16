@@ -83,7 +83,7 @@ export default function ApiConnections() {
   const notifyMut = useMutation({
     mutationFn: (patch) => api.updateSettings(patch),
     onSuccess: (_res, patch) => {
-      qc.invalidateQueries(["settings"]);
+      qc.invalidateQueries({ queryKey: ["settings"] });
       setNotifyDraft((prev) => {
         const next = { ...prev };
         Object.keys(patch).forEach((k) => { delete next[k]; });
@@ -96,14 +96,14 @@ export default function ApiConnections() {
 
   const saveMut = useMutation({
     mutationFn: (d) => providerModal?.provider ? api.updateApiProvider(providerModal.provider.id, d) : api.createApiProvider(d),
-    onSuccess: () => { qc.invalidateQueries(["api-providers"]); setProviderModal(null); },
+    onSuccess: () => { qc.invalidateQueries({ queryKey: ["api-providers"] }); setProviderModal(null); },
   });
   const delMut = useMutation({
     mutationFn: ({ id, mode }) => api.deleteApiProvider(id, mode),
     onSuccess: (res) => {
-      qc.invalidateQueries(["api-providers"]);
-      qc.invalidateQueries(["api-provider-orphans"]);
-      qc.invalidateQueries(["products"]);
+      qc.invalidateQueries({ queryKey: ["api-providers"] });
+      qc.invalidateQueries({ queryKey: ["api-provider-orphans"] });
+      qc.invalidateQueries({ queryKey: ["products"] });
       setDelModal(null);
       toast.success(res?.affected
         ? `✓ Đã xóa provider — ${delMode === "delete" ? "xóa" : "ẩn"} ${res.affected} sản phẩm`
@@ -114,8 +114,8 @@ export default function ApiConnections() {
   const cleanupMut = useMutation({
     mutationFn: (mode) => api.cleanupApiProviderOrphans(mode),
     onSuccess: (res) => {
-      qc.invalidateQueries(["api-provider-orphans"]);
-      qc.invalidateQueries(["products"]);
+      qc.invalidateQueries({ queryKey: ["api-provider-orphans"] });
+      qc.invalidateQueries({ queryKey: ["products"] });
       toast.success(`✓ Đã xử lý ${res.affected} sản phẩm mồ côi`);
     },
     onError: (e) => toast.error(`❌ ${e.response?.data?.error || e.message}`),
@@ -171,8 +171,8 @@ export default function ApiConnections() {
       setImportMsg("");
       setImportError("");
       setSelected({});
-      qc.invalidateQueries(["products"]);
-      qc.invalidateQueries(["api-restock-status"]);
+      qc.invalidateQueries({ queryKey: ["products"] });
+      qc.invalidateQueries({ queryKey: ["api-restock-status"] });
     },
     onError: (e) => {
       toast.error(`❌ Nhập thất bại: ${e.response?.data?.error || e.message || "Lỗi không xác định"}`);

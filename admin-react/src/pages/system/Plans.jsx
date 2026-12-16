@@ -64,10 +64,6 @@ function VipCard({ level, onSave, isSaving }) {
   const successTimerRef = useRef(null);
 
   useEffect(() => {
-    setForm(makeInitialForm(level));
-  }, [level.id, level.name, level.minSpent, level.discountPercent, level.referralBonus]);
-
-  useEffect(() => {
     return () => {
       if (successTimerRef.current) clearTimeout(successTimerRef.current);
     };
@@ -406,7 +402,7 @@ export default function Plans() {
             const cardId = level.id ?? String(level.level);
             return (
               <VipCard
-                key={cardId}
+                key={`${cardId}:${level.name ?? ""}:${level.minSpent ?? 0}:${level.discountPercent ?? 0}:${level.referralBonus ?? 0}`}
                 level={level}
                 isSaving={savingId === cardId}
                 onSave={(id, payload, callbacks) =>

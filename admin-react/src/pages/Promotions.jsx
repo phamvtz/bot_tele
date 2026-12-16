@@ -6,7 +6,15 @@ import Modal from "../components/Modal";
 import EmptyState from "../components/EmptyState";
 import { formatCurrency, formatDate } from "../utils/format";
 
-const EMPTY = { code: "", discountType: "PERCENT", discountValue: "", maxUses: "", expiresAt: "", vipOnly: false };
+const EMPTY = { code: "", discountType: "PERCENT", discountValue: "", maxUses: "", expiresAt: "", vipOnly: 0 };
+
+function toLocalDateTimeInput(iso) {
+  if (!iso) return "";
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return "";
+  const pad = (n) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
 
 export default function Promotions() {
   const [modal, setModal] = useState(false);
@@ -19,15 +27,15 @@ export default function Promotions() {
   const { data, isLoading } = useQuery({ queryKey: ["coupons"], queryFn: api.coupons });
   const createMut = useMutation({
     mutationFn: api.createCoupon,
-    onSuccess: () => { qc.invalidateQueries(["coupons"]); setModal(false); setForm(EMPTY); setEditTarget(null); },
+    onSuccess: () => { qc.invalidateQueries({ queryKey: ["coupons"] }); setModal(false); setForm(EMPTY); setEditTarget(null); },
   });
   const updateMut = useMutation({
     mutationFn: ({ id, data }) => api.updateCoupon(id, data),
-    onSuccess: () => { qc.invalidateQueries(["coupons"]); setModal(false); setForm(EMPTY); setEditTarget(null); },
+    onSuccess: () => { qc.invalidateQueries({ queryKey: ["coupons"] }); setModal(false); setForm(EMPTY); setEditTarget(null); },
   });
   const delMut = useMutation({
     mutationFn: api.deleteCoupon,
-    onSuccess: () => qc.invalidateQueries(["coupons"]),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ["coupons"] }),
   });
 
   const coupons = data?.coupons || data || [];
@@ -40,23 +48,33 @@ export default function Promotions() {
   });
 
   function openEdit(c) {
+    const val = c.discountValue ?? c.discount ?? "";
+    const vipLvl = c.vipOnly === true ? 1 : (Number(c.vipOnly) || 0);
     setEditTarget(c);
     setForm({
       code: c.code,
-      discountType: c.discountType,
-      discountValue: String(c.discountValue),
+      discountType: c.discountType || "PERCENT",
+      discountValue: String(val),
       maxUses: c.maxUses ? String(c.maxUses) : "",
-      expiresAt: c.expiresAt ? c.expiresAt.slice(0, 16) : "",
-      vipOnly: c.vipOnly ?? false,
+      expiresAt: toLocalDateTimeInput(c.expiresAt),
+      vipOnly: vipLvl,
     });
     setModal(true);
   }
 
   function handleSubmit() {
+    const numVal = Number(form.discountValue);
+    const payload = {
+      ...form,
+      discount: numVal,
+      discountValue: numVal,
+      vipOnly: Number(form.vipOnly) || 0,
+      expiresAt: form.expiresAt ? new Date(form.expiresAt).toISOString() : null,
+    };
     if (editTarget) {
-      updateMut.mutate({ id: editTarget.id, data: form });
+      updateMut.mutate({ id: editTarget.id, data: payload });
     } else {
-      createMut.mutate(form);
+      createMut.mutate(payload);
     }
   }
 
@@ -148,15 +166,17 @@ export default function Promotions() {
                       {c.code}
                     </td>
                     <td className="px-3 py-3 font-mono text-slate-200">
-                      {c.discountType === "PERCENT" ? `${c.discountValue}%` : formatCurrency(c.discountValue)}
+                      {c.discountType === "PERCENT"
+                        ? `${c.discountValue ?? c.discount ?? 0}%`
+                        : formatCurrency(c.discountValue ?? c.discount ?? 0)}
                     </td>
                     <td className="px-3 py-3 font-mono text-slate-400">
                       {c.usedCount ?? 0} / {c.maxUses ?? "∞"}
                     </td>
                     <td className="px-3 py-3">
-                      {c.vipOnly ? (
+                      {Number(c.vipOnly) > 0 || c.vipOnly === true ? (
                         <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-amber-950/40 text-amber-400 border border-amber-800/40">
-                          VIP ONLY
+                          {Number(c.vipOnly) > 1 ? `VIP ${Number(c.vipOnly)}+` : "VIP ONLY"}
                         </span>
                       ) : (
                         <span className="text-slate-500 font-mono text-[11px]">TẤT CẢ</span>
@@ -245,15 +265,20 @@ export default function Promotions() {
               />
             </div>
           </div>
-          <label className="flex items-center gap-2 cursor-pointer pt-1">
-            <input
-              type="checkbox"
-              checked={form.vipOnly}
-              onChange={(e) => setForm((f) => ({ ...f, vipOnly: e.target.checked }))}
-              className="rounded bg-slate-900 border-slate-800 text-indigo-500"
-            />
-            <span className="text-slate-300">Chỉ dành riêng cho thành viên VIP</span>
-          </label>
+          <div>
+            <label className="text-[10px] text-slate-400 block mb-1 uppercase tracking-wider">Đối tượng áp dụng</label>
+            <select
+              value={Number(form.vipOnly) || 0}
+              onChange={(e) => setForm((f) => ({ ...f, vipOnly: Number(e.target.value) || 0 }))}
+              className="w-full dev-input px-3 py-2 text-xs"
+            >
+              <option value={0}>Tất cả khách hàng</option>
+              <option value={1}>VIP 1 trở lên (VIP Only)</option>
+              <option value={2}>VIP 2 trở lên</option>
+              <option value={3}>VIP 3 trở lên</option>
+              <option value={4}>Chỉ VIP 4</option>
+            </select>
+          </div>
           <button
             onClick={handleSubmit}
             disabled={!form.code || !form.discountValue || isBusy}

@@ -590,8 +590,8 @@ function ConnectionTab() {
       setTokenInput("");
       // Về null để đọc lại bản server đã chuẩn hoá (id có thể bị cấp lại).
       setProfiles(null);
-      qc.invalidateQueries(["gpt2api-config"]);
-      qc.invalidateQueries(["gpt2api-model-groups"]);
+      qc.invalidateQueries({ queryKey: ["gpt2api-config"] });
+      qc.invalidateQueries({ queryKey: ["gpt2api-model-groups"] });
       setSaved(true);
       setTimeout(() => setSaved(false), 2500);
     },
@@ -601,7 +601,7 @@ function ConnectionTab() {
     mutationFn: api.testGpt2api,
     onSuccess: (res) => {
       if (res?.ok && Array.isArray(res.groups)) setGroups(res.groups);
-      qc.invalidateQueries(["gpt2api-model-groups"]);
+      qc.invalidateQueries({ queryKey: ["gpt2api-model-groups"] });
     },
   });
 
@@ -830,8 +830,8 @@ function KeyDetailModal({ id, onClose }) {
   const hideMut = useMutation({
     mutationFn: ({ hidden }) => api.hideIssuedKey(id, hidden),
     onSuccess: () => {
-      qc.invalidateQueries(["issued-key", id]);
-      qc.invalidateQueries(["issued-keys"]);
+      qc.invalidateQueries({ queryKey: ["issued-key", id] });
+      qc.invalidateQueries({ queryKey: ["issued-keys"] });
     },
   });
   const k = data?.key;
@@ -1007,8 +1007,8 @@ function IssueKeyModal({ onClose }) {
   const issueMut = useMutation({
     mutationFn: api.issueApiKey,
     onSuccess: () => {
-      qc.invalidateQueries(["issued-keys"]);
-      qc.invalidateQueries(["issued-key-stats"]);
+      qc.invalidateQueries({ queryKey: ["issued-keys"] });
+      qc.invalidateQueries({ queryKey: ["issued-key-stats"] });
     },
   });
 
@@ -1423,7 +1423,7 @@ function PricingTab() {
     mutationFn: api.updateGpt2apiConfig,
     onSuccess: () => {
       setForm({});
-      qc.invalidateQueries(["gpt2api-config"]);
+      qc.invalidateQueries({ queryKey: ["gpt2api-config"] });
       setSaved(true); setTimeout(() => setSaved(false), 2500);
     },
   });

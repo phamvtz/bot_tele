@@ -85,12 +85,44 @@ export default function Transactions() {
   async function handleExport() {
     setExporting(true);
     try {
-      const days = (startDate && endDate)
-        ? Math.max(1, Math.ceil((new Date(endDate) - new Date(startDate)) / 86400000) + 1)
-        : 30;
-      const blob = await api.exportRevenue({ days });
+      const res = await api.transactions({
+        type: tab,
+        page: 1,
+        limit: 100,
+        search,
+        sort: sortCol,
+        order: sortDir,
+        ...(startDate ? { startDate } : {}),
+        ...(endDate ? { endDate } : {}),
+      });
+      const list = res?.transactions || items;
+      if (!list.length) {
+        alert("Không có giao dịch ví nào để xuất.");
+        return;
+      }
+      const csvCell = (val) => {
+        const s = String(val ?? "");
+        const safe = /^[=+\-@]/.test(s) ? `'${s}` : s;
+        return `"${safe.replace(/"/g, '""')}"`;
+      };
+      const headers = ["ID", "Telegram ID", "Loại", "Số tiền (VND)", "Số dư sau (VND)", "Trạng thái", "Mô tả", "Thời gian"];
+      const rows = list.map((tx) => [
+        csvCell(tx.id),
+        csvCell(tx.wallet?.user?.telegramId || tx.wallet?.telegramId || tx.telegramId || ""),
+        csvCell(tx.type),
+        Number(tx.amount) || 0,
+        tx.balanceAfter ?? "",
+        csvCell(tx.status),
+        csvCell(tx.description || ""),
+        csvCell(formatDate(tx.createdAt)),
+      ]);
+      const csv = "\uFEFF" + [headers.map(csvCell).join(","), ...rows.map((r) => r.join(","))].join("\n");
+      const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
       const url = URL.createObjectURL(blob);
-      const a = document.createElement("a"); a.href = url; a.download = "revenue.csv"; a.click();
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `wallet-transactions-${new Date().toISOString().slice(0, 10)}.csv`;
+      a.click();
       URL.revokeObjectURL(url);
     } catch (e) { alert("Xuất CSV thất bại: " + e.message); }
     finally { setExporting(false); }

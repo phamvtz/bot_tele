@@ -5,95 +5,95 @@ const SECTIONS = [
   {
     title: "Sản phẩm",
     endpoints: [
-      { method: "GET",    path: "/api/admin/products",          desc: "Lấy danh sách sản phẩm", params: "?page=1&limit=20&search=&status=all" },
-      { method: "POST",   path: "/api/admin/products",          desc: "Tạo sản phẩm mới", body: '{ "name": "...", "price": 50000, "deliveryMode": "TEXT", "payload": "...", "categoryId": "..." }' },
-      { method: "PUT",    path: "/api/admin/products/:id",      desc: "Cập nhật sản phẩm" },
-      { method: "DELETE", path: "/api/admin/products/:id",      desc: "Xóa (ẩn) sản phẩm" },
-      { method: "PUT",    path: "/api/admin/products/:id/toggle-active", desc: "Bật/tắt hiển thị sản phẩm" },
+      { method: "GET",    path: "/api/admin-react/products",          desc: "Lấy danh sách sản phẩm", params: "?page=1&limit=20&search=&status=all" },
+      { method: "POST",   path: "/api/admin-react/products",          desc: "Tạo sản phẩm mới", body: '{ "name": "...", "price": 50000, "deliveryMode": "TEXT", "payload": "...", "categoryId": "..." }' },
+      { method: "PUT",    path: "/api/admin-react/products/:id",      desc: "Cập nhật sản phẩm" },
+      { method: "DELETE", path: "/api/admin-react/products/:id",      desc: "Xóa (ẩn) sản phẩm" },
+      { method: "PUT",    path: "/api/admin-react/products/:id/toggle-active", desc: "Bật/tắt hiển thị sản phẩm" },
     ],
   },
   {
     title: "Danh mục",
     endpoints: [
-      { method: "GET",    path: "/api/admin/categories",        desc: "Lấy tất cả danh mục" },
-      { method: "POST",   path: "/api/admin/categories",        desc: "Tạo danh mục mới", body: '{ "name": "...", "icon": "📦", "description": "..." }' },
-      { method: "PUT",    path: "/api/admin/categories/:id",    desc: "Cập nhật danh mục" },
-      { method: "DELETE", path: "/api/admin/categories/:id",    desc: "Xóa danh mục" },
+      { method: "GET",    path: "/api/admin-react/categories",        desc: "Lấy tất cả danh mục" },
+      { method: "POST",   path: "/api/admin-react/categories",        desc: "Tạo danh mục mới", body: '{ "name": "...", "icon": "📦", "description": "..." }' },
+      { method: "PUT",    path: "/api/admin-react/categories/:id",    desc: "Cập nhật danh mục" },
+      { method: "DELETE", path: "/api/admin-react/categories/:id",    desc: "Xóa danh mục" },
     ],
   },
   {
     title: "Đơn hàng",
     endpoints: [
-      { method: "GET",  path: "/api/admin/orders",              desc: "Lấy danh sách đơn hàng", params: "?status=PAID&page=1&limit=20" },
-      { method: "GET",  path: "/api/admin/orders/:id",          desc: "Chi tiết một đơn hàng" },
-      { method: "PUT",  path: "/api/admin/orders/:id/status",   desc: "Cập nhật trạng thái đơn", body: '{ "status": "DELIVERED" }' },
+      { method: "GET",  path: "/api/admin-react/orders",              desc: "Lấy danh sách đơn hàng", params: "?status=PAID&page=1&limit=20" },
+      { method: "GET",  path: "/api/admin-react/orders/:id",          desc: "Chi tiết một đơn hàng" },
+      { method: "PUT",  path: "/api/admin-react/orders/:id/status",   desc: "Cập nhật trạng thái đơn", body: '{ "status": "DELIVERED" }' },
     ],
   },
   {
     title: "Khách hàng",
     endpoints: [
-      { method: "GET", path: "/api/admin/users",                desc: "Danh sách khách hàng", params: "?search=&sort=newest&page=1&limit=20" },
-      { method: "GET", path: "/api/admin/users/:id",            desc: "Chi tiết khách hàng" },
-      { method: "PUT", path: "/api/admin/users/:id/wallet",     desc: "Nạp/trừ ví khách", body: '{ "amount": 50000, "note": "Nạp thủ công" }' },
-      { method: "PUT", path: "/api/admin/users/:id/block",      desc: "Block/unblock khách" },
+      { method: "GET", path: "/api/admin-react/users",                desc: "Danh sách khách hàng", params: "?search=&sort=newest&page=1&limit=20" },
+      { method: "GET", path: "/api/admin-react/users/:id",            desc: "Chi tiết khách hàng" },
+      { method: "PUT", path: "/api/admin-react/users/:id/wallet",     desc: "Nạp/trừ ví khách", body: '{ "amount": 50000, "note": "Nạp thủ công" }' },
+      { method: "PUT", path: "/api/admin-react/users/:id/block",      desc: "Block/unblock khách" },
     ],
   },
   {
     title: "Giao dịch",
     endpoints: [
-      { method: "GET", path: "/api/admin/transactions",         desc: "Lịch sử giao dịch", params: "?type=DEPOSIT&page=1&limit=20&search=" },
+      { method: "GET", path: "/api/admin-react/transactions",         desc: "Lịch sử giao dịch", params: "?type=DEPOSIT&page=1&limit=20&search=" },
     ],
   },
   {
     title: "Coupon",
     endpoints: [
-      { method: "GET",    path: "/api/admin/coupons",           desc: "Danh sách coupon" },
-      { method: "POST",   path: "/api/admin/coupons",           desc: "Tạo coupon", body: '{ "code": "SALE10", "discountType": "PERCENT", "discountValue": 10, "maxUses": 100 }' },
-      { method: "PUT",    path: "/api/admin/coupons/:id",       desc: "Cập nhật coupon" },
-      { method: "DELETE", path: "/api/admin/coupons/:id",       desc: "Xóa coupon" },
+      { method: "GET",    path: "/api/admin-react/coupons",           desc: "Danh sách coupon" },
+      { method: "POST",   path: "/api/admin-react/coupons",           desc: "Tạo coupon", body: '{ "code": "SALE10", "discountType": "PERCENT", "discountValue": 10, "maxUses": 100 }' },
+      { method: "PUT",    path: "/api/admin-react/coupons/:id",       desc: "Cập nhật coupon" },
+      { method: "DELETE", path: "/api/admin-react/coupons/:id",       desc: "Xóa coupon" },
     ],
   },
   {
     title: "Cài đặt",
     endpoints: [
-      { method: "GET", path: "/api/admin/settings",             desc: "Lấy tất cả settings" },
-      { method: "PUT", path: "/api/admin/settings",             desc: "Cập nhật settings", body: '{ "SHOP_NAME": "...", "WELCOME_GREETING": "..." }' },
+      { method: "GET", path: "/api/admin-react/settings",             desc: "Lấy tất cả settings" },
+      { method: "PUT", path: "/api/admin-react/settings",             desc: "Cập nhật settings", body: '{ "SHOP_NAME": "...", "WELCOME_GREETING": "..." }' },
     ],
   },
   {
     title: "VIP Levels",
     endpoints: [
-      { method: "GET", path: "/api/admin/vip-levels",           desc: "Danh sách cấp VIP" },
-      { method: "PUT", path: "/api/admin/vip-levels/:id",       desc: "Cập nhật cấp VIP", body: '{ "name": "Vàng", "minSpend": 500000, "discountPercent": 5 }' },
+      { method: "GET", path: "/api/admin-react/vip-levels",           desc: "Danh sách cấp VIP" },
+      { method: "PUT", path: "/api/admin-react/vip-levels/:id",       desc: "Cập nhật cấp VIP", body: '{ "name": "Vàng", "minSpent": 500000, "discountPercent": 5 }' },
     ],
   },
   {
     title: "API Providers",
     endpoints: [
-      { method: "GET",    path: "/api/admin/api-providers",                     desc: "Danh sách API providers" },
-      { method: "POST",   path: "/api/admin/api-providers",                     desc: "Thêm API provider" },
-      { method: "PUT",    path: "/api/admin/api-providers/:id",                 desc: "Cập nhật API provider" },
-      { method: "DELETE", path: "/api/admin/api-providers/:id",                 desc: "Xóa API provider" },
-      { method: "POST",   path: "/api/admin/api-providers/:id/fetch-products",  desc: "Lấy danh sách sản phẩm từ provider" },
-      { method: "POST",   path: "/api/admin/api-providers/:id/import",          desc: "Import sản phẩm từ provider vào shop" },
+      { method: "GET",    path: "/api/admin-react/api-providers",                     desc: "Danh sách API providers" },
+      { method: "POST",   path: "/api/admin-react/api-providers",                     desc: "Thêm API provider" },
+      { method: "PUT",    path: "/api/admin-react/api-providers/:id",                 desc: "Cập nhật API provider" },
+      { method: "DELETE", path: "/api/admin-react/api-providers/:id",                 desc: "Xóa API provider" },
+      { method: "POST",   path: "/api/admin-react/api-providers/:id/fetch-products",  desc: "Lấy danh sách sản phẩm từ provider" },
+      { method: "POST",   path: "/api/admin-react/api-providers/:id/import",          desc: "Import sản phẩm từ provider vào shop" },
     ],
   },
   {
     title: "Stock",
     endpoints: [
-      { method: "GET",    path: "/api/admin/stock-items",                   desc: "Lấy stock items", params: "?productId=&sold=false&page=1" },
-      { method: "POST",   path: "/api/admin/stock-items/bulk",              desc: "Thêm nhiều stock dòng", body: '{ "productId": "...", "lines": "user1:pass1\\nuser2:pass2" }' },
-      { method: "DELETE", path: "/api/admin/stock-items/:id",               desc: "Xóa một stock item" },
-      { method: "DELETE", path: "/api/admin/products/:id/stock-unsold",     desc: "Xóa tất cả stock chưa bán của sản phẩm" },
+      { method: "GET",    path: "/api/admin-react/stock-items",                   desc: "Lấy stock items", params: "?productId=&sold=false&page=1" },
+      { method: "POST",   path: "/api/admin-react/stock-items/bulk",              desc: "Thêm nhiều stock dòng", body: '{ "productId": "...", "lines": "user1:pass1\\nuser2:pass2" }' },
+      { method: "DELETE", path: "/api/admin-react/stock-items/:id",               desc: "Xóa một stock item" },
+      { method: "DELETE", path: "/api/admin-react/products/:id/stock-unsold",     desc: "Xóa tất cả stock chưa bán của sản phẩm" },
     ],
   },
   {
     title: "Thống kê & Logs",
     endpoints: [
-      { method: "GET", path: "/api/admin/stats",                desc: "Thống kê tổng quan (dashboard)" },
-      { method: "GET", path: "/api/admin/bot-status",           desc: "Trạng thái bot online/offline" },
-      { method: "GET", path: "/api/admin/audit-logs",           desc: "Nhật ký hành động admin", params: "?page=1&limit=20" },
-      { method: "GET", path: "/api/admin/referral-stats",       desc: "Thống kê hoa hồng giới thiệu" },
+      { method: "GET", path: "/api/admin-react/stats",                desc: "Thống kê tổng quan (dashboard)" },
+      { method: "GET", path: "/api/admin-react/bot-status",           desc: "Trạng thái bot online/offline" },
+      { method: "GET", path: "/api/admin-react/audit-logs",           desc: "Nhật ký hành động admin", params: "?page=1&limit=20" },
+      { method: "GET", path: "/api/admin-react/referral-stats",       desc: "Thống kê hoa hồng giới thiệu" },
     ],
   },
   {
@@ -187,7 +187,7 @@ export default function ApiDocs() {
         </p>
         <p className="text-slate-500 pt-2">// Base URL:</p>
         <p className="text-slate-200">
-          http://your-server:<span className="text-amber-400">3001</span>/api/admin/...
+          http://your-server:<span className="text-amber-400">3001</span>/api/admin-react/...
         </p>
       </div>
 

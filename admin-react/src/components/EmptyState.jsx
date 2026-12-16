@@ -1,4 +1,5 @@
-export default function EmptyState({ icon: Icon, message, action, onAction }) {
+export default function EmptyState({ icon: Icon, title, message, description, action, onAction }) {
+  const body = message || description;
   return (
     <div className="flex flex-col items-center justify-center py-12 px-4 rounded-xl border border-dashed border-slate-800/90 bg-slate-950/30 text-center my-2">
       {Icon && (
@@ -6,8 +7,8 @@ export default function EmptyState({ icon: Icon, message, action, onAction }) {
           <Icon size={18} strokeWidth={1.75} />
         </div>
       )}
-      <p className="text-xs font-mono text-slate-500 uppercase tracking-wider mb-1">Dữ liệu trống</p>
-      <p className="text-xs text-slate-400 max-w-sm tracking-tight">{message}</p>
+      <p className="text-xs font-mono text-slate-500 uppercase tracking-wider mb-1">{title || "Dữ liệu trống"}</p>
+      {body && <p className="text-xs text-slate-400 max-w-sm tracking-tight">{body}</p>}
       {action && (
         <button
           onClick={onAction}

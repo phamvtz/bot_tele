@@ -33,6 +33,7 @@ const STATUS_META = {
   low:       { label: "Sắp hết",   cls: "bg-amber-950/60 text-amber-300 border-amber-800/50" },
   exhausted: { label: "Cạn quota", cls: "bg-rose-950/60 text-rose-300 border-rose-800/50" },
   expired:   { label: "Hết hạn",   cls: "bg-gray-800/60 text-gray-400 border-gray-700/50" },
+  disabled:  { label: "Bị khoá",   cls: "bg-red-950/60 text-red-300 border-red-800/50" },
   locked:    { label: "Bị khoá",   cls: "bg-red-950/60 text-red-300 border-red-800/50" },
   missing:   { label: "Không tìm thấy", cls: "bg-gray-800/40 text-gray-500 border-gray-700/40" },
 };
@@ -98,9 +99,18 @@ export default function ApiKeyManagement() {
     setPage(1);
   }
 
-  function copyKey(keyStr, id) {
-    if (!keyStr) return;
-    navigator.clipboard.writeText(keyStr);
+  async function copyKey(keyStr, id) {
+    let fullKey = keyStr;
+    if (!fullKey && id) {
+      try {
+        const res = await api.issuedKey(id);
+        fullKey = res?.key?.key || "";
+      } catch {
+        return;
+      }
+    }
+    if (!fullKey) return;
+    navigator.clipboard.writeText(fullKey);
     setCopiedId(id);
     setTimeout(() => setCopiedId(null), 2000);
   }
@@ -127,7 +137,7 @@ export default function ApiKeyManagement() {
             TOTAL: {stats?.total || total || 0} KEYS
           </span>
           <button
-            onClick={() => qc.invalidateQueries(["issued-keys"])}
+            onClick={() => qc.invalidateQueries({ queryKey: ["issued-keys"] })}
             disabled={isFetching}
             className="flex items-center gap-1.5 px-3 py-1.5 bg-slate-900 border border-slate-800 hover:border-slate-700 rounded-lg text-xs font-mono text-slate-300 hover:text-white transition-colors disabled:opacity-50"
           >
@@ -191,7 +201,7 @@ export default function ApiKeyManagement() {
             { id: "low", label: "🟡 Sắp hết" },
             { id: "exhausted", label: "🔴 Cạn quota" },
             { id: "expired", label: "⚪ Hết hạn" },
-            { id: "locked", label: "⛔ Bị khoá" },
+            { id: "disabled", label: "⛔ Bị khoá" },
           ].map((st) => (
             <button
               key={st.id}
@@ -455,17 +465,17 @@ function KeyDetailModal({ id, onClose, onOpenRenew }) {
   const hideMut = useMutation({
     mutationFn: ({ hidden }) => api.hideIssuedKey(id, hidden),
     onSuccess: () => {
-      qc.invalidateQueries(["issued-key", id]);
-      qc.invalidateQueries(["issued-keys"]);
+      qc.invalidateQueries({ queryKey: ["issued-key", id] });
+      qc.invalidateQueries({ queryKey: ["issued-keys"] });
     },
   });
 
   const toggleMut = useMutation({
     mutationFn: ({ enabled }) => api.toggleIssuedKey(id, enabled),
     onSuccess: () => {
-      qc.invalidateQueries(["issued-key", id]);
-      qc.invalidateQueries(["issued-keys"]);
-      qc.invalidateQueries(["issued-key-stats"]);
+      qc.invalidateQueries({ queryKey: ["issued-key", id] });
+      qc.invalidateQueries({ queryKey: ["issued-keys"] });
+      qc.invalidateQueries({ queryKey: ["issued-key-stats"] });
     },
   });
 
@@ -618,8 +628,8 @@ function RenewKeyModal({ keyItem, onClose }) {
   const renewMut = useMutation({
     mutationFn: (data) => api.renewIssuedKey(keyItem.id, data),
     onSuccess: () => {
-      qc.invalidateQueries(["issued-keys"]);
-      qc.invalidateQueries(["issued-key-stats"]);
+      qc.invalidateQueries({ queryKey: ["issued-keys"] });
+      qc.invalidateQueries({ queryKey: ["issued-key-stats"] });
       onClose();
     },
   });
@@ -725,8 +735,8 @@ function IssueKeyModal({ onClose }) {
   const issueMut = useMutation({
     mutationFn: api.issueApiKey,
     onSuccess: () => {
-      qc.invalidateQueries(["issued-keys"]);
-      qc.invalidateQueries(["issued-key-stats"]);
+      qc.invalidateQueries({ queryKey: ["issued-keys"] });
+      qc.invalidateQueries({ queryKey: ["issued-key-stats"] });
     },
   });
 

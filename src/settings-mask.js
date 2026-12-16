@@ -24,11 +24,11 @@ export const SECRET_SETTING_KEYS = [
 ];
 
 /** Khoá chứa JSON có secret lồng bên trong — có endpoint riêng, không trả ở đây. */
-export const HIDDEN_SETTING_KEYS = ["GPT2API_PROFILES", "api_providers"];
+export const HIDDEN_SETTING_KEYS = ["GPT2API_PROFILES", "api_providers", "seller_api_keys"];
 
 // Bắt cả khoá secret thêm sau này mà quên khai báo. Neo ở CUỐI để không bắt nhầm
 // REFERRAL_REWARD_TOKENS_M (số token, không phải secret).
-const SECRET_SUFFIX = /(_TOKEN|_SECRET|_PASSWORD|_API_KEY)$/i;
+const SECRET_SUFFIX = /(_TOKEN|_SECRET|_PASSWORD|_API_KEYS?)$/i;
 
 export function isHiddenSettingKey(key) {
     return HIDDEN_SETTING_KEYS.includes(key);

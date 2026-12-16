@@ -158,11 +158,15 @@ export async function sendVipBroadcast(bot, message, minLevel = 1, adminId) {
 
     let sentCount = 0;
     let failCount = 0;
+    const safeVipHtml = `${iconOf("BROADCAST_VIP")} <b>Thông báo VIP</b>\n\n${String(message || "")
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")}`;
 
     for (const user of users) {
         try {
-            await bot.telegram.sendMessage(user.telegramId, `${iconOf("BROADCAST_VIP")} *Thông báo VIP*\n\n${message}`, {
-                parse_mode: "Markdown",
+            await bot.telegram.sendMessage(user.telegramId, safeVipHtml, {
+                parse_mode: "HTML",
                 disable_web_page_preview: true,
             });
             sentCount++;
@@ -172,8 +176,8 @@ export async function sendVipBroadcast(bot, message, minLevel = 1, adminId) {
                 const retryAfter = (error.parameters?.retry_after || 5) * 1000;
                 await sleep(retryAfter);
                 try {
-                    await bot.telegram.sendMessage(user.telegramId, `${iconOf("BROADCAST_VIP")} *Thông báo VIP*\n\n${message}`, {
-                        parse_mode: "Markdown",
+                    await bot.telegram.sendMessage(user.telegramId, safeVipHtml, {
+                        parse_mode: "HTML",
                         disable_web_page_preview: true,
                     });
                     sentCount++;
@@ -921,8 +925,14 @@ export async function notifyAdmins(bot, message) {
                 parse_mode: "Markdown",
                 disable_web_page_preview: true,
             });
-        } catch (error) {
-            console.log(`Failed to notify admin ${adminId}`);
+        } catch {
+            try {
+                await bot.telegram.sendMessage(adminId, String(message || ""), {
+                    disable_web_page_preview: true,
+                });
+            } catch {
+                console.log(`Failed to notify admin ${adminId}`);
+            }
         }
     }
 }

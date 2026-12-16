@@ -122,11 +122,11 @@ export default function Products() {
 
   const saveMut = useMutation({
     mutationFn: (d) => modal?.product ? api.updateProduct(modal.product.id, d) : api.createProduct(d),
-    onSuccess: () => { qc.invalidateQueries(["products"]); setModal(null); },
+    onSuccess: () => { qc.invalidateQueries({ queryKey: ["products"] }); setModal(null); },
   });
-  const delMut    = useMutation({ mutationFn: (id) => api.deleteProduct(id), onSuccess: () => qc.invalidateQueries(["products"]) });
-  const toggleMut = useMutation({ mutationFn: (id) => api.toggleProductActive(id), onSuccess: () => qc.invalidateQueries(["products"]) });
-  const unlistMut = useMutation({ mutationFn: (id) => api.toggleProductUnlisted(id), onSuccess: () => qc.invalidateQueries(["products"]) });
+  const delMut    = useMutation({ mutationFn: (id) => api.deleteProduct(id), onSuccess: () => qc.invalidateQueries({ queryKey: ["products"] }) });
+  const toggleMut = useMutation({ mutationFn: (id) => api.toggleProductActive(id), onSuccess: () => qc.invalidateQueries({ queryKey: ["products"] }) });
+  const unlistMut = useMutation({ mutationFn: (id) => api.toggleProductUnlisted(id), onSuccess: () => qc.invalidateQueries({ queryKey: ["products"] }) });
   const translateMut = useMutation({
     mutationFn: (payload) => api.translateProduct(payload),
     onSuccess: (res) => {
@@ -150,15 +150,15 @@ export default function Products() {
   });
   const bulkAddMut = useMutation({
     mutationFn: () => api.bulkAddStock(stockProduct.id, stockLines),
-    onSuccess: () => { setStockLines(""); qc.invalidateQueries(["stock-items", stockProduct.id]); qc.invalidateQueries(["products"]); },
+    onSuccess: () => { setStockLines(""); qc.invalidateQueries({ queryKey: ["stock-items", stockProduct.id] }); qc.invalidateQueries({ queryKey: ["products"] }); },
   });
   const delStockMut = useMutation({
     mutationFn: (id) => api.deleteStockItem(id),
-    onSuccess: () => { qc.invalidateQueries(["stock-items", stockProduct.id]); qc.invalidateQueries(["products"]); },
+    onSuccess: () => { qc.invalidateQueries({ queryKey: ["stock-items", stockProduct.id] }); qc.invalidateQueries({ queryKey: ["products"] }); },
   });
   const clearStockMut = useMutation({
     mutationFn: () => api.clearUnsoldStock(stockProduct.id),
-    onSuccess: () => { qc.invalidateQueries(["stock-items", stockProduct.id]); qc.invalidateQueries(["products"]); },
+    onSuccess: () => { qc.invalidateQueries({ queryKey: ["stock-items", stockProduct.id] }); qc.invalidateQueries({ queryKey: ["products"] }); },
   });
 
   const products      = data?.products || [];
@@ -754,7 +754,7 @@ export default function Products() {
               </button>
               <button
                 onClick={() => saveMut.mutate(form)}
-                disabled={!form.name || !form.price || saveMut.isPending}
+                disabled={!form.name || form.price === "" || form.price == null || Number(form.price) < 0 || saveMut.isPending}
                 className="flex-1 py-1.5 bg-indigo-600 hover:bg-indigo-500 text-white rounded-lg text-xs font-mono font-medium disabled:opacity-50 transition-all cursor-pointer shadow-sm"
               >
                 {saveMut.isPending ? "ĐANG LƯU..." : modal.product ? "LƯU THAY ĐỔI" : "TẠO SẢN PHẨM"}

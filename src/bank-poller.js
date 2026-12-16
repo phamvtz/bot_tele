@@ -105,10 +105,16 @@ async function processDeposit({ amount, content, eventKey, telegram, clearPaymen
  * `warnOnce` theo eventKey để không spam mỗi 15 giây: giao dịch nằm lại trong lịch
  * sử ngân hàng nhiều ngày.
  */
+function extractBankOrderShortId(upperContent) {
+    // Loại tiền tố ví điện tử SHOPEEPAY / SHOPEE để không bắt nhầm "SHOP" trong "SHOPEEPAY..." -> mã giả "EEPAYCHU".
+    const cleaned = String(upperContent || "").toUpperCase().replace(/\s+/g, "").replace(/SHOPEEPAY|SHOPEE/g, " ");
+    const m = cleaned.match(/SHOP([0-9A-F]{8})/);
+    return m ? m[1] : null;
+}
+
 export async function alertUnmatchedBankTransfer({ eventKey, upperContent, amount }) {
-    const m = String(upperContent || "").match(/SHOP([A-Z0-9]{8})/);
-    if (!m) return false;
-    const shortId = m[1];
+    const shortId = extractBankOrderShortId(upperContent);
+    if (!shortId) return false;
     // Giao dịch ĐÃ được ghi sổ (order/ví mang paymentRef = eventKey, hoặc PaymentEvent
     // PROCESSED) thì tiền đã có chỗ đi — báo "tiền treo" là báo động giả. Gặp thật:
     // 45/46 cảnh báo của một lần restart là đơn DELIVERED từ nhiều ngày trước, vì
@@ -278,7 +284,7 @@ export function startBankPolling({ telegram, clearPaymentMessages = null }) {
             // 2 count dùng countDocuments ở tầng Mongo nên rẻ hơn nhiều so với fetch history.
             const [pendingOrderCount, pendingDepositCount] = await Promise.all([
                 prisma.order.count({ where: { status: "PENDING", paymentMethod: "vietqr" } }).catch(() => 1),
-                prisma.walletTransaction.count({ where: { type: "DEPOSIT", status: "PENDING" } }).catch(() => 1),
+                prisma.walletTransaction.count({ where: { type: "DEPOSIT", status: "PENDING", cryptoNetwork: null } }).catch(() => 1),
             ]);
             if (!pendingOrderCount && !pendingDepositCount) {
                 lastError = "";
@@ -298,89 +304,86 @@ export function startBankPolling({ telegram, clearPaymentMessages = null }) {
             backoffMs = 0;
             pausedUntil = 0;
 
-            if (!validItems.length) return;
-
             // Lọc qua in-memory cache trước, chỉ DB-check những key chưa biết
-            const eventKeys = validItems.map(buildEventKey);
-            const unknownKeys = eventKeys.filter(k => !isKeyKnownProcessed(k));
-            const dbProcessedKeys = unknownKeys.length ? await batchAlreadyProcessed(unknownKeys) : new Set();
-            markKeysProcessed([...dbProcessedKeys]); // cache kết quả DB
+            let unprocessed = [];
+            if (validItems.length) {
+                const eventKeys = validItems.map(buildEventKey);
+                const unknownKeys = eventKeys.filter(k => !isKeyKnownProcessed(k));
+                const dbProcessedKeys = unknownKeys.length ? await batchAlreadyProcessed(unknownKeys) : new Set();
+                markKeysProcessed([...dbProcessedKeys]); // cache kết quả DB
 
-            const unprocessed = validItems.filter((item) => {
-                const k = buildEventKey(item);
-                return !isKeyKnownProcessed(k) && !dbProcessedKeys.has(k);
-            });
-            if (!unprocessed.length) return;
+                unprocessed = validItems.filter((item) => {
+                    const k = buildEventKey(item);
+                    return !isKeyKnownProcessed(k) && !dbProcessedKeys.has(k);
+                });
+            }
 
             // Hai tập đơn PENDING, phân chia theo THỜI GIAN chứ không theo số lượng,
             // tính từ CÙNG một mốc `now` với hai toán tử bù nhau (gte / lt) nên một
             // đơn không thể lọt vào cả hai tập.
-            //
-            // Trước đây cả hai được lọc ra từ MỘT cửa sổ `take: 50` xếp MỚI NHẤT
-            // TRƯỚC. Khi tồn đọng vượt 50 đơn thì cửa sổ chỉ còn toàn đơn mới, và hai
-            // lỗi sau tự khuếch đại nhau, không tự lành:
-            //   - expiredOrders rỗng → KHÔNG đơn nào bị huỷ nữa → tồn đọng chỉ tăng;
-            //   - activeOrders thiếu mọi đơn cũ hơn đơn thứ 50 → khách chuyển tiền
-            //     cho đơn đó thì tiền vào mà đơn không bao giờ được xác nhận, rồi
-            //     bị huỷ vì hết hạn. Shop giữ tiền, khách không có hàng.
             const now = Date.now();
-            // Mốc ĐÁNG HUỶ = mốc hết hạn lùi thêm một khoảng ân hạn. Hai tập dưới
-            // đây chia nhau theo mốc này nên vẫn bù nhau tuyệt đối, và tập khớp là
-            // tập "chưa đáng huỷ" — rộng hơn tập "còn hạn trả" đúng bằng dải ân hạn.
-            // Luật nằm ở payment/vietqr.js để webhook IPN dùng CHUNG một mốc.
             const cancelCutoff = orderCancelCutoff(now);
-            const [matchableOrders, expiredOrders] = await Promise.all([
-                // Đơn còn khớp được: còn hạn trả CỘNG dải ân hạn. Tiền đã vào tài
-                // khoản shop thì mốc hết hạn không được thắng.
-                prisma.order.findMany({
-                    where: { status: "PENDING", paymentMethod: "vietqr", createdAt: { gte: cancelCutoff } },
-                    orderBy: { createdAt: "desc" },
-                    take: ACTIVE_ORDER_SCAN_MAX,
-                }),
-                // Đơn QUÁ dải ân hạn, quét riêng và CŨ NHẤT TRƯỚC để mỗi tick rút dần
-                // tồn đọng thật sự thay vì nhìn đi nhìn lại 50 đơn mới nhất.
+            const [matchableOrders, expiredOrders, expiredDeposits] = await Promise.all([
+                // Đơn còn khớp được: còn hạn trả CỘNG dải ân hạn.
+                unprocessed.length
+                    ? prisma.order.findMany({
+                        where: { status: "PENDING", paymentMethod: "vietqr", createdAt: { gte: cancelCutoff } },
+                        orderBy: { createdAt: "desc" },
+                        take: ACTIVE_ORDER_SCAN_MAX,
+                    })
+                    : Promise.resolve([]),
+                // Đơn QUÁ dải ân hạn, quét riêng và CŨ NHẤT TRƯỚC để mỗi tick rút dần tồn đọng.
                 prisma.order.findMany({
                     where: { status: "PENDING", paymentMethod: "vietqr", createdAt: { lt: cancelCutoff } },
+                    orderBy: { createdAt: "asc" },
+                    take: EXPIRE_SWEEP_MAX,
+                }),
+                // Lệnh nạp VietQR bỏ dở quá dải ân hạn → đóng EXPIRED để poller không quét MB Bank 24/7.
+                prisma.walletTransaction.findMany({
+                    where: { type: "DEPOSIT", status: "PENDING", cryptoNetwork: null, createdAt: { lt: cancelCutoff } },
                     orderBy: { createdAt: "asc" },
                     take: EXPIRE_SWEEP_MAX,
                 }),
             ]);
             warnIfScanTruncated("đơn VietQR cần khớp giao dịch", matchableOrders.length, ACTIVE_ORDER_SCAN_MAX);
             warnIfScanTruncated("đơn VietQR quá hạn cần huỷ", expiredOrders.length, EXPIRE_SWEEP_MAX);
+            warnIfScanTruncated("lệnh nạp VietQR quá hạn cần đóng", expiredDeposits.length, EXPIRE_SWEEP_MAX);
 
             // ── KHỚP TRƯỚC, HUỶ SAU ──────────────────────────────────────────────
-            // Thứ tự này là một phần của fix, không phải chi tiết: một đơn nằm trong
-            // khoảng ân hạn thuộc CẢ HAI tập. Khớp trước thì nếu có giao dịch thật,
-            // `processOrder` đã claim nó sang PAID bằng gate atomic `status:"PENDING"`;
-            // sweep chạy sau với cùng gate đó sẽ nhận count=0 và bỏ qua. Huỷ trước thì
-            // đơn khách ĐÃ TRẢ TIỀN bị ghi đè thành CANCELED và giao dịch khớp không
-            // bao giờ tìm thấy đơn — tiền vào mà hàng không giao.
-            //
-            // Pre-filter: bỏ qua content không bắt đầu bằng SHOP hoặc NAP — không phải nạp/đơn hàng.
-            await Promise.all(
-                unprocessed.map(async (item) => {
-                    const amount = Number(item.amount);
-                    const content = String(item.content);
-                    const upperContent = content.toUpperCase().replace(/\s+/g, "");
-                    const eventKey = buildEventKey(item);
+            if (unprocessed.length) {
+                await Promise.all(
+                    unprocessed.map(async (item) => {
+                        const amount = Number(item.amount);
+                        const content = String(item.content);
+                        const upperContent = content.toUpperCase().replace(/\s+/g, "");
+                        const eventKey = buildEventKey(item);
 
-                    const isDeposit = upperContent.includes("NAP");
-                    const isOrder = upperContent.includes("SHOP");
-                    if (!isDeposit && !isOrder) return; // skip giao dịch không liên quan
+                        const hasDepositCode = Boolean(parseDepositContent(content));
+                        const hasOrderCode = Boolean(extractBankOrderShortId(upperContent));
+                        if (!hasDepositCode && !hasOrderCode) {
+                            markKeysProcessed([eventKey]);
+                            return; // skip & cache giao dịch cá nhân không liên quan
+                        }
 
-                    if (isDeposit) {
-                        const deposited = await processDeposit({ amount, content, eventKey, telegram, clearPaymentMessages });
-                        if (deposited) { markKeysProcessed([eventKey]); return; }
-                    }
-                    if (isOrder) {
-                        const outcome = await processOrder({ amount, upperContent, eventKey, telegram, activeOrders: matchableOrders, clearPaymentMessages });
-                        if (outcome === "matched") markKeysProcessed([eventKey]);
-                        // `raced` nghĩa là IPN webhook hoặc một worker khác đã xử lý —
-                        // không phải tiền treo, báo ở đó là báo động giả mỗi lần thua đua.
-                        else if (outcome === "nomatch") await alertUnmatchedBankTransfer({ eventKey, upperContent, amount });
-                    }
-                }),
-            );
+                        if (hasDepositCode) {
+                            const deposited = await processDeposit({ amount, content, eventKey, telegram, clearPaymentMessages });
+                            if (deposited) { markKeysProcessed([eventKey]); return; }
+                        }
+                        if (hasOrderCode) {
+                            const outcome = await processOrder({ amount, upperContent, eventKey, telegram, activeOrders: matchableOrders, clearPaymentMessages });
+                            if (outcome === "matched") markKeysProcessed([eventKey]);
+                            else if (outcome === "nomatch") await alertUnmatchedBankTransfer({ eventKey, upperContent, amount });
+                        }
+                    }),
+                );
+            }
+
+            if (expiredDeposits.length) {
+                await prisma.walletTransaction.updateMany({
+                    where: { id: { in: expiredDeposits.map((d) => d.id) }, status: "PENDING" },
+                    data: { status: "EXPIRED" },
+                }).catch((e) => console.error("[bank-poller] expire VietQR deposits failed:", e.message));
+            }
 
             if (expiredOrders.length) {
                 // Atomic gate status:"PENDING" — giữa findMany ở trên và update này, IPN

@@ -23,8 +23,17 @@ export default function SepayDebug() {
     mutationFn: (v) => api.updateSettings({ SEPAY_API_KEY: v }),
     onSuccess: () => {
       setSepayKey("");
-      qc.invalidateQueries(["settings"]);
-      qc.invalidateQueries(["sepay-debug"]);
+      qc.invalidateQueries({ queryKey: ["settings"] });
+      qc.invalidateQueries({ queryKey: ["sepay-debug"] });
+    },
+  });
+
+  const clearSepayMut = useMutation({
+    mutationFn: () => api.updateSettings({ __clearKeys: ["SEPAY_API_KEY"] }),
+    onSuccess: () => {
+      setSepayKey("");
+      qc.invalidateQueries({ queryKey: ["settings"] });
+      qc.invalidateQueries({ queryKey: ["sepay-debug"] });
     },
   });
 
@@ -225,14 +234,24 @@ export default function SepayDebug() {
               />
               <button
                 onClick={() => sepayKeyMut.mutate(sepayKey.trim())}
-                disabled={sepayKeyMut.isPending || !sepayKey.trim()}
+                disabled={sepayKeyMut.isPending || clearSepayMut.isPending || !sepayKey.trim()}
                 className="px-4 py-2 bg-electric-indigo hover:bg-indigo-500 text-white rounded-lg text-xs font-medium transition-all disabled:opacity-40 flex items-center gap-1.5 flex-shrink-0"
               >
                 <Save size={13} />
                 <span>{sepayKeyMut.isPending ? "Lưu..." : "Lưu key"}</span>
               </button>
+              {sepayConfigured && (
+                <button
+                  type="button"
+                  onClick={() => clearSepayMut.mutate()}
+                  disabled={clearSepayMut.isPending || sepayKeyMut.isPending}
+                  className="px-3 py-2 bg-rose-950/60 hover:bg-rose-900/60 border border-rose-800/60 text-rose-300 rounded-lg text-xs font-medium transition-all disabled:opacity-40 flex-shrink-0"
+                >
+                  {clearSepayMut.isPending ? "Đang xóa..." : "Xóa / Tắt SePay"}
+                </button>
+              )}
             </div>
-            <p className="text-[11px] text-slate-500 mt-1">Để trống và lưu nếu muốn vô hiệu hóa SePay và chỉ dùng MBBank.</p>
+            <p className="text-[11px] text-slate-500 mt-1">Bấm &ldquo;Xóa / Tắt SePay&rdquo; nếu muốn vô hiệu hóa SePay và chỉ dùng MBBank.</p>
           </div>
         </div>
       </div>

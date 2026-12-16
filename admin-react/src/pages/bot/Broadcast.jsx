@@ -170,7 +170,19 @@ export default function Broadcast() {
               </h3>
               <div
                 className="bg-[#182533] border border-slate-700/50 rounded-xl rounded-tl-sm p-3.5 text-xs text-slate-100 max-w-sm leading-relaxed select-text"
-                dangerouslySetInnerHTML={{ __html: message.replace(/\n/g, "<br>") }}
+                dangerouslySetInnerHTML={{
+                  __html: String(message)
+                    .replace(/&/g, "&amp;")
+                    .replace(/</g, "&lt;")
+                    .replace(/>/g, "&gt;")
+                    .replace(/"/g, "&quot;")
+                    .replace(/&lt;(\/?(?:b|strong|i|em|u|s|code|pre|blockquote))&gt;/gi, "<$1>")
+                    .replace(
+                      /&lt;a\s+href=&quot;(https?:\/\/[^&\s"]+)&quot;\s*&gt;([\s\S]*?)&lt;\/a&gt;/gi,
+                      '<a href="$1" target="_blank" rel="noopener noreferrer" class="text-sky-400 underline">$2</a>',
+                    )
+                    .replace(/\n/g, "<br>"),
+                }}
               />
             </div>
           )}

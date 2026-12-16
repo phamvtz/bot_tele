@@ -234,7 +234,7 @@ export async function redeemKey1b(telegramId, rawIpsInput, { now = Date.now() } 
         const tgId = String(telegramId);
         const user = await prisma.user.findUnique({ where: { telegramId: tgId } });
         if (!user) return { ok: false, error: "USER_NOT_FOUND" };
-        if (user.isBlocked) return { ok: false, error: "BANNED" };
+        if (user.isBanned) return { ok: false, error: "BANNED" };
         if (isTooNewForRedeem(user, now)) return { ok: false, error: "TOO_NEW" };
 
         const curPoints = Number(user.referralPoints) || 0;

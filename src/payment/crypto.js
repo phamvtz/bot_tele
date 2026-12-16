@@ -334,6 +334,7 @@ export function startUsdVndRateUpdater() {
     usdVndRateTimer = setInterval(() => {
         refreshUsdVndRate({ force: true }).catch(() => {});
     }, Math.max(60_000, interval));
+    usdVndRateTimer.unref?.();
     return usdVndRateTimer;
 }
 

@@ -48,8 +48,8 @@ export default function Complaints() {
   const replyMut = useMutation({
     mutationFn: ({ id, message }) => api.replyComplaint(id, message),
     onSuccess: (_r, vars) => {
-      qc.invalidateQueries(["complaints"]);
-      qc.invalidateQueries(["sidebar-badges"]);
+      qc.invalidateQueries({ queryKey: ["complaints"] });
+      qc.invalidateQueries({ queryKey: ["sidebar-badges"] });
       setReply("");
       api.complaint(vars.id).then(setDetail);
     },
@@ -58,8 +58,8 @@ export default function Complaints() {
   const statusMut = useMutation({
     mutationFn: ({ id, status }) => api.updateComplaintStatus(id, status),
     onSuccess: (_r, vars) => {
-      qc.invalidateQueries(["complaints"]);
-      qc.invalidateQueries(["sidebar-badges"]);
+      qc.invalidateQueries({ queryKey: ["complaints"] });
+      qc.invalidateQueries({ queryKey: ["sidebar-badges"] });
       if (detail) setDetail({ ...detail, status: vars.status });
     },
   });

@@ -191,7 +191,8 @@ export async function getStatsMessage(period = "today") {
     if (topProducts.length > 0) {
         msg += `\n${iconOf("ADMIN_TOP")} *Top sản phẩm:*\n`;
         topProducts.forEach((p, i) => {
-            msg += `${i + 1}. ${p.product.name}: ${p.quantity} bán\n`;
+            const safeProdName = String(p.product?.name || "[SP đã xóa]").replace(/[*_`[\]]/g, "");
+            msg += `${i + 1}. ${safeProdName}: ${p.quantity} bán\n`;
         });
     }
 

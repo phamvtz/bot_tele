@@ -938,18 +938,21 @@ export function registerAdminCommands(bot) {
             DELIVERED: iconOf("STATUS_SUCCESS"),
             CANCELED: iconOf("STATUS_ERROR"),
         };
-        let msg = `${iconOf("ADMIN_ORDERS")} *Đơn hàng gần đây*\n\n`;
+        let msg = `${iconOf("ADMIN_ORDERS")} <b>Đơn hàng gần đây</b>\n\n`;
 
         for (const o of orders) {
-            msg += `${emoji[o.status]} \`${o.id.slice(-8)}\` | ${o.product.code} x${o.quantity} | ${o.finalAmount.toLocaleString()}đ\n`;
+            const pCode = escapeHtml(o.product?.code || o.product?.name || "[SP đã xóa]");
+            msg += `${emoji[o.status] || "•"} <code>${escapeHtml(o.id.slice(-8))}</code> | ${pCode} x${o.quantity} | ${o.finalAmount.toLocaleString()}đ\n`;
         }
 
         await ctx.editMessageText(msg, {
-            parse_mode: "Markdown",
+            parse_mode: "HTML",
             ...Markup.inlineKeyboard([
                 [Markup.button.callback(`${iconOf("STATUS_PENDING")} Chờ thanh toán`, "ADMIN:ORDERS:PENDING")],
                 [Markup.button.callback(`${iconOf("NAV_BACK")} Quay lại`, "ADMIN:PANEL")],
             ]),
+        }).catch((e) => {
+            if (!String(e?.message || "").includes("message is not modified")) throw e;
         });
     });
 
@@ -986,13 +989,13 @@ export function registerAdminCommands(bot) {
         // nút luôn bằng nhau, không có chuyện kể tên một đơn mà không có nút cho nó.
         const maybeMore = orders.length > shown.length;
         await ctx.editMessageText(
-            `${iconOf("STATUS_PENDING")} *Đơn chuyển khoản chờ xác nhận*\n\n` +
-            shown.map((o) => `\`${o.id.slice(-8).toUpperCase()}\` | ${o.product.name} | ${o.finalAmount.toLocaleString()}đ`).join("\n") +
+            `${iconOf("STATUS_PENDING")} <b>Đơn chuyển khoản chờ xác nhận</b>\n\n` +
+            shown.map((o) => `<code>${escapeHtml(o.id.slice(-8).toUpperCase())}</code> | ${escapeHtml(o.product?.name || "[SP đã xóa]")} | ${o.finalAmount.toLocaleString()}đ`).join("\n") +
             // Danh sách xếp CŨ NHẤT TRƯỚC: xác nhận xong một đơn là lần mở kế tiếp tự
             // hiện đơn tiếp theo, nên không cần phân trang — chỉ cần nói rõ là còn.
-            (maybeMore ? "\n\n_Còn đơn cũ hơn nữa — xác nhận bớt rồi mở lại màn này._" : ""),
+            (maybeMore ? "\n\n<i>Còn đơn cũ hơn nữa — xác nhận bớt rồi mở lại màn này.</i>" : ""),
             {
-                parse_mode: "Markdown",
+                parse_mode: "HTML",
                 ...Markup.inlineKeyboard([
                     ...shown.map((o) => [Markup.button.callback(`${iconOf("STATUS_SUCCESS")} Xác nhận ${o.id.slice(-8).toUpperCase()}`, `ADMIN:CONFIRM_PAY:${o.id}`)]),
                     [Markup.button.callback(`${iconOf("NAV_BACK")} Quay lại`, "ADMIN:ORDERS")],
@@ -1171,17 +1174,17 @@ export function registerAdminCommands(bot) {
 
     // Toggle category active status
     bot.action(/^ADMIN:CAT_TOGGLE:(.+)$/i, adminOnly, async (ctx) => {
-        await ctx.answerCbQuery();
         const catId = ctx.match[1];
 
         const category = await prisma.category.findUnique({ where: { id: catId } });
+        if (!category) return ctx.answerCbQuery("Không tìm thấy danh mục");
         await prisma.category.update({
             where: { id: catId },
             data: { isActive: !category.isActive }
         });
         invalidateCategoryCache();
 
-        await ctx.answerCbQuery(`${iconOf("STATUS_SUCCESS")} Đã ${category.isActive ? 'tắt' : 'bật'} danh mục`);
+        await ctx.answerCbQuery(`${iconOf("STATUS_SUCCESS")} Đã ${category.isActive ? 'tắt' : 'bật'} danh mục`).catch(() => {});
 
         // Refresh edit page
         const updatedCat = await prisma.category.findUnique({ where: { id: catId } });
@@ -1236,13 +1239,12 @@ export function registerAdminCommands(bot) {
 
     // Confirm delete category
     bot.action(/^ADMIN:CAT_DELETE_CONFIRM:(.+)$/i, adminOnly, async (ctx) => {
-        await ctx.answerCbQuery();
         const catId = ctx.match[1];
 
         await prisma.category.delete({ where: { id: catId } });
         invalidateCategoryCache();
 
-        await ctx.answerCbQuery(`${iconOf("STATUS_SUCCESS")} Đã xoá danh mục`);
+        await ctx.answerCbQuery(`${iconOf("STATUS_SUCCESS")} Đã xoá danh mục`).catch(() => {});
 
         // Redirect to category list
         const categories = await prisma.category.findMany({
@@ -1533,6 +1535,8 @@ export function registerAdminCommands(bot) {
         await ctx.editMessageText(msg, {
             parse_mode: "Markdown",
             ...Markup.inlineKeyboard([[Markup.button.callback(`${iconOf("NAV_BACK")} Quay lại`, "ADMIN:STATS")]]),
+        }).catch((e) => {
+            if (!String(e?.message || "").includes("message is not modified")) throw e;
         });
     });
 
@@ -2166,9 +2170,9 @@ export function registerAdminCommands(bot) {
 
                 const total = await prisma.stockItem.count({ where: { productId: session.productId, isSold: false } });
                 await ctx.reply(
-                    `${iconOf("STATUS_SUCCESS")} Đã thêm: ${doc.file_name}\n${iconOf("ADMIN_PRODUCTS")} Session: ${session.uploadedCount} | Tổng còn: ${total}\n\nGửi tiếp file khác hoặc bấm *Xong*.`,
+                    `${iconOf("STATUS_SUCCESS")} Đã thêm: <code>${escapeHtml(doc.file_name || "file.txt")}</code>\n${iconOf("ADMIN_PRODUCTS")} Session: ${session.uploadedCount} | Tổng còn: ${total}\n\nGửi tiếp file khác hoặc bấm <b>Xong</b>.`,
                     {
-                        parse_mode: "Markdown",
+                        parse_mode: "HTML",
                         ...Markup.inlineKeyboard([
                             [Markup.button.callback(`${iconOf("ADMIN_CONFIRM")} Xong`, `ADMIN:STOCK_FILE_DONE:${session.productId}`)],
                         ]),
@@ -2501,15 +2505,14 @@ export function registerAdminCommands(bot) {
     });
 
     bot.action(/^ADMIN:RESET_BTN:(.+)$/, adminOnly, async (ctx) => {
-        await ctx.answerCbQuery();
         const action = ctx.match[1];
         const label = BUTTON_LABELS[action];
-        if (!label) return;
+        if (!label) return ctx.answerCbQuery().catch(() => {});
         await setMenuIcon(action, DEFAULT_ICONS[action] ?? "", null);
         invalidateMenuCache();
         const [newIcons, newIconIds, buttonStyles] = await Promise.all([getMenuIcons(), getMenuIconIds(), getMenuButtonStyles()]);
         const miniAppSessionToken = signReplyMiniAppToken(ctx.from?.id, process.env.BOT_TOKEN || process.env.TELEGRAM_BOT_TOKEN || "");
-        await ctx.answerCbQuery(`↩ Đã reset icon ${label}`);
+        await ctx.answerCbQuery(`↩ Đã reset icon ${label}`).catch(() => {});
         await sendScreenForAction(ctx, action, true);
         await ctx.reply(
             `↩ Đã reset icon nút <b>${label}</b> về mặc định.`,

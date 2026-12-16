@@ -72,7 +72,11 @@ export default function KeyOrders() {
   const retryMut = useMutation({
     mutationFn: (id) => api.retryKeyOrder(id),
     onSuccess: () => {
-      qc.invalidateQueries(["key-orders"]);
+      qc.invalidateQueries({ queryKey: ["key-orders"] });
+    },
+    onError: (err) => {
+      alert("❌ Giao lại thất bại: " + (err?.response?.data?.error || err.message));
+      qc.invalidateQueries({ queryKey: ["key-orders"] });
     },
   });
 
@@ -110,24 +114,29 @@ export default function KeyOrders() {
 
   function exportCSV() {
     if (!orders.length) return;
+    const csvCell = (val) => {
+      const s = String(val ?? "");
+      const safe = /^[=+\-@]/.test(s) ? `'${s}` : s;
+      return `"${safe.replace(/"/g, '""')}"`;
+    };
     const headers = ["Mã đơn", "Khách hàng", "Telegram ID", "Loại", "Token (M)", "RPM", "Hạn (ngày)", "Server", "Số tiền (VND)", "Số tiền (USD)", "PT Thanh toán", "Trạng thái", "Key API", "Thời gian"];
     const rows = orders.map((o) => [
-      o.code,
-      `"${o.userName || ""}"`,
-      `"${o.telegramId}"`,
-      `"${o.kindLabel}"`,
+      csvCell(o.code),
+      csvCell(o.userName || ""),
+      csvCell(o.telegramId),
+      csvCell(o.kindLabel),
       Number(o.tokenAmount / 1e6).toFixed(1),
-      o.rpm,
-      o.validDays,
-      `"${o.profileName}"`,
-      o.amountVnd,
+      o.rpm ?? 0,
+      o.validDays ?? 0,
+      csvCell(o.profileName),
+      o.amountVnd ?? 0,
       o.amountUsd || 0,
-      `"${o.paymentMethod || ""}"`,
-      `"${o.status}"`,
-      `"${o.keyFull || ""}"`,
-      `"${formatDate(o.createdAt)}"`,
+      csvCell(o.paymentMethod || ""),
+      csvCell(o.status),
+      csvCell(o.keyFull || ""),
+      csvCell(formatDate(o.createdAt)),
     ]);
-    const csvContent = "\uFEFF" + [headers.join(","), ...rows.map((r) => r.join(","))].join("\n");
+    const csvContent = "\uFEFF" + [headers.map(csvCell).join(","), ...rows.map((r) => r.join(","))].join("\n");
     const blob = new Blob([csvContent], { type: "text/csv;charset=utf-8;" });
     const url = URL.createObjectURL(blob);
     const link = document.createElement("a");
@@ -160,7 +169,7 @@ export default function KeyOrders() {
             TOTAL: {stats.totalOrders || total || 0} ĐƠN
           </span>
           <button
-            onClick={() => qc.invalidateQueries(["key-orders"])}
+            onClick={() => qc.invalidateQueries({ queryKey: ["key-orders"] })}
             disabled={isFetching}
             className="flex items-center gap-1.5 px-3 py-1.5 bg-slate-900 border border-slate-800 hover:border-slate-700 rounded-lg text-xs font-mono text-slate-300 hover:text-white transition-colors disabled:opacity-50"
           >

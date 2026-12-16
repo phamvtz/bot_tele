@@ -10,10 +10,10 @@ import crypto from "node:crypto";
 import { getCryptoConfigSync, getOrderExpireMinutesSync, getCryptoPayConfigSync } from "../shop-config.js";
 import { getUsdVndRate } from "./crypto.js";
 import { escapeHtml } from "../bot-ui/format.js";
-import { claimPaymentEvent, completePaymentEvent, SETTLED_ORDER_STATUSES } from "../lib/payment-events.js";
+import { claimPaymentEvent, completePaymentEvent, releasePaymentEvent, SETTLED_ORDER_STATUSES } from "../lib/payment-events.js";
 import { deliverOrder } from "../delivery.js";
 import { confirmDeposit } from "../wallet.js";
-import { sendLog } from "../lib/logger.js";
+import { sendLog, warnOnce } from "../lib/logger.js";
 
 export const CRYPTOPAY_NETWORKS = {
     MAINNET: "https://pay.crypt.bot/api",
@@ -229,6 +229,18 @@ export function verifyCryptoPayWebhook(rawBody, signatureHeader, tokenOverride =
  * Xử lý sự kiện invoice_paid (từ Webhook, Nút kiểm tra, hoặc Polling đối soát)
  * Đảm bảo Idempotency tuyệt đối bằng claimPaymentEvent.
  */
+const _cryptoPayEventLocks = new Map();
+
+function withCryptoPayEventLock(key, fn) {
+    const prev = _cryptoPayEventLocks.get(key) || Promise.resolve();
+    const next = prev.then(fn, fn);
+    const tail = next.catch(() => {});
+    _cryptoPayEventLocks.set(key, tail);
+    return next.finally(() => {
+        if (_cryptoPayEventLocks.get(key) === tail) _cryptoPayEventLocks.delete(key);
+    });
+}
+
 export async function processCryptoPayInvoicePaid({
     invoice,
     prisma,
@@ -244,9 +256,30 @@ export async function processCryptoPayInvoicePaid({
         return { success: false, error: `Invoice is not in paid status (${invoice.status})` };
     }
 
-    const cfg = getCryptoPayConfig();
     const invoiceId = String(invoice.invoice_id);
     const eventKey = `CRYPTOPAY:INVOICE:${invoiceId}`;
+
+    return withCryptoPayEventLock(eventKey, () => _processCryptoPayInvoicePaidLocked({
+        invoice,
+        invoiceId,
+        eventKey,
+        prisma,
+        telegram,
+        deliverOrderFn,
+        confirmDepositFn,
+    }));
+}
+
+async function _processCryptoPayInvoicePaidLocked({
+    invoice,
+    invoiceId,
+    eventKey,
+    prisma,
+    telegram = null,
+    deliverOrderFn = null,
+    confirmDepositFn = null,
+}) {
+    const cfg = getCryptoPayConfig();
     const payloadStr = String(invoice.payload || "").trim();
 
     let isOrder = payloadStr.startsWith("order:");
@@ -331,6 +364,10 @@ export async function processCryptoPayInvoicePaid({
             return { success: true, alreadySettled: true, orderId: order.id };
         }
         if (order.status !== "PENDING") {
+            warnOnce(
+                `cryptopay_late_order:${eventKey}`,
+                `⚠️ *CRYPTO BOT THANH TOÁN SAU KHI ĐƠN ĐÃ ${order.status}*\n📦 Đơn: \`${order.id}\`\n💵 Số tiền: ${invoice.amount} ${invoice.asset || "USDT"}\n🧾 Invoice: \`${invoiceId}\``,
+            );
             return { success: false, reason: `Order status is ${order.status}` };
         }
 
@@ -347,10 +384,14 @@ export async function processCryptoPayInvoicePaid({
         }, prisma);
 
         if (!claim.claimed) {
-            if (claim.alreadyClaimed) {
+            if (claim.conflict) {
+                return { success: false, reason: "Already claimed or conflict" };
+            }
+            if (claim.alreadyClaimed && claim.event?.status === "PROCESSED") {
                 return { success: true, duplicate: true, orderId: order.id };
             }
-            return { success: false, reason: "Already claimed or conflict" };
+            // claim.alreadyClaimed nhưng status vẫn "CLAIMED" và order vẫn "PENDING":
+            // lần chạy trước bị ngắt giữa chừng → cho phép đi tiếp vào CAS để cứu đơn.
         }
 
         // Chuyển trạng thái đơn sang PAID (atomic CAS khi adapter hỗ trợ updateMany)
@@ -366,6 +407,7 @@ export async function processCryptoPayInvoicePaid({
                     await completePaymentEvent(eventKey, { status: "PROCESSED" }, prisma).catch(() => {});
                     return { success: true, alreadySettled: true, orderId: order.id };
                 }
+                await releasePaymentEvent(eventKey, { kind: "CRYPTOPAY_ORDER", targetId: order.id }, prisma).catch(() => {});
                 return { success: false, reason: "Order state changed before claim" };
             }
             updated = (await prisma.order.findUnique({ where: { id: order.id }, include: { product: true } }).catch(() => null))
@@ -384,15 +426,25 @@ export async function processCryptoPayInvoicePaid({
 
         // Gọi logic giao hàng tự động
         const deliver = deliverOrderFn || deliverOrder;
-        await deliver({
+        const deliverRes = await deliver({
             prisma,
             telegram,
             order: updated,
         });
+        const afterDeliver = await prisma.order?.findUnique?.({ where: { id: order.id } }).catch(() => null);
+        const canceledAfterDeliver = afterDeliver?.status === "CANCELED" || deliverRes?.deliveryRef === "OUT_OF_STOCK";
+        const pendingManualOrRetry = Boolean(
+            deliverRes?.blocked
+            || afterDeliver?.deliveryWaitReason
+            || afterDeliver?.deliveryError,
+        );
 
-        // Gửi thông báo tới người mua trên Telegram
+        // Gửi thông báo tới người mua trên Telegram (không báo "đã giao" nếu hết hàng/đang chờ xử lý)
         try {
-            if (telegram && (order.chatId || order.odelegramId)) {
+            if (!canceledAfterDeliver && telegram && (order.chatId || order.odelegramId)) {
+                const statusLine = pendingManualOrRetry
+                    ? `⏳ Đã ghi nhận thanh toán — hệ thống đang xử lý giao hàng cho bạn!`
+                    : `✅ Sản phẩm của bạn đã được hệ thống kích hoạt / giao hàng!`;
                 await telegram.sendMessage(
                     Number(order.chatId || order.odelegramId),
                     `🎉 <b>Thanh toán thành công qua Crypto Bot!</b>\n`
@@ -400,7 +452,7 @@ export async function processCryptoPayInvoicePaid({
                     + `📦 Đơn hàng: <b>${escapeHtml(order.product?.name || "Sản phẩm")}</b>\n`
                     + `🆔 Mã đơn: <code>${order.id.slice(-8).toUpperCase()}</code>\n`
                     + `💵 Số tiền đã trả: <b>${invoice.amount} ${invoice.asset || "USDT"}</b>\n\n`
-                    + `✅ Sản phẩm của bạn đã được hệ thống kích hoạt / giao hàng!`,
+                    + statusLine,
                     { parse_mode: "HTML" }
                 );
             }
@@ -444,6 +496,13 @@ export async function processCryptoPayInvoicePaid({
             await completePaymentEvent(eventKey, { status: "PROCESSED" }, prisma).catch(() => {});
             return { success: true, alreadySettled: true, transactionId: tx.id };
         }
+        if (tx.status !== "PENDING") {
+            warnOnce(
+                `cryptopay_late_deposit:${eventKey}`,
+                `⚠️ *CRYPTO BOT NẠP VÍ SAU KHI LỆNH ĐÃ ${tx.status}*\n🧾 Tx: \`${tx.id}\`\n💵 Số tiền: ${invoice.amount} ${invoice.asset || "USDT"}\n🧾 Invoice: \`${invoiceId}\``,
+            );
+            return { success: false, reason: `Deposit status is ${tx.status}` };
+        }
 
         const claim = await claimPaymentEvent(eventKey, {
             kind: "CRYPTOPAY_DEPOSIT",
@@ -457,15 +516,23 @@ export async function processCryptoPayInvoicePaid({
         }, prisma);
 
         if (!claim.claimed) {
-            if (claim.alreadyClaimed) {
+            if (claim.conflict) {
+                return { success: false, reason: "Already claimed or conflict" };
+            }
+            if (claim.alreadyClaimed && claim.event?.status === "PROCESSED") {
                 return { success: true, duplicate: true, transactionId: tx.id };
             }
-            return { success: false, reason: "Already claimed or conflict" };
         }
 
         const confirm = confirmDepositFn || confirmDeposit;
         const confirmResult = await confirm(tx.id, eventKey);
         if (!confirmResult.success) {
+            const freshTx = await prisma.walletTransaction.findUnique({ where: { id: tx.id } }).catch(() => null);
+            if (freshTx?.status === "SUCCESS" && freshTx.paymentRef === eventKey) {
+                await completePaymentEvent(eventKey, { status: "PROCESSED" }, prisma).catch(() => {});
+                return { success: true, alreadySettled: true, transactionId: tx.id };
+            }
+            await releasePaymentEvent(eventKey, { kind: "CRYPTOPAY_DEPOSIT", targetId: tx.id }, prisma).catch(() => {});
             console.error("[cryptopay] confirmDeposit thất bại:", confirmResult.error);
             return { success: false, error: confirmResult.error };
         }
@@ -590,9 +657,12 @@ let cryptopayPollingTimer = null;
  */
 export function startCryptoPayPolling({ prisma, telegram, intervalMs = 20000 }) {
     if (cryptopayPollingTimer) return { stop: () => clearInterval(cryptopayPollingTimer) };
+    let running = false;
+    let bootTimer = null;
 
     const tick = async () => {
-        if (!isCryptoPayConfigured()) return;
+        if (running || !isCryptoPayConfigured()) return;
+        running = true;
         try {
             // Tìm các đơn hàng PENDING có paymentMethod là cryptopay
             const pendingOrders = await prisma.order.findMany({
@@ -601,6 +671,7 @@ export function startCryptoPayPolling({ prisma, telegram, intervalMs = 20000 }) 
                     paymentMethod: "cryptopay",
                     createdAt: { gte: new Date(Date.now() - 60 * 60 * 1000) },
                 },
+                orderBy: { createdAt: "asc" },
                 select: { id: true, paymentRef: true, expiresAt: true },
                 take: 50,
             });
@@ -612,6 +683,7 @@ export function startCryptoPayPolling({ prisma, telegram, intervalMs = 20000 }) 
                     cryptoNetwork: "cryptopay",
                     createdAt: { gte: new Date(Date.now() - 60 * 60 * 1000) },
                 },
+                orderBy: { createdAt: "asc" },
                 select: { id: true, paymentRef: true, expiresAt: true },
                 take: 50,
             });
@@ -644,15 +716,21 @@ export function startCryptoPayPolling({ prisma, telegram, intervalMs = 20000 }) 
             if (!err.message?.includes("Timeout") && !err.message?.includes("fetch failed")) {
                 console.warn("[cryptopay-poller] Poller tick error:", err.message);
             }
+        } finally {
+            running = false;
         }
     };
 
     cryptopayPollingTimer = setInterval(tick, intervalMs);
-    setTimeout(tick, 3000);
+    bootTimer = setTimeout(tick, 3000);
 
     console.log(`🤖 Crypto Pay poller started (${intervalMs}ms)`);
     return {
         stop() {
+            if (bootTimer) {
+                clearTimeout(bootTimer);
+                bootTimer = null;
+            }
             if (cryptopayPollingTimer) {
                 clearInterval(cryptopayPollingTimer);
                 cryptopayPollingTimer = null;

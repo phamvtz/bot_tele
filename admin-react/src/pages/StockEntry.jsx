@@ -1,11 +1,11 @@
-import { useState, useEffect, useRef } from "react";
+import { useState, useRef } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { Archive, X, RefreshCw, Layers, Search, Copy, Check, Package, Plus, Upload, FileText } from "lucide-react";
 import { api } from "../api/endpoints";
 import { formatCurrency } from "../utils/format";
 
 export default function StockEntry() {
-  const [selected, setSelected] = useState(null);
+  const [selectedItem, setSelected] = useState(null);
   const [lines, setLines] = useState("");
   const [stockPage, setStockPage] = useState(1);
   const [showSold, setShowSold] = useState(false);
@@ -22,6 +22,8 @@ export default function StockEntry() {
     queryFn: () => api.products({ limit: 200, status: "all" }),
   });
 
+  const selected = (selectedItem && prodData?.products?.find((p) => p.id === selectedItem.id)) || selectedItem;
+
   const { data: stockData, isLoading: stockLoading } = useQuery({
     queryKey: ["stock-items", selected?.id, stockPage, showSold],
     queryFn: () => api.stockItems({ productId: selected.id, page: stockPage, limit: 50, sold: showSold ? "true" : "false" }),
@@ -32,8 +34,8 @@ export default function StockEntry() {
     mutationFn: () => api.bulkAddStock(selected.id, lines),
     onSuccess: () => {
       setLines("");
-      qc.invalidateQueries(["stock-items", selected.id]);
-      qc.invalidateQueries(["products-stock"]);
+      qc.invalidateQueries({ queryKey: ["stock-items", selected.id] });
+      qc.invalidateQueries({ queryKey: ["products-stock"] });
     },
   });
 
@@ -65,8 +67,8 @@ export default function StockEntry() {
       return { created };
     },
     onSuccess: () => {
-      qc.invalidateQueries(["stock-items", selected.id]);
-      qc.invalidateQueries(["products-stock"]);
+      qc.invalidateQueries({ queryKey: ["stock-items", selected.id] });
+      qc.invalidateQueries({ queryKey: ["products-stock"] });
       if (fileInputRef.current) fileInputRef.current.value = "";
     },
   });
@@ -74,16 +76,16 @@ export default function StockEntry() {
   const delMut = useMutation({
     mutationFn: (id) => api.deleteStockItem(id),
     onSuccess: () => {
-      qc.invalidateQueries(["stock-items", selected.id]);
-      qc.invalidateQueries(["products-stock"]);
+      qc.invalidateQueries({ queryKey: ["stock-items", selected.id] });
+      qc.invalidateQueries({ queryKey: ["products-stock"] });
     },
   });
 
   const clearMut = useMutation({
     mutationFn: () => api.clearUnsoldStock(selected.id),
     onSuccess: () => {
-      qc.invalidateQueries(["stock-items", selected.id]);
-      qc.invalidateQueries(["products-stock"]);
+      qc.invalidateQueries({ queryKey: ["stock-items", selected.id] });
+      qc.invalidateQueries({ queryKey: ["products-stock"] });
     },
   });
 
@@ -106,13 +108,6 @@ export default function StockEntry() {
     : stockItems;
 
   const lineCount = lines.trim().split("\n").filter(Boolean).length;
-
-  useEffect(() => {
-    if (selected && prodData) {
-      const fresh = prodData.products.find((p) => p.id === selected.id);
-      if (fresh) setSelected(fresh);
-    }
-  }, [prodData]);
 
   function selectProduct(p) {
     setSelected(p);
@@ -149,7 +144,7 @@ export default function StockEntry() {
           </p>
         </div>
         <button
-          onClick={() => qc.invalidateQueries(["products-stock"])}
+          onClick={() => qc.invalidateQueries({ queryKey: ["products-stock"] })}
           className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-900/60 border border-slate-800 hover:border-slate-700 text-slate-300 text-xs font-mono transition-all cursor-pointer"
         >
           <RefreshCw size={12} className={prodLoading ? "animate-spin text-indigo-400" : ""} />

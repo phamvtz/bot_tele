@@ -1,4 +1,4 @@
-import { useState, useEffect } from "react";
+import { useState } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "react-router-dom";
 import { Save, RefreshCw, CheckCircle2 } from "lucide-react";
@@ -58,14 +58,11 @@ export default function BotConfig() {
   const f = (key, def = "") => form[key] ?? settings[key] ?? def;
   const set = (key, val) => setForm((p) => ({ ...p, [key]: val }));
 
-  useEffect(() => {
-    if (data) setForm(data.settings || {});
-  }, [data]);
-
   const saveMut = useMutation({
     mutationFn: (d) => api.updateSettings(d),
     onSuccess: () => {
-      qc.invalidateQueries(["settings"]);
+      setForm({});
+      qc.invalidateQueries({ queryKey: ["settings"] });
       setSaved(true);
       setTimeout(() => setSaved(false), 2500);
     },
@@ -80,7 +77,7 @@ export default function BotConfig() {
 
   function saveForm(fields) {
     const patch = {};
-    fields.forEach((k) => { const v = f(k); if (v !== undefined && v !== null && v !== "") patch[k] = v; });
+    fields.forEach((k) => { const v = f(k); if (v !== undefined && v !== null) patch[k] = v; });
     if (Object.keys(patch).length) saveMut.mutate(patch);
   }
 

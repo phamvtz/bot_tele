@@ -95,6 +95,7 @@ function httpPost(urlStr, body, headers = {}) {
 import { processReferralCommission } from "./referral.js";
 import { addSpending } from "./vip.js";
 import { refund } from "./wallet.js";
+import { releaseOrderCoupon } from "./coupon.js";
 import { getOrderNotifyChannel, getSupportChannelUrlSync, isOrderChannelNotifyEnabled } from "./shop-config.js";
 import { getProductDeepLink } from "./telegram-links.js";
 import { formatOrderCode } from "./order-code.js";
@@ -872,15 +873,16 @@ export async function deliverOrder({
     // `skipped` = không thật sự giao gì trong lượt này (đơn gia hạn đã có lượt xử
     // lý trước, đang chờ admin soát). Broadcast nó là khoe một đơn không tồn tại.
     const delivered = result?.deliveryRef !== "OUT_OF_STOCK" && !result?.skipped;
+    const effectivePaidAmount = Number.isFinite(result?.chargedAmount) ? result.chargedAmount : order.finalAmount;
     // Các việc hậu giao hàng chạy song song, không cái nào chặn cái nào — nhưng
     // KHÔNG được thất bại âm thầm: hoa hồng/VIP/thông báo hỏng mà không ai biết thì
     // khách mất hoa hồng, admin không biết có đơn (M4). Log từng cái rớt kèm orderId.
     const postTasks = [
-        order.userId && delivered
-            ? ["processReferralCommission", processReferralCommission(order.userId, order.id, order.finalAmount, { telegram })]
+        order.userId && delivered && effectivePaidAmount > 0
+            ? ["processReferralCommission", processReferralCommission(order.userId, order.id, effectivePaidAmount, { telegram })]
             : null,
-        order.userId && delivered
-            ? ["addSpending", addSpending(order.userId, order.finalAmount)]
+        order.userId && delivered && effectivePaidAmount > 0
+            ? ["addSpending", addSpending(order.userId, effectivePaidAmount)]
             : null,
         product.deliveryMode === "STOCK_LINES"
             ? ["checkStock", checkStock({ telegram }, product.id, { notifyUsers: true })]
@@ -1015,10 +1017,13 @@ async function deliverStockLines({ prisma, telegram, order, product, chatId, lan
                 const refundResult = await refund(String(order.odelegramId || order.chatId), order.finalAmount, order.id, `Hoàn tiền hết hàng — đơn #${orderId}`);
                 if (!refundResult?.success) throw new Error(refundResult?.error || "Refund failed");
             }
-            await prisma.order.updateMany({
+            const canceled = await prisma.order.updateMany({
                 where: { id: order.id, status: "DELIVERING" },
                 data: { status: "CANCELED", deliveryRef: "OUT_OF_STOCK" },
             });
+            if (canceled?.count && order.couponId) {
+                await releaseOrderCoupon(order.id).catch(() => {});
+            }
             await telegram.sendMessage(chatId,
                 isPaidUpfront
                     ? `${iconOf("STATUS_ERROR")} <b>${copy.outOfStock}</b>\n${copy.canceledLine.replace("{orderId}", orderId)}\n${iconOf("STATUS_SUCCESS")} ${copy.refundWalletLine.replace("{amount}", order.finalAmount.toLocaleString())}`
@@ -1028,13 +1033,8 @@ async function deliverStockLines({ prisma, telegram, order, product, chatId, lan
             return { deliveryRef: "OUT_OF_STOCK" };
         }
 
-        // Partial delivery — send what we have + refund missing portion
-        if (isPaidUpfront && refundAmount > 0) {
-            const refundResult = await refund(String(order.odelegramId || order.chatId), refundAmount, order.id, `Hoàn tiền thiếu hàng ${missing}/${requested} — đơn #${orderId}`);
-            if (!refundResult?.success) throw new Error(refundResult?.error || "Partial refund failed");
-        }
-
-        // Build and send partial delivery file
+        // Partial delivery — lưu DELIVERED + deliveryContent trước khi hoàn phần thiếu / gửi tin nhắn
+        // để tránh đảo ngược đơn về PAID làm cấp thêm kho hoặc mất dữ liệu đã gạch isSold.
         const deliveredAt = new Date();
         const dateStr = vnDeliveryTime(deliveredAt);
         let fileContent = `${copy.orderHeading}: ${orderId}\n`;
@@ -1044,13 +1044,30 @@ async function deliverStockLines({ prisma, telegram, order, product, chatId, lan
         fileContent += `\n${copy.accountsSection}\n`;
         claimedItems.forEach((item, i) => { fileContent += `#${i + 1}\n${item.content}\n\n`; });
 
+        const deliveryContent = fileContent;
+        await prisma.order.update({
+            where: { id: order.id },
+            data: { status: "DELIVERED", deliveryRef: `PARTIAL:${claimedItems.map(i => i.id).join(",")}`, deliveryContent },
+        });
+        invalidateStockCache(product.id);
+
+        if (isPaidUpfront && refundAmount > 0) {
+            const refundResult = await refund(String(order.odelegramId || order.chatId), refundAmount, order.id, `Hoàn tiền thiếu hàng ${missing}/${requested} — đơn #${orderId}`);
+            if (!refundResult?.success) {
+                console.error(`[deliver] partial refund failed for order ${order.id}:`, refundResult?.error);
+                sendLog("ERROR", `Hoàn tiền thiếu hàng (${missing}/${requested}) thất bại cho đơn #${orderId} (${order.id}): ${refundResult?.error || "unknown"}`);
+            }
+        }
+
         const partialNote = isPaidUpfront && refundAmount > 0
             ? `\n${iconOf("STATUS_WARNING")} ${copy.partialRefundNote.replace("{delivered}", delivered).replace("{requested}", requested).replace("{amount}", refundAmount.toLocaleString())}`
             : `\n${iconOf("STATUS_WARNING")} ${copy.partialOnlyNote.replace("{delivered}", delivered).replace("{requested}", requested)}`;
 
         let caption = `${iconOf("STATUS_SUCCESS")} <b>${copy.partialSuccess}</b>\n━━━━━━━━━━━━━━━━\n${copy.order}: <code>${orderId}</code>\n${copy.product}: <b>${escapeHtml(product.name)}</b> × ${delivered}\n${iconOf("ORDER_TIME")} ${copy.time}: <b>${escapeHtml(dateStr)}</b>${partialNote}`;
-        if (product.description) caption += `\n\n${iconOf("DELIVERY_DESC")} ${escapeHtml(product.description.slice(0, 200))}`;
-        if (caption.length > 1020) caption = caption.slice(0, 1020) + "…";
+        if (product.description) {
+            const rawDesc = String(product.description).slice(0, 180);
+            caption += `\n\n${iconOf("DELIVERY_DESC")} ${escapeHtml(rawDesc)}`;
+        }
 
         const kb = channelButton();
         const filename = `ORD${orderId}_PARTIAL.txt`;
@@ -1062,14 +1079,10 @@ async function deliverStockLines({ prisma, telegram, order, product, chatId, lan
             headerNote: ` (${delivered}/${requested})`,
             lang,
             deliveredAt,
-        }, kb);
-
-        const deliveryContent = fileContent;
-        await prisma.order.update({
-            where: { id: order.id },
-            data: { status: "DELIVERED", deliveryRef: `PARTIAL:${claimedItems.map(i => i.id).join(",")}`, deliveryContent },
+        }, kb).catch((err) => {
+            console.warn(`[deliver] partial sendAccountMessages failed for ${order.id}:`, err.message);
         });
-        invalidateStockCache(product.id);
+
         sendSupplementalDocument(
             telegram,
             chatId,
@@ -1077,51 +1090,50 @@ async function deliverStockLines({ prisma, telegram, order, product, chatId, lan
             { caption, parse_mode: "HTML", ...(kb ? { reply_markup: kb } : {}) },
             order.id
         );
-        return { deliveryRef: `PARTIAL:${delivered}/${requested}` };
+        return { deliveryRef: `PARTIAL:${delivered}/${requested}`, chargedAmount: deliveredCharge };
     }
 
-    // Step 1: Find candidates
-    const existingItems = await prisma.stockItem.findMany({
-        where: { productId: product.id, orderId: order.id },
-        orderBy: { createdAt: "asc" },
-    });
-    const missingQuantity = Math.max(0, order.quantity - existingItems.length);
-    const candidates = await prisma.stockItem.findMany({
-        where: { productId: product.id, isSold: false },
-        take: missingQuantity,
-        orderBy: { createdAt: "asc" },
-    });
-
-    const candidateIds = candidates.map((c) => c.id);
-
-    // Step 2: Atomic claim — only marks items that are STILL isSold: false
-    if (candidateIds.length) {
-        await prisma.stockItem.updateMany({
-            where: { id: { in: candidateIds }, isSold: false },
-            data: { isSold: true, soldAt: new Date(), orderId: order.id },
-        });
-        // Tồn kho vừa giảm → xóa cache đếm để danh sách hiện số đúng ngay.
-        invalidateStockCache(product.id);
-    }
-
-    if (existingItems.length + candidateIds.length < order.quantity) {
-        // Race condition or partial stock — fetch what we actually claimed
-        const claimedItems = await prisma.stockItem.findMany({
+    // Step 1 & 2: Retry loop chống đụng độ FIFO khi nhiều khách mua cùng lúc.
+    // Trước đây chỉ lấy `oldest N` đúng 1 lần: 2 khách mua cùng lúc tranh nhau 1 dòng đầu
+    // khiến người thua bị hủy đơn OUT_OF_STOCK dù kho vẫn còn hàng phía sau.
+    let items = [];
+    const MAX_STOCK_CLAIM_ATTEMPTS = 5;
+    for (let attempt = 0; attempt < MAX_STOCK_CLAIM_ATTEMPTS; attempt++) {
+        items = await prisma.stockItem.findMany({
             where: { productId: product.id, orderId: order.id },
             orderBy: { createdAt: "asc" },
         });
-        return handlePartialOrOutOfStock(claimedItems, order.quantity);
+        const missingQuantity = Math.max(0, order.quantity - items.length);
+        if (missingQuantity === 0) break;
+
+        const candidates = await prisma.stockItem.findMany({
+            where: { productId: product.id, isSold: false },
+            take: missingQuantity,
+            orderBy: { createdAt: "asc" },
+        });
+        if (!candidates.length) break;
+
+        const candidateIds = candidates.map((c) => c.id);
+        const claimed = await prisma.stockItem.updateMany({
+            where: { id: { in: candidateIds }, isSold: false },
+            data: { isSold: true, soldAt: new Date(), orderId: order.id },
+        });
+        invalidateStockCache(product.id);
+
+        if ((claimed?.count || 0) >= missingQuantity) {
+            items = await prisma.stockItem.findMany({
+                where: { productId: product.id, orderId: order.id },
+                take: order.quantity,
+                orderBy: { createdAt: "asc" },
+            });
+            break;
+        }
     }
 
-    // Step 3: Fetch the claimed items in order (for delivery content)
-    const items = await prisma.stockItem.findMany({
-        where: { productId: product.id, orderId: order.id },
-        take: order.quantity,
-        orderBy: { createdAt: "asc" },
-    });
     if (items.length < order.quantity) {
         return handlePartialOrOutOfStock(items, order.quantity);
     }
+    items = items.slice(0, order.quantity);
     const deliveredAt = new Date();
     const dateStr = vnDeliveryTime(deliveredAt);
     let fileContent = "";
@@ -1357,6 +1369,9 @@ async function deliverApiKey({ prisma, telegram, order, chatId, lang = "vi" }) {
                     cancelReason: `apikey_fail:${code}`,
                 },
             });
+            if (order.couponId) {
+                await releaseOrderCoupon(order.id).catch(() => {});
+            }
             await telegram.sendMessage(
                 chatId,
                 `${iconOf("STATUS_WARNING")} <b>Không tạo được API key</b>\n━━━━━━━━━━━━━━━━\n`
@@ -1618,6 +1633,9 @@ async function deliverApiKeyRenewal({ prisma, telegram, order, chatId, lang, ren
                     cancelReason: `apikey_renew_fail:${reason}`,
                 },
             });
+            if (order.couponId) {
+                await releaseOrderCoupon(order.id).catch(() => {});
+            }
             await telegram.sendMessage(
                 chatId,
                 `${iconOf("STATUS_WARNING")} <b>Không gia hạn được key</b>\n${"━".repeat(16)}\n`
@@ -2118,6 +2136,9 @@ async function deliverApiCall({
                                 providerBalanceAtFailure: null,
                             },
                         });
+                        if (order.couponId) {
+                            await releaseOrderCoupon(order.id).catch(() => {});
+                        }
                         await telegram.sendMessage(chatId,
                             `${iconOf("OUT_OF_STOCK_SAD")} <b>Hết hàng</b>\n\nSản phẩm <b>${escapeHtml(product.name)}</b> hiện đã hết hàng tại nhà cung cấp.\n\n` +
                             (refundable

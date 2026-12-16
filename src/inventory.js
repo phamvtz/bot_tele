@@ -78,12 +78,13 @@ export async function checkStock(bot, productId, { notifyUsers = false } = {}) {
         // Dynamic import: category.js đã import inventory.js, tránh vòng lặp import.
         import("./category.js").then(m => m.invalidateCategoryCache()).catch(() => {});
 
+        const safeName = String(product.name || "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
         // Notify all admins in parallel
         await Promise.allSettled(
             ADMIN_IDS.map(id => bot.telegram.sendMessage(
                 id,
-                `${iconOf("OUT_OF_STOCK")} *Hết hàng!*\n\n${iconOf("ORDER_PRODUCT")} ${product.name} đã được tự động tắt.`,
-                { parse_mode: "Markdown" }
+                `${iconOf("OUT_OF_STOCK")} <b>Hết hàng!</b>\n\n${iconOf("ORDER_PRODUCT")} ${safeName} đã được tự động tắt.`,
+                { parse_mode: "HTML" }
             ))
         );
         return;
@@ -91,11 +92,12 @@ export async function checkStock(bot, productId, { notifyUsers = false } = {}) {
 
     // Low stock alert
     if (stockCount > 0 && stockCount <= product.stockAlertAt) {
+        const safeName = String(product.name || "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
         await Promise.allSettled(
             ADMIN_IDS.map(id => bot.telegram.sendMessage(
                 id,
-                `${iconOf("STATUS_WARNING")} *Cảnh báo tồn kho thấp*\n\n${iconOf("ORDER_PRODUCT")} ${product.name}: còn ${stockCount} sản phẩm`,
-                { parse_mode: "Markdown" }
+                `${iconOf("STATUS_WARNING")} <b>Cảnh báo tồn kho thấp</b>\n\n${iconOf("ORDER_PRODUCT")} ${safeName}: còn ${stockCount} sản phẩm`,
+                { parse_mode: "HTML" }
             ))
         );
     }
@@ -172,11 +174,16 @@ export async function checkAllStock(bot) {
 export async function autoEnableOnStock(productId) {
     const product = await prisma.product.findUnique({ where: { id: productId } });
     if (!product || product.isActive) return;
-    if (!product.autoHideWhenEmpty && product.autoDisableAt !== 0) return;
+    // Chỉ tự bật lại khi SP có bật chế độ tự ẩn khi hết hàng (hoặc ngưỡng autoDisableAt > 0),
+    // tránh tự bật nhầm sản phẩm Admin chủ động tắt tay (mặc định autoDisableAt = 0).
+    const disableThreshold = Number(product.autoDisableAt) || 0;
+    if (!product.autoHideWhenEmpty && !(disableThreshold > 0)) return;
 
     const stockCount = await prisma.stockItem.count({ where: { productId, isSold: false } });
-    if (stockCount > 0) {
+    if (stockCount > disableThreshold) {
         await prisma.product.update({ where: { id: productId }, data: { isActive: true } });
+        invalidateStockCache(productId);
+        import("./category.js").then((m) => m.invalidateCategoryCache()).catch(() => {});
         resetLowStockUserNotified(productId, stockCount).catch(() => {});
     }
 }

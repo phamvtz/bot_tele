@@ -1,4 +1,4 @@
-import { useState, useEffect } from "react";
+import { useState, useMemo } from "react";
 import { Link } from "react-router-dom";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import {
@@ -47,7 +47,7 @@ const MILESTONE_STEPS = [25, 50, 75, 90];
 export default function Key1b() {
   const qc = useQueryClient();
   const [search, setSearch] = useState("");
-  const [form, setForm] = useState(null);
+  const [edits, setEdits] = useState({});
   const [newKeyInput, setNewKeyInput] = useState("");
   const [copiedId, setCopiedId] = useState("");
   const [copiedAllIps, setCopiedAllIps] = useState(false);
@@ -69,10 +69,10 @@ export default function Key1b() {
   const stats = data?.stats || {};
   const redemptions = data?.redemptions || [];
 
-  useEffect(() => {
-    if (!data?.config) return;
+  const baseForm = useMemo(() => {
+    if (!data?.config) return null;
     const c = data.config;
-    setForm({
+    return {
       key1bEnabled: Boolean(c.key1bEnabled),
       key1bDisplayName: c.key1bDisplayName || "Key 1.5B",
       key1bCost: String(c.key1bCost ?? 1),
@@ -83,15 +83,17 @@ export default function Key1b() {
       key1bMilestoneBroadcastUsers: Boolean(c.key1bMilestoneBroadcastUsers),
       key1bMilestoneChannelEnabled: c.key1bMilestoneChannelEnabled !== false,
       key1bMilestoneChannelId: c.key1bMilestoneChannelId || "",
-    });
+    };
   }, [data?.config]);
 
-  const setF = (k, v) => setForm((p) => ({ ...(p || {}), [k]: v }));
+  const form = baseForm ? { ...baseForm, ...edits } : null;
+  const setF = (k, v) => setEdits((p) => ({ ...p, [k]: v }));
 
   const saveMut = useMutation({
     mutationFn: (payload) => api.updateKey1bConfig(payload),
     onSuccess: () => {
       setNewKeyInput("");
+      setEdits({});
       qc.invalidateQueries({ queryKey: ["key1b-status"] });
     },
   });

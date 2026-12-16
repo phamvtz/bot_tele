@@ -58,7 +58,7 @@ export default function SellerApi() {
         role: newRole,
       }),
     onSuccess: (res) => {
-      qc.invalidateQueries(["seller-keys"]);
+      qc.invalidateQueries({ queryKey: ["seller-keys"] });
       setNewKey(res.key);
       setNewName("");
       setNewTelegramId("");
@@ -69,19 +69,19 @@ export default function SellerApi() {
     mutationFn: ({ id, name, telegramId, role, maxKeysPerDay, maxTokensPerDay }) =>
       api.updateSellerKey(id, { name, telegramId, role, maxKeysPerDay, maxTokensPerDay }),
     onSuccess: () => {
-      qc.invalidateQueries(["seller-keys"]);
+      qc.invalidateQueries({ queryKey: ["seller-keys"] });
       setEditingKey(null);
     },
   });
 
   const deleteMut = useMutation({
     mutationFn: (id) => api.deleteSellerKey(id),
-    onSuccess: () => qc.invalidateQueries(["seller-keys"]),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ["seller-keys"] }),
   });
 
   const toggleMut = useMutation({
     mutationFn: (id) => api.toggleSellerKey(id),
-    onSuccess: () => qc.invalidateQueries(["seller-keys"]),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ["seller-keys"] }),
   });
 
   function copyText(text, id) {

@@ -103,7 +103,7 @@ export default function Settings() {
   const saveMut = useMutation({
     mutationFn: api.updateSettings,
     onSuccess: () => {
-      qc.invalidateQueries(["settings"]);
+      qc.invalidateQueries({ queryKey: ["settings"] });
       setSaved(true);
       setTimeout(() => setSaved(false), 2500);
     },

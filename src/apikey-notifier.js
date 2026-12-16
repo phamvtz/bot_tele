@@ -19,6 +19,8 @@ import { keyLifecycle, nextNotifyStage, toDisplayTokens, STAGE_LOW, STAGE_CRITIC
 
 const DEFAULT_INTERVAL_MS = 30 * 60_000;
 const DEFAULT_BATCH = 200;
+const DEFAULT_PAGE_SIZE = 500;
+const DEFAULT_MAX_SCAN = 5000;
 /** Key hết hạn quá lâu thì thôi, đừng đào mộ nhắc khách nữa. */
 const MAX_DEAD_AGE_MS = 30 * 86_400_000;
 /**
@@ -115,11 +117,33 @@ export async function runApiKeyNotifierOnce({
     // THIẾU field còn `$ne` thì có. Key cấp trước khi thêm field (và mọi key mới
     // nếu ai quên cập nhật DEFAULTS trong lib/prisma.js) sẽ không có notifyStage —
     // với `lt` thì truy vấn trả 0 dòng và cả tính năng nhắc chết lặng lẽ.
-    const rows = await prisma.issuedApiKey.findMany({
-        where: { externalId: { not: null }, notifyStage: { not: STAGE_DEAD } },
-        orderBy: { createdAt: "desc" },
-        take: Math.max(1, Number(batchSize) || DEFAULT_BATCH),
-    }).catch(() => []);
+    // Quét phân trang CŨ NHẤT TRƯỚC để 200 key mới nhất đang khoẻ không bỏ đói các key cũ sắp hết hạn.
+    // Giữ seenIds để tương thích với mock DB trong unit test không cài skip/take.
+    const customCap = Number(batchSize) && Number(batchSize) !== DEFAULT_BATCH
+        ? Math.max(1, Number(batchSize))
+        : DEFAULT_MAX_SCAN;
+    const pageSize = Math.min(DEFAULT_PAGE_SIZE, customCap);
+    const rows = [];
+    const seenIds = new Set();
+    for (let skip = 0; rows.length < customCap; skip += pageSize) {
+        const take = Math.min(pageSize, customCap - rows.length);
+        const page = await prisma.issuedApiKey.findMany({
+            where: { externalId: { not: null }, notifyStage: { not: STAGE_DEAD } },
+            orderBy: { createdAt: "asc" },
+            skip,
+            take,
+        }).catch(() => []);
+        if (!Array.isArray(page) || !page.length) break;
+        let added = 0;
+        for (const r of page) {
+            const rid = String(r.id ?? r.externalId ?? "");
+            if (rid && seenIds.has(rid)) continue;
+            if (rid) seenIds.add(rid);
+            rows.push(r);
+            added += 1;
+        }
+        if (added === 0 || page.length < take) break;
+    }
     if (!rows.length) return result;
 
     // Ngôn ngữ + trạng thái chặn của chủ key, lấy MỘT lượt cho cả lô (IssuedApiKey
@@ -135,11 +159,26 @@ export async function runApiKeyNotifierOnce({
     // quá nửa số key không thấy đâu thì gần như chắc chắn là phía đọc hỏng chứ
     // không phải admin vừa xoá hàng trăm key — ví dụ `GET /keys` phân trang mà chỉ
     // đọc trang đầu. Gặp ca đó thì KHÔNG đóng key nào, chỉ kêu to lên.
-    const missing = rows.filter((r) => !statuses.get(r.externalId)).length;
-    const massMissing = rows.length > 5 && missing > rows.length / 2;
+    const getRowStatus = (r) => {
+        const byProfile = statuses._byProfile;
+        if (byProfile instanceof Map && r.profileId != null) {
+            const pMap = byProfile.get(Number(r.profileId));
+            if (pMap instanceof Map) return pMap.get(String(r.externalId)) ?? pMap.get(r.externalId);
+        }
+        return statuses.get(r.externalId) ?? statuses.get(String(r.externalId));
+    };
+    const isRowProfileFailed = (r) => (
+        r.profileId != null
+        && statuses._failedProfiles instanceof Set
+        && statuses._failedProfiles.has(Number(r.profileId))
+    );
+
+    const verifiableRows = rows.filter((r) => !isRowProfileFailed(r));
+    const missing = verifiableRows.filter((r) => !getRowStatus(r)).length;
+    const massMissing = verifiableRows.length > 5 && missing > verifiableRows.length / 2;
     if (massMissing) {
         console.error(
-            `[apikey-notifier] ${missing}/${rows.length} key không có trong danh sách provider `
+            `[apikey-notifier] ${missing}/${verifiableRows.length} key không có trong danh sách provider `
             + `(provider trả ${statuses.size}). Bỏ qua bước đóng hồ sơ — nghi đọc thiếu, không phải key bị xoá.`,
         );
     }
@@ -159,7 +198,7 @@ export async function runApiKeyNotifierOnce({
 
     // Key gấp nhất lên trước, để người có nhiều key được nhắc về cái nguy nhất.
     const urgency = (row) => {
-        const s = statuses.get(row.externalId);
+        const s = getRowStatus(row);
         if (!s) return -1;
         return keyLifecycle({ ...s, expiresAt: s.expiresAt ?? row.expiresAt ?? null }, now, thresholds).stage;
     };
@@ -167,7 +206,11 @@ export async function runApiKeyNotifierOnce({
 
     for (const row of rows) {
         result.scanned += 1;
-        const st = statuses.get(row.externalId);
+        if (isRowProfileFailed(row)) {
+            result.skipped += 1;
+            continue;
+        }
+        const st = getRowStatus(row);
         // Không có trong danh sách provider = key đã bị xoá bên đó. Đánh dấu đã
         // nhắc hết để vòng sau không quét lại mãi, nhưng KHÔNG nhắn gì — khách
         // không làm gì sai, và cũng chẳng gia hạn được nữa.
@@ -239,10 +282,18 @@ export async function runApiKeyNotifierOnce({
             result.notified += 1;
             notifiedNow.add(uid);
         } catch (err) {
-            // Khách chặn bot / xoá tài khoản → KHÔNG nhả mốc: nhắc lại cũng thế.
             result.failed += 1;
-            if (err?.code === 403) {
+            const isPermanentRecipientBlock = err?.code === 403
+                || /bot was blocked|user is deactivated|chat not found/i.test(String(err?.message || ""));
+            if (isPermanentRecipientBlock) {
+                // Khách chặn bot / xoá tài khoản → KHÔNG nhả mốc: nhắc lại cũng thế.
                 await prisma.user.update({ where: { telegramId: String(row.telegramId) }, data: { isBlocked: true } }).catch(() => {});
+            } else {
+                // Lỗi mạng / 429 tạm thời phía Telegram → trả lại mốc cũ để vòng sau gửi bù.
+                await prisma.issuedApiKey.updateMany({
+                    where: { id: row.id, notifyStage: stage },
+                    data: { notifyStage: current, notifyAt: row.notifyAt ?? null },
+                }).catch(() => {});
             }
         }
         // Giãn nhịp: broadcast của repo dùng 50ms, giữ nguyên cho khớp rate limit.

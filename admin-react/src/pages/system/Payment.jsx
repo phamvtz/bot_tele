@@ -1,4 +1,4 @@
-import { useState, useEffect } from "react";
+import { useState } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { createPortal } from "react-dom";
 import { DollarSign, TrendingUp, Clock, CheckCircle2, QrCode, Landmark, Zap, RefreshCw, Pencil, Save, ExternalLink, AlertCircle, ShieldCheck, X } from "lucide-react";
@@ -121,21 +121,20 @@ export default function Payment() {
   const { data: settingsData } = useQuery({ queryKey: ["settings"], queryFn: api.settings });
   const settings = settingsData?.settings || {};
 
-  useEffect(() => {
-    if (settingsData) {
-      const bankName = settings.SHOP_BANK_NAME || "";
-      const code = BANK_OPTIONS.find((b) => b.name === bankName || bankName.toUpperCase().includes(b.code))?.code || "";
-      setForm({
-        bankCode: code || settings.BANK_CODE || "",
-        bankAccount: settings.SHOP_BANK_ACCOUNT || "",
-        bankOwner: settings.SHOP_BANK_ACCOUNT_NAME || "",
-      });
-    }
-  }, [settingsData]);
+  function openBankEdit() {
+    const bankName = settings.SHOP_BANK_NAME || "";
+    const code = BANK_OPTIONS.find((b) => b.name === bankName || bankName.toUpperCase().includes(b.code))?.code || "";
+    setForm({
+      bankCode: code || settings.BANK_CODE || "",
+      bankAccount: settings.SHOP_BANK_ACCOUNT || "",
+      bankOwner: settings.SHOP_BANK_ACCOUNT_NAME || "",
+    });
+    setEditOpen(true);
+  }
 
   const saveMut = useMutation({
     mutationFn: (data) => api.updateSettings(data),
-    onSuccess: () => { qc.invalidateQueries(["settings"]); setEditOpen(false); },
+    onSuccess: () => { qc.invalidateQueries({ queryKey: ["settings"] }); setEditOpen(false); },
   });
 
   function handleSave() {
@@ -236,7 +235,7 @@ export default function Payment() {
                 {bankConfigured ? "ĐÃ CẤU HÌNH" : "CHƯA CẤU HÌNH"}
               </span>
               <button
-                onClick={() => setEditOpen(true)}
+                onClick={openBankEdit}
                 className="flex items-center gap-1 px-2.5 py-1 bg-slate-900 border border-slate-800 rounded-md text-xs font-mono text-slate-300 hover:text-white hover:bg-slate-800 transition-colors cursor-pointer"
               >
                 <Pencil size={11} />
@@ -265,7 +264,7 @@ export default function Payment() {
               <QrCode size={28} className="text-slate-600 mx-auto" />
               <p className="text-xs font-mono text-slate-500">Chưa cấu hình thông tin tài khoản ngân hàng</p>
               <button
-                onClick={() => setEditOpen(true)}
+                onClick={openBankEdit}
                 className="px-3.5 py-1.5 bg-indigo-600 hover:bg-indigo-500 text-white rounded-md text-xs font-mono font-medium transition-colors cursor-pointer"
               >
                 CẤU HÌNH NGAY

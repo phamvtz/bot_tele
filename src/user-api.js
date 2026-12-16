@@ -11,10 +11,10 @@ import { filterProductsByVisibleCategories, isProductHiddenByCategory } from "./
 import { getUsdVndRate } from "./payment/crypto.js";
 import { isUsdCurrency, toVndAmount } from "./money-display.js";
 import { secretEquals } from "./lib/secret-compare.js";
-import { getProfiles, getProfileConfig, createApiKey } from "./gpt2api.js";
+import { getProfiles, getProfileConfig, createApiKey, isSafeApiKeyCreateFailure } from "./gpt2api.js";
 import {
     parseTokenAmount, parseRpmAmount, parseDaysAmount, parseTpmAmount,
-    priceUsdForKey, MIN_KEY_RPM, MAX_KEY_RPM, MIN_KEY_DAYS, MAX_KEY_DAYS, DEFAULT_KEY_TPM,
+    priceUsdForKey, MIN_BUY_TOKENS, MIN_KEY_RPM, MAX_KEY_RPM, MIN_KEY_DAYS, MAX_KEY_DAYS, MIN_KEY_TPM, MAX_KEY_TPM, DEFAULT_KEY_TPM,
 } from "./apikey-pricing.js";
 import { saveIssuedKey, listIssuedKeys, KeySource } from "./apikey-store.js";
 import { maskApiKey } from "./lib/mask-secret.js";
@@ -64,6 +64,45 @@ export function verifyUserApiKey(key) {
     return { ok: true, telegramId: parsed.telegramId };
 }
 
+// Cache 10s danh sách seller_api_keys để chặn key đã bị Admin tắt và kiểm tra quyền gửi notify sang người khác.
+let _sellerKeysCache = { at: 0, list: [] };
+async function loadCachedSellerKeys() {
+    if (Date.now() - _sellerKeysCache.at < 10_000) return _sellerKeysCache.list;
+    try {
+        const row = await prisma.setting?.findUnique?.({ where: { key: "seller_api_keys" } });
+        const parsed = row?.value ? JSON.parse(row.value) : [];
+        const list = Array.isArray(parsed) ? parsed : [];
+        _sellerKeysCache = { at: Date.now(), list };
+        return list;
+    } catch {
+        return [];
+    }
+}
+
+function escapeHtmlAttr(str = "") {
+    return String(str)
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;")
+        .replace(/'/g, "&#39;");
+}
+
+async function resolveStrictRequestedProfileId(rawProfileId) {
+    if (rawProfileId === undefined || rawProfileId === null || rawProfileId === "") {
+        return { ok: true, profileId: null };
+    }
+    const n = Number(rawProfileId);
+    if (!Number.isInteger(n) || n < 1) {
+        return { ok: false, error: "profileId không hợp lệ" };
+    }
+    const profiles = await getProfiles({ onlyEnabled: false }).catch(() => []);
+    if (Array.isArray(profiles) && profiles.length > 0 && !profiles.some((p) => Number(p.profileId) === n)) {
+        return { ok: false, error: `Server profileId=${n} không tồn tại` };
+    }
+    return { ok: true, profileId: n };
+}
+
 // ─── Auth middleware ──────────────────────────────────────────────────────────
 async function userAuth(req, res, next) {
     try {
@@ -77,6 +116,14 @@ async function userAuth(req, res, next) {
             return res.status(401).json({ error: msg });
         }
 
+        const sellerKeys = await loadCachedSellerKeys();
+        const linkedSeller = sellerKeys.find(
+            (k) => secretEquals(k?.key || "", String(key || "")) || (k?.telegramId && String(k.telegramId) === String(checked.telegramId)),
+        );
+        if (linkedSeller && linkedSeller.active === false) {
+            return res.status(401).json({ error: "API key của bạn đã bị tạm khóa bởi quản trị viên" });
+        }
+
         const found = await prisma.user.findUnique({
             where: { telegramId: checked.telegramId },
             select: { id: true, telegramId: true, firstName: true, vipLevel: true, isBanned: true },
@@ -84,6 +131,7 @@ async function userAuth(req, res, next) {
         if (!found) return res.status(401).json({ error: "Tài khoản không tồn tại trên hệ thống" });
         if (found.isBanned === true) return res.status(403).json({ error: "Tài khoản của bạn đã bị khóa bởi quản trị viên" });
         req.apiUser = found;
+        req.linkedSellerKey = linkedSeller || null;
         next();
     } catch (error) {
         if (/USER_API_SECRET/.test(error.message)) {
@@ -126,7 +174,9 @@ async function getOrCreateApiKeyProduct() {
 
 /** GET /api/user/docs — trang tài liệu API */
 router.get("/docs", (req, res) => {
-    const base = `${req.protocol}://${req.get("host")}/api/user`;
+    const safeHost = String(req.get("host") || "localhost").replace(/[^A-Za-z0-9.:[\]-]/g, "");
+    const safeProto = req.protocol === "https" ? "https" : "http";
+    const base = escapeHtmlAttr(`${safeProto}://${safeHost || "localhost"}/api/user`);
     res.type("html").send(`<!doctype html>
 <html lang="vi"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -311,17 +361,18 @@ router.get("/profiles", userAuth, handleGetProfiles);
 const handleQuote = async (req, res) => {
     try {
         const b = req.body || {};
-        const profileId = (b.profileId === undefined || b.profileId === null || b.profileId === "")
-            ? null : (Math.floor(Number(b.profileId)) || null);
+        const profCheck = await resolveStrictRequestedProfileId(b.profileId);
+        if (!profCheck.ok) return res.status(400).json({ error: profCheck.error });
+        const { profileId } = profCheck;
 
         const cfg = await getProfileConfig(profileId);
         if (!cfg.configured) return res.status(400).json({ error: "Shop chưa cấu hình GPT2API" });
 
-        const parsedTokens = parseTokenAmount(b.tokens ?? b.quotaTokens, { min: 1, max: Number(cfg.maxBuyTokens) || undefined });
+        const parsedTokens = parseTokenAmount(b.tokens ?? b.quotaTokens, { min: MIN_BUY_TOKENS, max: Number(cfg.maxBuyTokens) || undefined });
         if (!parsedTokens.ok) {
             return res.status(400).json({
                 error: `tokens không hợp lệ (${parsedTokens.error})`,
-                min: parsedTokens.min ?? 1,
+                min: parsedTokens.min ?? MIN_BUY_TOKENS,
                 max: parsedTokens.max ?? null,
             });
         }
@@ -388,58 +439,83 @@ router.post("/quote", userAuth, handleQuote);
  * Tạo API Key GPT2API và tự động trừ vào số dư ví của tài khoản
  * Body: { tokens, rpm?, validDays?, tpm?, profileId?, name?, clientRef?, targetTelegramId?, notify? }
  */
-const handleCreateApiKey = async (req, res) => {
+const _userCreateLocks = new Map();
+function withUserCreateLock(userKey, fn) {
+    const key = String(userKey || "anon");
+    const prev = _userCreateLocks.get(key) || Promise.resolve();
+    const next = prev.then(fn, fn);
+    const tail = next.catch(() => {});
+    _userCreateLocks.set(key, tail);
+    return next.finally(() => {
+        if (_userCreateLocks.get(key) === tail) _userCreateLocks.delete(key);
+    });
+}
+
+const handleCreateApiKey = async (req, res) => withUserCreateLock(req.apiUser?.telegramId, async () => {
     let order = null;
     let priceVnd = 0;
+    let walletDebited = false;
+    let providerTouched = false;
+    let mintedResult = null;
+    let mintedMeta = null;
     try {
         const b = req.body || {};
-        const profileId = (b.profileId === undefined || b.profileId === null || b.profileId === "")
-            ? null : (Math.floor(Number(b.profileId)) || null);
+        const profCheck = await resolveStrictRequestedProfileId(b.profileId);
+        if (!profCheck.ok) return res.status(400).json({ error: profCheck.error });
+        const { profileId } = profCheck;
 
         const clientRef = b.clientRef == null ? "" : String(b.clientRef).trim();
         if (clientRef.length > 100) {
             return res.status(400).json({ error: "clientRef tối đa 100 ký tự" });
         }
 
-        // Idempotency: nếu client gửi clientRef, kiểm tra đơn cũ đã hoàn tất chưa
+        // Idempotency: nếu client gửi clientRef, kiểm tra đơn cũ đã hoàn tất hoặc đang xử lý chưa
         if (clientRef) {
             const existingOrder = await prisma.order.findFirst({
                 where: {
                     odelegramId: req.apiUser.telegramId,
                     source: "api",
                     oderId: clientRef,
-                    status: "DELIVERED",
+                    status: { in: ["PENDING", "PAID", "DELIVERING", "DELIVERED"] },
                 },
+                orderBy: { createdAt: "desc" },
             });
-            if (existingOrder && existingOrder.deliveryContent) {
-                try {
-                    const deliveredData = JSON.parse(existingOrder.deliveryContent);
-                    return res.status(200).json({
-                        ok: true,
-                        duplicate: true,
-                        orderId: existingOrder.id,
-                        shortId: existingOrder.id.slice(-8).toUpperCase(),
-                        key: deliveredData.key,
-                        quotaTokens: deliveredData.quotaTokens,
-                        rpm: deliveredData.rpm,
-                        validDays: deliveredData.validDays,
-                        expiresAt: deliveredData.expiresAt,
-                        priceUsd: existingOrder.displayFinalUsd,
-                        priceVnd: existingOrder.finalAmount,
-                        note: "clientRef này đã được tạo thành công trước đó.",
-                    });
-                } catch {}
+            if (existingOrder) {
+                if (existingOrder.status === "DELIVERED" && existingOrder.deliveryContent) {
+                    try {
+                        const deliveredData = JSON.parse(existingOrder.deliveryContent);
+                        return res.status(200).json({
+                            ok: true,
+                            duplicate: true,
+                            orderId: existingOrder.id,
+                            shortId: existingOrder.id.slice(-8).toUpperCase(),
+                            key: deliveredData.key,
+                            quotaTokens: deliveredData.quotaTokens,
+                            rpm: deliveredData.rpm,
+                            validDays: deliveredData.validDays,
+                            expiresAt: deliveredData.expiresAt,
+                            priceUsd: existingOrder.displayFinalUsd,
+                            priceVnd: existingOrder.finalAmount,
+                            note: "clientRef này đã được tạo thành công trước đó.",
+                        });
+                    } catch {}
+                }
+                return res.status(409).json({
+                    error: "clientRef này đang được xử lý hoặc đang chờ đối soát, vui lòng không gửi lại để tránh trùng đơn.",
+                    orderId: existingOrder.id,
+                    status: existingOrder.status,
+                });
             }
         }
 
         const cfg = await getProfileConfig(profileId);
         if (!cfg.configured) return res.status(400).json({ error: "Shop chưa cấu hình GPT2API" });
 
-        const parsedTokens = parseTokenAmount(b.tokens ?? b.quotaTokens, { min: 1, max: Number(cfg.maxBuyTokens) || undefined });
+        const parsedTokens = parseTokenAmount(b.tokens ?? b.quotaTokens, { min: MIN_BUY_TOKENS, max: Number(cfg.maxBuyTokens) || undefined });
         if (!parsedTokens.ok) {
             return res.status(400).json({
                 error: `tokens không hợp lệ (${parsedTokens.error})`,
-                min: parsedTokens.min ?? 1,
+                min: parsedTokens.min ?? MIN_BUY_TOKENS,
                 max: parsedTokens.max ?? null,
             });
         }
@@ -494,8 +570,16 @@ const handleCreateApiKey = async (req, res) => {
             });
         }
 
-        const targetTelegramId = b.targetTelegramId ? String(b.targetTelegramId).trim() : req.apiUser.telegramId;
-        const notify = b.notify === true;
+        const rawTargetTg = b.targetTelegramId ? String(b.targetTelegramId).trim() : "";
+        if (rawTargetTg && !/^\d{3,20}$/.test(rawTargetTg)) {
+            return res.status(400).json({ error: "targetTelegramId không hợp lệ" });
+        }
+        const canTargetOthers = req.linkedSellerKey?.role === "SUPPLIER"
+            || (Array.isArray(req.linkedSellerKey?.scopes) && req.linkedSellerKey.scopes.includes("stock"));
+        const targetTelegramId = (rawTargetTg && (rawTargetTg === String(req.apiUser.telegramId) || canTargetOthers))
+            ? rawTargetTg
+            : req.apiUser.telegramId;
+        const notify = b.notify === true && (targetTelegramId === String(req.apiUser.telegramId) || canTargetOthers);
 
         const product = await getOrCreateApiKeyProduct();
 
@@ -530,12 +614,15 @@ const handleCreateApiKey = async (req, res) => {
         );
 
         if (!purchase.success) {
-            await prisma.order.update({ where: { id: order.id }, data: { status: "CANCELED" } });
+            await prisma.order.update({ where: { id: order.id }, data: { status: "CANCELED" } }).catch(() => {});
             return res.status(400).json({ error: purchase.error });
         }
+        walletDebited = true;
+        await promoteSettledWalletOrder(order.id).catch(() => {});
 
         // Tạo key bên GPT2API
         const keyName = String(b.name || "").trim().slice(0, 60) || `user-${req.apiUser.telegramId}-${Date.now()}`;
+        providerTouched = true;
         const created = await createApiKey({
             quotaTokens: tokens,
             name: keyName,
@@ -547,26 +634,53 @@ const handleCreateApiKey = async (req, res) => {
         });
 
         if (!created.ok) {
-            // Hoàn tiền ví ngay lập tức cho seller
-            await walletRefund(
-                req.apiUser.telegramId,
-                priceVnd,
-                order.id,
-                `Hoàn tiền: tạo API key lỗi (${created.message || created.code})`
-            ).catch(err => console.error("[user-api] refund failed:", err));
+            const safeToRefund = isSafeApiKeyCreateFailure(created);
+            if (safeToRefund) {
+                if (priceVnd > 0) {
+                    await walletRefund(
+                        req.apiUser.telegramId,
+                        priceVnd,
+                        order.id,
+                        `Hoàn tiền: tạo API key lỗi (${created.message || created.code})`
+                    ).catch(err => console.error("[user-api] refund failed:", err));
+                }
 
+                await prisma.order.update({
+                    where: { id: order.id },
+                    data: { status: "CANCELED", deliveryError: created.message || "Tạo key thất bại" },
+                }).catch(() => {});
+
+                return res.status(created.code === "disabled" ? 409 : 502).json({
+                    error: created.message || "GPT2API từ chối tạo key. Tiền đã được hoàn lại ví của bạn.",
+                    code: created.code,
+                    refunded: true,
+                    currentBalance: balance,
+                });
+            }
+
+            // Lỗi mơ hồ sau khi đã gửi POST: giữ đơn ở PAID + cờ WIP để admin đối soát, không hoàn tiền tự động.
             await prisma.order.update({
                 where: { id: order.id },
-                data: { status: "CANCELED", deliveryError: created.message || "Tạo key thất bại" },
+                data: {
+                    status: "PAID",
+                    deliveryRef: "APIKEY_WIP",
+                    deliveryError: `AMBIGUOUS:${created.code || "unknown"}:${created.message || ""}`.slice(0, 300),
+                },
             }).catch(() => {});
-
+            logAction(req.apiUser.telegramId, "API_PURCHASE_KEY_AMBIGUOUS", order.id, {
+                code: created.code, clientRef, tokens, priceVnd,
+            });
             return res.status(502).json({
-                error: created.message || "GPT2API từ chối tạo key. Tiền đã được hoàn lại ví của bạn.",
+                error: created.message || "Không xác định được key đã được tạo bên nhà cung cấp hay chưa. Đơn được giữ lại để đối soát.",
                 code: created.code,
-                refunded: true,
-                currentBalance: balance,
+                refunded: false,
+                retryable: false,
+                orderId: order.id,
             });
         }
+
+        mintedResult = created;
+        mintedMeta = { tokens, effectiveRpm, validDays, expiresAt: created.expiresAt || null, profileId: cfg.profileId };
 
         const expiresAt = created.expiresAt || null;
 
@@ -651,22 +765,54 @@ const handleCreateApiKey = async (req, res) => {
             notified,
         });
     } catch (e) {
-        // Rollback nếu có lỗi phát sinh sau khi trừ ví
-        if (order && priceVnd > 0) {
-            await walletRefund(
-                req.apiUser.telegramId,
-                priceVnd,
-                order.id,
-                "Hoàn tiền: lỗi hệ thống khi tạo API key"
-            ).catch(() => null);
+        if (order && mintedResult?.key) {
+            // Key đã tạo thành công trên GPT2API: tuyệt đối KHÔNG hoàn ví, cố gắng lưu deliveryContent để khách/admin vẫn lấy được key.
+            await prisma.order.update({
+                where: { id: order.id },
+                data: {
+                    status: "DELIVERED",
+                    deliveryContent: JSON.stringify({
+                        key: mintedResult.key,
+                        quotaTokens: mintedMeta?.tokens,
+                        rpm: mintedMeta?.effectiveRpm,
+                        validDays: mintedMeta?.validDays,
+                        expiresAt: mintedMeta?.expiresAt,
+                        profileId: mintedMeta?.profileId,
+                    }),
+                    deliveryError: `post_mint_error:${e.message}`.slice(0, 300),
+                },
+            }).catch(() => {});
+        } else if (order && walletDebited && !providerTouched) {
+            if (priceVnd > 0) {
+                await walletRefund(
+                    req.apiUser.telegramId,
+                    priceVnd,
+                    order.id,
+                    "Hoàn tiền: lỗi hệ thống trước khi gọi nhà cung cấp API key"
+                ).catch(() => null);
+            }
             await prisma.order.update({
                 where: { id: order.id },
                 data: { status: "CANCELED", deliveryError: e.message },
             }).catch(() => {});
+        } else if (order && walletDebited && providerTouched) {
+            await prisma.order.update({
+                where: { id: order.id },
+                data: {
+                    status: "PAID",
+                    deliveryRef: "APIKEY_WIP",
+                    deliveryError: `AMBIGUOUS_EXCEPTION:${e.message}`.slice(0, 300),
+                },
+            }).catch(() => {});
+        } else if (order && !walletDebited) {
+            await prisma.order.update({
+                where: { id: order.id },
+                data: { status: "CANCELED", cancelReason: "pre_debit_error" },
+            }).catch(() => {});
         }
         res.status(500).json({ error: e.message });
     }
-};
+});
 router.post("/apikey/create", userAuth, handleCreateApiKey);
 router.post("/keys", userAuth, handleCreateApiKey);
 
@@ -736,7 +882,7 @@ router.get("/products", userAuth, async (req, res) => {
         const [rawProducts, hiddenCategories] = await Promise.all([
             prisma.product.findMany({
                 where: { isActive: true },
-                select: { id: true, name: true, price: true, currency: true, deliveryMode: true, description: true, payload: true, categoryId: true },
+                select: { id: true, name: true, price: true, currency: true, deliveryMode: true, description: true, payload: true, categoryId: true, unlisted: true },
                 orderBy: { createdAt: "desc" },
             }),
             prisma.category?.findMany
@@ -744,9 +890,10 @@ router.get("/products", userAuth, async (req, res) => {
                 : Promise.resolve([]),
         ]);
         const hiddenCategoryIds = new Set((hiddenCategories || []).map((c) => String(c.id)));
-        const products = filterProductsByVisibleCategories(rawProducts, hiddenCategoryIds);
+        const products = filterProductsByVisibleCategories(rawProducts, hiddenCategoryIds)
+            .filter((p) => !p.unlisted && p.deliveryMode !== "API_KEY");
         const apiStockById = await getApiCallStockCounts(products).catch(() => new Map());
-        const result = await Promise.all(products.map(async ({ payload: _payload, categoryId: _catId, ...p }) => {
+        const result = await Promise.all(products.map(async ({ payload: _payload, categoryId: _catId, unlisted: _unlisted, ...p }) => {
             if (p.deliveryMode === "STOCK_LINES") {
                 const stock = await getStockCount(p.id).catch(() => 0); // cache 30s, countDocuments
                 return { ...p, inStock: stock > 0, stock };
@@ -766,13 +913,22 @@ router.get("/products", userAuth, async (req, res) => {
  */
 router.post("/purchase", userAuth, async (req, res) => {
     try {
-        const { productId, quantity = 1 } = req.body;
-        if (!productId) return res.status(400).json({ error: "productId bắt buộc" });
-        const qty = Math.max(1, Math.floor(Number(quantity)));
+        const { productId, quantity = 1 } = req.body || {};
+        if (typeof productId !== "string" || !productId.trim()) {
+            return res.status(400).json({ error: "productId bắt buộc và phải là chuỗi" });
+        }
+        const rawQty = Number(quantity);
+        if (!Number.isFinite(rawQty) || rawQty < 1 || rawQty > 1000) {
+            return res.status(400).json({ error: "quantity không hợp lệ (1–1000)" });
+        }
+        const qty = Math.floor(rawQty);
 
-        const product = await prisma.product.findUnique({ where: { id: productId }, include: { category: true } });
+        const product = await prisma.product.findUnique({ where: { id: productId.trim() }, include: { category: true } });
         if (!product || !product.isActive || (!product.unlisted && isProductHiddenByCategory(product))) {
             return res.status(404).json({ error: "Sản phẩm không tồn tại hoặc đã tắt" });
+        }
+        if (["CONTACT", "API_KEY"].includes(product.deliveryMode) || Number(product.price) <= 0) {
+            return res.status(400).json({ error: "Sản phẩm này không hỗ trợ mua tự động qua endpoint /purchase" });
         }
 
         // Check stock for STOCK_LINES / live API_CALL

@@ -23,18 +23,20 @@ export default function ScheduledBroadcast() {
   const { data, isLoading } = useQuery({ queryKey: ["scheduled-broadcasts"], queryFn: api.scheduledBroadcasts, refetchInterval: 15000 });
   const createMut = useMutation({
     mutationFn: api.createScheduledBroadcast,
-    onSuccess: () => { qc.invalidateQueries(["scheduled-broadcasts"]); setModal(false); setForm(EMPTY); },
+    onSuccess: () => { qc.invalidateQueries({ queryKey: ["scheduled-broadcasts"] }); setModal(false); setForm(EMPTY); },
   });
   const delMut = useMutation({
     mutationFn: api.deleteScheduledBroadcast,
-    onSuccess: () => qc.invalidateQueries(["scheduled-broadcasts"]),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ["scheduled-broadcasts"] }),
   });
 
   const broadcasts = data?.broadcasts || [];
 
   function submit() {
     if (!form.message.trim() || !form.scheduledAt) return;
-    createMut.mutate({ ...form, minVip: Number(form.minVip) || 1 });
+    const d = new Date(form.scheduledAt);
+    if (Number.isNaN(d.getTime())) return;
+    createMut.mutate({ ...form, scheduledAt: d.toISOString(), minVip: Number(form.minVip) || 1 });
   }
 
   return (

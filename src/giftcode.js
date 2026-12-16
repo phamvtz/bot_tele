@@ -108,25 +108,42 @@ export async function redeemGiftCode(telegramId, rawCode, options = {}) {
         return { success: false, error: GiftCodeError.ALREADY_USED, perUserLimit };
     }
 
-    // 1. Claim suất của user — unique index trên redeemKey là hàng rào thật sự,
-    //    check count ở trên chỉ để trả lỗi đẹp cho trường hợp thường.
-    let redemption;
-    try {
-        redemption = await prisma.giftCodeRedemption.create({
-            data: {
-                giftCodeId: gift.id,
-                telegramId: tgId,
-                redeemKey: `${gift.id}:${tgId}:${usedByUser + 1}`,
-                amount: rewardType === GiftRewardType.WALLET ? gift.amount : 0,
-                rewardType,
-                status: "PENDING",
-            },
-        });
-    } catch (err) {
-        if (isDuplicateKeyError(err)) {
-            return { success: false, error: GiftCodeError.ALREADY_USED, perUserLimit };
+    // 1. Claim suất của user — thử lần lượt các slot 1..perUserLimit trên unique index redeemKey.
+    //    Vừa đảm bảo trần perUserLimit tuyệt đối khi bấm đúp song song, vừa không bị kẹt lỗ hổng
+    //    slot nếu lượt 1 từng rollback sau khi lượt 2 đã thành công.
+    let redemption = null;
+    const startSlot = Math.min(Math.max(1, usedByUser + 1), perUserLimit);
+    const slotOrder = [];
+    const seenSlots = new Set();
+    const pushSlot = (s) => {
+        if (s >= 1 && s <= perUserLimit && !seenSlots.has(s) && slotOrder.length < 60) {
+            seenSlots.add(s);
+            slotOrder.push(s);
         }
-        throw err;
+    };
+    pushSlot(startSlot);
+    for (let s = startSlot + 1; s <= Math.min(perUserLimit, startSlot + 30); s++) pushSlot(s);
+    for (let s = 1; s <= Math.min(perUserLimit, 30); s++) pushSlot(s);
+    for (const slot of slotOrder) {
+        try {
+            redemption = await prisma.giftCodeRedemption.create({
+                data: {
+                    giftCodeId: gift.id,
+                    telegramId: tgId,
+                    redeemKey: `${gift.id}:${tgId}:${slot}`,
+                    amount: rewardType === GiftRewardType.WALLET ? gift.amount : 0,
+                    rewardType,
+                    status: "PENDING",
+                },
+            });
+            break;
+        } catch (err) {
+            if (isDuplicateKeyError(err)) continue;
+            throw err;
+        }
+    }
+    if (!redemption) {
+        return { success: false, error: GiftCodeError.ALREADY_USED, perUserLimit };
     }
 
     // 2. Claim suất toàn cục (atomic). maxUses null = không giới hạn.

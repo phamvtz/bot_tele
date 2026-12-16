@@ -898,6 +898,98 @@ export function warmKeyStatuses(profileId = null) {
     refreshKeyStatuses(String(profileId ?? ""), profileId).catch(() => {});
 }
 
+export function lookupKeyStatus(statusesOrMap, row) {
+    if (!statusesOrMap || !row?.externalId) return null;
+    const map = statusesOrMap instanceof Map ? statusesOrMap : statusesOrMap.byId;
+    if (!(map instanceof Map)) return null;
+    const byProfile = statusesOrMap.byProfile || map._byProfile;
+    const extId = String(row.externalId);
+    if (byProfile instanceof Map && row.profileId != null) {
+        const pMap = byProfile.get(Number(row.profileId));
+        if (pMap instanceof Map && pMap.has(extId)) return pMap.get(extId);
+    }
+    return map.get(extId) || map.get(row.externalId) || null;
+}
+
+export async function listAllProfilesKeyStatusesCached(ttlMs = 60_000, { staleMs = 0 } = {}) {
+    const profiles = await getProfiles({ onlyEnabled: false }).catch(() => []);
+    const configured = (profiles || []).filter((p) => p && p.configured !== false && p.profileId != null);
+    if (!configured.length) {
+        return listKeyStatusesCached(null, ttlMs, { staleMs });
+    }
+
+    const byId = new Map();
+    const byProfile = new Map();
+    const failedProfiles = new Set();
+    let anyOk = false;
+    let firstFailure = null;
+
+    // Gộp các profile trỏ cùng (base, adminToken) để không quét trùng 1 server hai lần.
+    const seenEndpointKey = new Map(); // "base|token" -> result
+    for (const p of configured) {
+        const pid = Number(p.profileId);
+        const pCfg = await getProfileConfig(pid).catch(() => null);
+        if (!pCfg?.configured) continue;
+        const epKey = `${pCfg.base}|${pCfg.adminToken}`;
+        let res = seenEndpointKey.get(epKey);
+        if (!res) {
+            res = await listKeyStatusesCached(pid, ttlMs, { staleMs }).catch((err) => ({
+                ok: false,
+                code: "network",
+                message: err.message,
+                byId: new Map(),
+            }));
+            seenEndpointKey.set(epKey, res);
+        }
+        if (res?.ok && res.byId instanceof Map) {
+            anyOk = true;
+            byProfile.set(pid, res.byId);
+            for (const [extId, st] of res.byId) {
+                if (!byId.has(extId)) byId.set(extId, st);
+            }
+        } else {
+            failedProfiles.add(pid);
+            if (!firstFailure) firstFailure = res;
+        }
+    }
+
+    if (!anyOk && firstFailure) {
+        return { ok: false, code: firstFailure.code || "unavailable", message: firstFailure.message || "", byId };
+    }
+
+    Object.defineProperty(byId, "_byProfile", { value: byProfile, enumerable: false });
+    Object.defineProperty(byId, "_failedProfiles", { value: failedProfiles, enumerable: false });
+    return { ok: anyOk, byId, byProfile, failedProfiles, partialProfiles: failedProfiles.size > 0 };
+}
+
+export function peekKeyStatusesForProfiles(profileIds = [], maxAgeMs = 15 * 60_000) {
+    const unique = [...new Set((profileIds || []).map((p) => (p == null ? null : Number(p))))];
+    if (!unique.length) return null;
+    const byId = new Map();
+    const byProfile = new Map();
+    for (const pid of unique) {
+        const peek = peekKeyStatuses(pid);
+        if (!peek || peek.ageMs >= maxAgeMs || !(peek.value?.byId instanceof Map)) {
+            return null;
+        }
+        if (pid != null) byProfile.set(pid, peek.value.byId);
+        for (const [extId, st] of peek.value.byId) {
+            if (!byId.has(extId)) byId.set(extId, st);
+        }
+    }
+    Object.defineProperty(byId, "_byProfile", { value: byProfile, enumerable: false });
+    return { ok: true, byId, byProfile };
+}
+
+export function warmKeyStatusesForProfiles(profileIds = []) {
+    const unique = [...new Set((profileIds || []).map((p) => (p == null ? null : Number(p))))];
+    if (!unique.length) {
+        warmKeyStatuses(null);
+        return;
+    }
+    for (const pid of unique) warmKeyStatuses(pid);
+}
+
 export function invalidateKeyStatusCache() {
     _keyStatusGen += 1;
     _keyStatusCache.clear();
@@ -915,6 +1007,7 @@ export function invalidateKeyStatusCache() {
 export async function getKeyStatusesFor(items = [], { concurrency = 3, budgetMs = 4000 } = {}) {
     const list = (items || []).filter((x) => x?.externalId);
     const byId = new Map();
+    const byProfile = new Map();
     const deadline = Date.now() + Math.max(500, Number(budgetMs) || 4000);
     let next = 0;
     const timeout = (ms) => new Promise((resolve) => setTimeout(() => resolve({ ok: false, code: "budget" }), Math.max(0, ms)));
@@ -926,13 +1019,23 @@ export async function getKeyStatusesFor(items = [], { concurrency = 3, budgetMs 
             const it = list[next++];
             try {
                 const r = await Promise.race([getKeyStatus(it.externalId, it.profileId ?? null), timeout(deadline - Date.now())]);
-                if (r?.ok) byId.set(String(it.externalId), r);
-                else if (isRateLimited(r?.code)) throttled = true;
+                if (r?.ok) {
+                    const extId = String(it.externalId);
+                    if (!byId.has(extId)) byId.set(extId, r);
+                    if (it.profileId != null) {
+                        const pid = Number(it.profileId);
+                        if (!byProfile.has(pid)) byProfile.set(pid, new Map());
+                        byProfile.get(pid).set(extId, r);
+                    }
+                } else if (isRateLimited(r?.code)) {
+                    throttled = true;
+                }
             } catch { /* một key lỗi không được làm hỏng cả màn hình */ }
         }
     };
     await Promise.all(Array.from({ length: Math.min(concurrency, list.length) }, worker));
-    return { ok: true, byId, partial: byId.size < list.length, throttled };
+    Object.defineProperty(byId, "_byProfile", { value: byProfile, enumerable: false });
+    return { ok: true, byId, byProfile, partial: byId.size < list.length, throttled };
 }
 
 /**
@@ -1212,6 +1315,10 @@ export default {
     getKeyStatus,
     listKeyStatuses,
     listKeyStatusesCached,
+    listAllProfilesKeyStatusesCached,
+    lookupKeyStatus,
+    peekKeyStatusesForProfiles,
+    warmKeyStatusesForProfiles,
     invalidateKeyStatusCache,
     renewApiKey,
     setApiKeyEnabled,

@@ -870,20 +870,25 @@ export async function skipOffer(telegramId, saleId, { now = Date.now() } = {}) {
 
     const respondedAt = new Date(now);
     try {
+        let countAsNewSkip = false;
         if (existing) {
-            // Đã có dòng (thường là ACCEPT) → `evaluateSkip` đã chặn ca ACCEPT ở trên,
-            // nên đây là dòng SKIP cũ: chỉ cập nhật mốc thời gian.
-            await prisma.flashSaleResponse.updateMany({
+            // Đã có dòng (SKIP hoặc WAITING) → chỉ tăng skippedCount nếu trước đó chưa phải SKIP.
+            const wasAlreadySkip = existing.kind === FLASH_RESPONSE.SKIP;
+            const res = await prisma.flashSaleResponse.updateMany({
                 where: { flashSaleId: saleIdStr, telegramId: tg, kind: { not: FLASH_RESPONSE.ACCEPT } },
                 data: { kind: FLASH_RESPONSE.SKIP, respondedAt },
             });
+            countAsNewSkip = !wasAlreadySkip && (res?.count || 0) > 0;
         } else {
             await prisma.flashSaleResponse.create({
                 data: { flashSaleId: saleIdStr, telegramId: tg, kind: FLASH_RESPONSE.SKIP, respondedAt },
             });
+            countAsNewSkip = true;
         }
-        const coll = await saleCollection();
-        await coll.updateOne({ _id: toOid(saleIdStr) }, { $inc: { skippedCount: 1 } }).catch(() => {});
+        if (countAsNewSkip) {
+            const coll = await saleCollection();
+            await coll.updateOne({ _id: toOid(saleIdStr) }, { $inc: { skippedCount: 1 } }).catch(() => {});
+        }
     } catch (err) {
         console.error("[flash-sale] skipOffer write failed:", err?.message);
     }

@@ -15,7 +15,7 @@ export default function QuantityDiscounts() {
   const { data, isLoading } = useQuery({ queryKey: ["quantity-discounts"], queryFn: api.quantityDiscounts });
   const saveMut = useMutation({
     mutationFn: ({ productId, tiers }) => api.setQuantityDiscounts(productId, tiers),
-    onSuccess: () => { qc.invalidateQueries(["quantity-discounts"]); setEdit(null); },
+    onSuccess: () => { qc.invalidateQueries({ queryKey: ["quantity-discounts"] }); setEdit(null); },
   });
 
   const products = (data?.products || []).filter((p) =>

@@ -47,7 +47,7 @@ export default function Giftcodes() {
   const giftcodes = data?.giftcodes || [];
 
   const done = (msg) => {
-    qc.invalidateQueries(["giftcodes"]);
+    qc.invalidateQueries({ queryKey: ["giftcodes"] });
     setModal(false);
     setEditTarget(null);
     setForm(EMPTY);
@@ -67,12 +67,12 @@ export default function Giftcodes() {
   });
   const toggleMut = useMutation({
     mutationFn: api.toggleGiftcode,
-    onSuccess: () => { qc.invalidateQueries(["giftcodes"]); },
+    onSuccess: () => { qc.invalidateQueries({ queryKey: ["giftcodes"] }); },
     onError: fail,
   });
   const delMut = useMutation({
     mutationFn: api.deleteGiftcode,
-    onSuccess: () => { qc.invalidateQueries(["giftcodes"]); toast.success("Đã xoá mã"); },
+    onSuccess: () => { qc.invalidateQueries({ queryKey: ["giftcodes"] }); toast.success("Đã xoá mã"); },
     onError: fail,
   });
 
@@ -114,7 +114,7 @@ export default function Giftcodes() {
         maxUses: form.maxUses.trim(),
         perUserLimit: form.perUserLimit.trim() || 1,
         vipOnly: form.vipOnly.trim() || 0,
-        expiresAt: form.expiresAt || "",
+        expiresAt: form.expiresAt ? new Date(form.expiresAt).toISOString() : "",
         note: form.note.trim(),
       };
       if (isKey) {
@@ -141,7 +141,7 @@ export default function Giftcodes() {
       maxUses: form.maxUses.trim() || null,
       perUserLimit: form.perUserLimit.trim() || 1,
       vipOnly: form.vipOnly.trim() || 0,
-      expiresAt: form.expiresAt || null,
+      expiresAt: form.expiresAt ? new Date(form.expiresAt).toISOString() : null,
       note: form.note.trim() || null,
     };
     if (isKey) {

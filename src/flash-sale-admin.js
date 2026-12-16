@@ -58,6 +58,7 @@ const SLOT_PRESETS = [
  */
 const STATUS_ICON_KEY = {
     [FLASH_STATUS.SENDING]: "FLASH_SENDING",
+    [FLASH_STATUS.OPENING]: "FLASH_SENDING",
     [FLASH_STATUS.OPEN]: "FLASH_ST_OPEN",
     [FLASH_STATUS.FULL]: "FLASH_ST_FULL",
     [FLASH_STATUS.CLOSED]: "FLASH_ST_CLOSED",
@@ -94,7 +95,7 @@ const flashButton = (action, label, callbackData, includeIcon = true) => {
 
 const statusIcon = (s) => flashIcon(STATUS_ICON_KEY[s]) || "❔";
 const statusText = (s) => ({
-    SENDING: "đang gửi", OPEN: "đang mở", FULL: "hết suất", CLOSED: "đã đóng",
+    SENDING: "đang gửi", OPENING: "đang mở cổng", OPEN: "đang mở", FULL: "hết suất", CLOSED: "đã đóng",
 }[s] || s);
 
 const formatDateTime = (d) => new Date(d).toLocaleString("vi-VN", {
@@ -495,28 +496,32 @@ export function registerFlashSaleAdmin(bot, { sessions, isAdmin }) {
             await ctx.answerCbQuery("Không tìm thấy sản phẩm", { show_alert: true });
             return showProductPicker(ctx);
         }
-        // Chặn ngay ở bước chọn thay vì để tới lúc bấm Gửi: admin điền xong 4 bước rồi
-        // mới bị từ chối là 4 bước vứt đi, và dễ khiến họ bấm lại lần nữa tạo đợt trùng.
+        const totalDiscount = isTotalDiscountProduct(product);
+        let profiles = [];
+        if (totalDiscount) {
+            try {
+                const { getProfiles } = await import("./gpt2api.js");
+                profiles = await getProfiles({ onlyEnabled: true }).catch(() => []);
+            } catch {}
+        }
+
+        // Chặn ngay ở bước chọn thay vì để tới lúc bấm Gửi (riêng API Key đa server thì chỉ
+        // chặn sớm nếu đang có đợt áp dụng cho TẤT CẢ server; đợt riêng từng server kiểm ở bước chọn server).
         const sales = await listFlashSales({ take: 200 });
-        const clash = sales.find((s) => String(s.productId) === String(product.id) && LIVE_STATUSES.includes(s.status));
+        const clash = sales.find((s) => {
+            if (String(s.productId) !== String(product.id) || !LIVE_STATUSES.includes(s.status)) return false;
+            if (totalDiscount && profiles.length > 1) {
+                return s.targetProfileId === null || s.targetProfileId === undefined;
+            }
+            return true;
+        });
         if (clash) {
             await ctx.answerCbQuery(`Sản phẩm này đang ${statusText(clash.status)}. Đóng đợt đó trước.`, { show_alert: true });
             return;
         }
         await ctx.answerCbQuery();
 
-        // Giảm trên TỔNG ĐƠN cho hàng API key (§4): giá mỗi 1M là 1 cent, nhân 0.7 ra
-        // 0.7 cent rồi làm tròn lên cent lại về đúng 1 cent — khách mua 100M token vẫn
-        // trả đủ tiền và ưu đãi biến mất không dấu vết.
-        const totalDiscount = isTotalDiscountProduct(product);
-
         if (totalDiscount) {
-            let profiles = [];
-            try {
-                const { getProfiles } = await import("./gpt2api.js");
-                profiles = await getProfiles({ onlyEnabled: true }).catch(() => []);
-            } catch {}
-
             if (profiles.length > 1) {
                 sessions.set(ctx.from.id, {
                     action: "CREATE_FLASHSALE",

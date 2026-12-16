@@ -21,7 +21,7 @@ import { isProductInStock } from "./api-provider.js";
 import { validateCoupon, validateCouponObject, calculateDiscount, reserveCouponForOrder, releaseOrderCoupon } from "./coupon.js";
 import { redeemGiftCode, GiftCodeError, GiftRewardType } from "./giftcode.js";
 import { broadcastGiftRedeem } from "./broadcast.js";
-import { getConfig as getGpt2apiConfig, getProfiles, getProfileConfig, createApiKey, listKeyStatusesCached, getKeyStatus, peekKeyStatuses, warmKeyStatuses, getKeyStatusesFor } from "./gpt2api.js";
+import { getConfig as getGpt2apiConfig, getProfiles, getProfileConfig, createApiKey, listKeyStatusesCached, getKeyStatus, peekKeyStatuses, peekKeyStatusesForProfiles, warmKeyStatuses, warmKeyStatusesForProfiles, getKeyStatusesFor } from "./gpt2api.js";
 import { listIssuedKeys, saveIssuedKey, KeySource } from "./apikey-store.js";
 import {
     parseTokenAmount,
@@ -128,6 +128,7 @@ import {
     formatDateTime,
     renderTelegramEmoji,
     truncateText,
+    truncateHtmlCaption,
 } from "./bot-ui/format.js";
 import {
     accountMessage,
@@ -263,7 +264,13 @@ export function createBot({ paymentProvider }) {
 
     // Cache bot info â€” trÃ¡nh gá»i API má»—i láº§n báº¥m REFERRAL
     let _botInfo = null;
-    const getBotInfo = () => { _botInfo ??= bot.telegram.getMe(); return _botInfo; };
+    const getBotInfo = () => {
+        _botInfo ??= bot.telegram.getMe().catch((err) => {
+            _botInfo = null;
+            throw err;
+        });
+        return _botInfo;
+    };
     /*
     chatState = {
       chatId: {
@@ -584,6 +591,32 @@ export function createBot({ paymentProvider }) {
 
     // Rate limiting middleware
     bot.use(rateLimitMiddleware());
+
+    // Admin ban enforcement — chặn tài khoản bị Admin khoá (isBanned === true), bỏ qua Admin IDs.
+    const _adminIdSet = new Set(
+        String(process.env.ADMIN_IDS || "")
+            .split(",")
+            .map((s) => s.trim())
+            .filter(Boolean),
+    );
+    bot.use(async (ctx, next) => {
+        const uid = ctx.from?.id ? String(ctx.from.id) : "";
+        if (!uid || _adminIdSet.has(uid)) return next();
+        let cached = userCache.get(`user:${uid}`);
+        if (!cached && prisma.user?.findUnique) {
+            cached = await prisma.user.findUnique({ where: { telegramId: uid } }).catch(() => null);
+            if (cached) userCache.set(`user:${uid}`, cached);
+        }
+        if (cached?.isBanned === true) {
+            if (ctx.callbackQuery) {
+                await ctx.answerCbQuery("⛔ Tài khoản của bạn đã bị khóa bởi quản trị viên.", { show_alert: true }).catch(() => {});
+            } else if (ctx.message) {
+                await ctx.reply("⛔ Tài khoản của bạn đã bị khóa bởi quản trị viên.").catch(() => {});
+            }
+            return;
+        }
+        return next();
+    });
 
     // Helper to get user language
     const getLang = (ctx) => ctx.session?.language || "vi";
@@ -2536,7 +2569,7 @@ export function createBot({ paymentProvider }) {
                 const imageSource2 = product.imageFileId || product.imageUrl;
                 if (imageSource2) {
                     try {
-                        const caption = text.length > 1024 ? text.slice(0, 1021) + "..." : text;
+                        const caption = truncateHtmlCaption(text, 1000);
                         const msg = await ctx.replyWithPhoto(imageSource2, { caption, parse_mode: "HTML", ...keyboard });
                         getState(ctx.chat.id).lastMenuId = msg.message_id;
                         cacheProductImageFileId(product, msg);
@@ -4268,11 +4301,10 @@ ${uiText.apikeyCustomExample}`, {
     const MYKEYS_STALE_MS = 15 * 60_000;
     const loadKeyStatusesForScreen = async (keys) => {
         const empty = { ok: false, byId: new Map() };
-        const peek = peekKeyStatuses(null);
-        if (peek && peek.ageMs < MYKEYS_STALE_MS) {
-            return listKeyStatusesCached(null, 60_000, { staleMs: MYKEYS_STALE_MS }).catch(() => empty);
-        }
-        warmKeyStatuses(null);
+        const profileIds = [...new Set((keys || []).filter((k) => k.externalId).map((k) => k.profileId ?? null))];
+        const peekAll = peekKeyStatusesForProfiles(profileIds.length ? profileIds : [null], MYKEYS_STALE_MS);
+        if (peekAll) return peekAll;
+        warmKeyStatusesForProfiles(profileIds.length ? profileIds : [null]);
         const own = (keys || []).filter((k) => k.externalId).slice(0, 20)
             .map((k) => ({ externalId: k.externalId, profileId: k.profileId ?? null }));
         if (!own.length) return empty;
@@ -4758,18 +4790,35 @@ ${bd.upgradeRpm ? uiText.apikeyRenewRpmFormula(bd) : uiText.apikeyRenewPriceForm
                     [iconBtn("WALLET_DEPOSIT", uiText.depositWallet, "WALLET")],
                 ]));
             }
-            await prisma.order.update({
-                where: { id: order.id },
-                data: { status: "PAID", paymentRef: paid.transaction?.id || `WALLET:${order.id}` },
-            });
-            order.status = "PAID";
-            balanceCache.invalidate(String(ctx.from.id));
+            let deliveryEntered = false;
+            try {
+                const promoted = await promoteSettledWalletOrder(order.id).catch(() => null);
+                if (!promoted?.settled) {
+                    await prisma.order.update({
+                        where: { id: order.id },
+                        data: {
+                            status: "PAID",
+                            paymentRef: paid.transaction?.id || `WALLET:${order.id}`,
+                            walletSettledAt: new Date(),
+                        },
+                    });
+                }
+                order.status = "PAID";
+                balanceCache.invalidate(String(ctx.from.id));
 
-            await deleteCurrentCallbackMessage(ctx).catch(() => {});
-            sendChatAction(ctx, "typing");
-            // Giao ĐỒNG BỘ: deliverApiKey tự hoàn tiền nếu provider từ chối gia hạn.
-            await deliverOrder({ prisma, telegram: ctx.telegram, order });
-            sendLog("ORDER", `🔄 GIA HẠN key user ${ctx.from.id}: ${apikeyRenewSummary(addTokens, days, newRpm, uiText)} — ${formatPrice(priceVnd)}`);
+                await deleteCurrentCallbackMessage(ctx).catch(() => {});
+                sendChatAction(ctx, "typing");
+                // Giao ĐỒNG BỘ: deliverApiKey tự hoàn tiền nếu provider từ chối gia hạn.
+                deliveryEntered = true;
+                await deliverOrder({ prisma, telegram: ctx.telegram, order });
+                sendLog("ORDER", `🔄 GIA HẠN key user ${ctx.from.id}: ${apikeyRenewSummary(addTokens, days, newRpm, uiText)} — ${formatPrice(priceVnd)}`);
+            } catch (postDebitErr) {
+                if (!deliveryEntered && priceVnd > 0) {
+                    await walletRefund(String(ctx.from.id), priceVnd, order.id, "Hoàn tiền: lỗi hệ thống trước khi giao gia hạn key").catch(() => {});
+                    await prisma.order.update({ where: { id: order.id }, data: { status: "CANCELED" } }).catch(() => {});
+                }
+                throw postDebitErr;
+            }
         } catch (e) {
             console.error("[apikey renew] unexpected:", e);
             sendLog("ERROR", `Gia hạn key lỗi user ${ctx.from.id}: ${e.message}`);
@@ -5526,7 +5575,7 @@ ${lines.join("\n\n")}`, {
         if (imageSource) {
             const isPhotoMsg = !!(ctx.callbackQuery?.message?.photo?.length);
             if (isPhotoMsg) {
-                const caption = text.length > 1024 ? text.slice(0, 1021) + "..." : text;
+                const caption = truncateHtmlCaption(text, 1000);
                 try {
                     const edited = await ctx.editMessageMedia(
                         { type: "photo", media: imageSource, caption, parse_mode: "HTML" },
@@ -5554,7 +5603,7 @@ ${lines.join("\n\n")}`, {
                 ];
                 state.lastMenuId = null;
                 try {
-                    const caption = text.length > 1024 ? text.slice(0, 1021) + "..." : text;
+                    const caption = truncateHtmlCaption(text, 1000);
                     const msg = await ctx.replyWithPhoto(imageSource, { caption, parse_mode: "HTML", ...keyboard });
                     state.lastMenuId = msg.message_id;
                     cacheProductImageFileId(product, msg);
@@ -6635,7 +6684,7 @@ ${lines.join("\n\n")}`, {
                     if (order.couponId) await releaseOrderCoupon(order.id).catch(() => {});
                 }
                 await ctx.reply(
-                    `<b>${uiText.paymentCreateErrorTitle}</b>\n${DIVIDER}\nCó lỗi khi tạo hóa đơn Crypto Bot: ${error.message}. Vui lòng thử lại sau.`,
+                    `<b>${uiText.paymentCreateErrorTitle}</b>\n${DIVIDER}\nCó lỗi khi tạo hóa đơn Crypto Bot: ${escapeHtml(error.message)}. Vui lòng thử lại sau.`,
                     { parse_mode: "HTML" }
                 ).catch(() => {});
             }
@@ -6810,7 +6859,8 @@ ${lines.join("\n\n")}`, {
     // Command: /order
     bot.command("order", async (ctx) => {
         const lang = getLang(ctx);
-        const orderId = ctx.message.text.split(" ")[1];
+        const rawOrderArg = (ctx.message.text.split(/\s+/)[1] || "").trim();
+        const orderId = rawOrderArg.replace(/^(?:#|ORD|SHOP)/i, "");
 
         // If no order ID provided, show all orders
         if (!orderId) {
@@ -6964,15 +7014,12 @@ ${lines.join("\n\n")}`, {
                 break;
             }
             case "APIKEY_MY_KEYS": {
-                const lang = getLang(ctx);
-                const [keys, cfg] = await Promise.all([
-                    listIssuedKeys(ctx.from.id, 10),
-                    getGpt2apiConfig().catch(() => ({})),
-                ]);
-                await cleanReply(ctx, myKeysMessage(keys, { lang, icon: iconOf }), {
+                if (ctx.session?.pendingAction) ctx.session.pendingAction = null;
+                const { text, kb } = await buildMyKeysScreen(ctx);
+                await cleanReply(ctx, text, {
                     parse_mode: "HTML",
                     disable_web_page_preview: true,
-                    ...buildApiKeyDeliveredKeyboard({ lang, docUrl: cfg.docUrl || "" }),
+                    ...kb,
                 });
                 break;
             }

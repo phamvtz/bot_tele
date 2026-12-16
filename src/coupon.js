@@ -18,16 +18,38 @@ export async function validateCoupon(code, orderAmount, userId = null) {
     return validateCouponObject(coupon, orderAmount, userId);
 }
 
+export function normalizeCouponRecord(coupon) {
+    if (!coupon || typeof coupon !== "object") return coupon;
+    const rawVal = coupon.discount ?? coupon.discountValue ?? 0;
+    const numVal = Number(rawVal);
+    const safeVal = Number.isFinite(numVal) && numVal >= 0 ? numVal : 0;
+    return {
+        ...coupon,
+        discount: safeVal,
+        discountValue: safeVal,
+    };
+}
+
 /**
  * Như validateCoupon nhưng nhận sẵn coupon OBJECT (đã fetch) → tránh query lại theo code.
  * Dùng ở checkout khi order đã có couponId và ta vừa fetch coupon rồi.
  */
-export async function validateCouponObject(coupon, orderAmount, userId = null) {
+export async function validateCouponObject(rawCoupon, orderAmount, userId = null) {
+    const coupon = normalizeCouponRecord(rawCoupon);
     if (!coupon) return { valid: false, error: "INVALID" };
     if (!coupon.isActive) return { valid: false, error: "INVALID" };
-    if (coupon.expiresAt && coupon.expiresAt < new Date()) return { valid: false, error: "EXPIRED" };
+    if (coupon.expiresAt && new Date(coupon.expiresAt) < new Date()) return { valid: false, error: "EXPIRED" };
     if (coupon.maxUses && coupon.usedCount >= coupon.maxUses) return { valid: false, error: "USED_UP" };
     if (coupon.minOrder && orderAmount < coupon.minOrder) return { valid: false, error: "MIN_ORDER", minOrder: coupon.minOrder };
+
+    // Khoá mã coupon cá nhân theo chủ sở hữu (VD: coupon thưởng mốc Referral REF49-<tgId>).
+    const legacyRefOwner = !coupon.ownerTelegramId
+        ? /^REF49-(\d{5,})(?:-[A-Z0-9]+)?$/i.exec(String(coupon.code || ""))?.[1] || null
+        : null;
+    const ownerTgId = coupon.ownerTelegramId ? String(coupon.ownerTelegramId) : legacyRefOwner;
+    if (ownerTgId && (!userId || String(userId) !== ownerTgId)) {
+        return { valid: false, error: "INVALID" };
+    }
 
     const reqVip = coupon.vipOnly === true ? 1 : (Number(coupon.vipOnly) || 0);
     if (reqVip > 0) {
@@ -55,22 +77,26 @@ export async function validateCouponObject(coupon, orderAmount, userId = null) {
  * @returns {number} Discount amount
  */
 export function calculateDiscount(coupon, orderAmount) {
+    const safeOrderAmount = Math.max(0, Number(orderAmount) || 0);
+    const rawValue = Number(coupon?.discount ?? coupon?.discountValue ?? 0);
+    const value = Number.isFinite(rawValue) && rawValue > 0 ? rawValue : 0;
     let discount = 0;
 
-    if (coupon.discountType === "PERCENT") {
-        discount = Math.floor((orderAmount * coupon.discount) / 100);
+    if (coupon?.discountType === "PERCENT") {
+        discount = Math.floor((safeOrderAmount * value) / 100);
     } else {
-        discount = coupon.discount;
+        discount = value;
     }
 
     // Apply max discount if set
-    if (coupon.maxDiscount && discount > coupon.maxDiscount) {
-        discount = coupon.maxDiscount;
+    const maxDisc = Number(coupon?.maxDiscount) || 0;
+    if (maxDisc > 0 && discount > maxDisc) {
+        discount = maxDisc;
     }
 
     // Don't discount more than order amount
-    if (discount > orderAmount) {
-        discount = orderAmount;
+    if (discount > safeOrderAmount) {
+        discount = safeOrderAmount;
     }
 
     return Math.max(0, discount);

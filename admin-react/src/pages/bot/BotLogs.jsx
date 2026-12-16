@@ -143,9 +143,17 @@ export default function BotLogs() {
   const [targetSearch, setTargetSearch] = useState("");
 
   function setPreset(days) {
-    const end = new Date().toISOString().split("T")[0];
-    if (days === 0) { setStartDate(end); setEndDate(end); }
-    else { setStartDate(new Date(Date.now() - days * 86400000).toISOString().split("T")[0]); setEndDate(end); }
+    const now = new Date();
+    const end = now.toISOString().split("T")[0];
+    if (days === 0) {
+      setStartDate(end);
+      setEndDate(end);
+    } else {
+      const start = new Date(now);
+      start.setDate(start.getDate() - days);
+      setStartDate(start.toISOString().split("T")[0]);
+      setEndDate(end);
+    }
     setPage(1);
   }
 

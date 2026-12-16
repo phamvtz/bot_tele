@@ -1,4 +1,4 @@
-import { useMemo, useState, useEffect } from "react";
+import { useMemo, useState } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { Zap, Ban, Trash2, CheckCircle2, ShoppingBag, Coins, AlertTriangle, X, Plus, Server, Bell, Sparkles, Search, RefreshCw, Eye, ShieldAlert, Flame } from "lucide-react";
 import { api } from "../api/endpoints";
@@ -110,8 +110,8 @@ export default function FlashSales() {
   const qc = useQueryClient();
 
   const { data, isLoading, isFetching, error, refetch } = useQuery({
-    queryKey: ["flash-sales", tab],
-    queryFn: () => api.flashSales({ status: tab === "all" ? "" : tab, take: 100 }),
+    queryKey: ["flash-sales"],
+    queryFn: () => api.flashSales({ take: 100 }),
     refetchInterval: (query) => {
       const rows = query.state.data?.flashSales || [];
       if (rows.some((s) => s.status === "SENDING" || s.status === "OPENING")) return 5000;
@@ -209,9 +209,12 @@ export default function FlashSales() {
     return allSales.find((s) => s.status === "SENDING" || s.status === "OPENING");
   }, [allSales]);
 
-  // Lọc theo tìm kiếm và server
+  // Lọc theo tab, tìm kiếm và server ở client để 4 thẻ KPI tổng quan và số đếm từng tab luôn chính xác
   const filteredSales = useMemo(() => {
     let list = allSales;
+    if (tab !== "all") {
+      list = list.filter((s) => s.status === tab);
+    }
     if (search.trim()) {
       const q = search.trim().toLowerCase();
       list = list.filter((s) =>
@@ -224,7 +227,7 @@ export default function FlashSales() {
       list = list.filter((s) => String(s.targetProfileId) === String(selectedServer));
     }
     return list;
-  }, [allSales, search, selectedServer, serverMap]);
+  }, [allSales, tab, search, selectedServer, serverMap]);
 
   return (
     <div className="space-y-5 pb-12">
@@ -981,7 +984,7 @@ function CreateSaleModal({ open, onClose, serverMap, profiles = [] }) {
     enabled: open,
   });
 
-  const products = prodData?.products || [];
+  const products = useMemo(() => prodData?.products || [], [prodData]);
 
   const [productId, setProductId] = useState("");
   const [targetProfileId, setTargetProfileId] = useState("");
@@ -992,15 +995,11 @@ function CreateSaleModal({ open, onClose, serverMap, profiles = [] }) {
   const [guideText, setGuideText] = useState("");
   const [errorMsg, setErrorMsg] = useState("");
 
-  useEffect(() => {
-    if (products.length > 0 && !productId) {
-      setProductId(products[0].id);
-    }
-  }, [products, productId]);
+  const effectiveProductId = productId || products[0]?.id || "";
 
   const selectedProduct = useMemo(
-    () => products.find((p) => p.id === productId),
-    [products, productId]
+    () => products.find((p) => p.id === effectiveProductId),
+    [products, effectiveProductId]
   );
 
   const isApiKeyProduct = Boolean(
@@ -1021,7 +1020,7 @@ function CreateSaleModal({ open, onClose, serverMap, profiles = [] }) {
   const handleSubmit = (e) => {
     e.preventDefault();
     setErrorMsg("");
-    if (!productId) {
+    if (!effectiveProductId) {
       setErrorMsg("Vui lòng chọn sản phẩm áp dụng");
       return;
     }
@@ -1031,7 +1030,7 @@ function CreateSaleModal({ open, onClose, serverMap, profiles = [] }) {
       return;
     }
     createMut.mutate({
-      productId,
+      productId: effectiveProductId,
       targetProfileId: isApiKeyProduct && targetProfileId !== "" ? Number(targetProfileId) : null,
       discountPct: pct,
       validityMinutes: Math.max(1, Number(validityMinutes) || 60),
@@ -1076,7 +1075,7 @@ function CreateSaleModal({ open, onClose, serverMap, profiles = [] }) {
                 <div className="text-xs text-gray-500 py-2">Đang tải danh sách sản phẩm...</div>
               ) : (
                 <select
-                  value={productId}
+                  value={effectiveProductId}
                   onChange={(e) => {
                     setProductId(e.target.value);
                     setTargetProfileId("");

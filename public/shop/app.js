@@ -732,7 +732,8 @@ function renderModalSummary() {
   toggleHidden("modal-out-btn", p.inStock);
   toggleHidden("modal-pay-buttons", !p.inStock);
 
-  setEl("modal-topup-btn", mtr("walletShort", { amount: formatVnd(finalVnd) }));
+  const shortfallVnd = Math.max(0, finalVnd - (Number(state.balanceVnd) || 0));
+  setEl("modal-topup-btn", mtr("walletShort", { amount: formatVnd(shortfallVnd || finalVnd) }));
 
   const nets = normalizeCryptoNetworks(state.shop?.payments?.cryptoNetworks);
   const cryptoWrap = $("modal-crypto-btns");
@@ -765,7 +766,8 @@ async function applyModalCoupon() {
   const afterQtyVnd = Math.max(0, grossVnd - Math.floor((grossVnd * qtyPct) / 100));
 
   try {
-    const res = await fetch(`/api/shop/coupon/${encodeURIComponent(code)}?amount=${Math.round(afterQtyVnd)}`);
+    const tgQuery = state.user?.telegramId ? `&telegramId=${encodeURIComponent(state.user.telegramId)}` : "";
+    const res = await fetch(`/api/shop/coupon/${encodeURIComponent(code)}?amount=${Math.round(afterQtyVnd)}${tgQuery}`);
     const data = await res.json();
     if (!res.ok || data.error) {
       state.modalCoupon = null;
@@ -1473,7 +1475,7 @@ async function startWebLogin() {
     if (!res.ok || !data.ok || !data.token) {
       throw new Error(data.error || "Không khởi tạo được phiên đăng nhập.");
     }
-    const fallbackBot = state.shop?.botUsername || state.shop?.supportUsername || "";
+    const fallbackBot = state.shop?.botUsername || "";
     const deepLink = data.deepLink || (fallbackBot ? `https://t.me/${fallbackBot}?start=weblogin_${data.token}` : "");
     if (!deepLink) {
       throw new Error("Shop chưa cấu hình BOT_USERNAME để đăng nhập qua Telegram.");
@@ -1482,11 +1484,14 @@ async function startWebLogin() {
     renderMyKeysAuthUI();
     window.open(deepLink, "_blank", "noopener,noreferrer");
 
+    let pollInFlight = false;
     state.webLoginPollTimer = setInterval(async () => {
+      if (pollInFlight) return;
       if (!state.webLogin?.token) {
         stopWebLoginPolling();
         return;
       }
+      pollInFlight = true;
       try {
         const pollRes = await fetch(`/api/shop/auth/poll?token=${encodeURIComponent(state.webLogin.token)}`);
         const p = await pollRes.json();
@@ -1506,6 +1511,7 @@ async function startWebLogin() {
           setWebLoginError("Phiên đăng nhập đã hết hạn, vui lòng bấm Đăng nhập lại.");
         }
       } catch {}
+      finally { pollInFlight = false; }
     }, 1800);
   } catch (err) {
     setWebLoginError(err.message || "Không thể tạo phiên đăng nhập.");
@@ -1935,8 +1941,9 @@ async function loadWalletDetails() {
   if (!isAuthenticated()) return;
   try {
     const res = await tmaFetch("/wallet");
-    if (typeof res.balance === "number") {
-      state.balanceVnd = res.balance;
+    const bal = typeof res.balanceVnd === "number" ? res.balanceVnd : res.balance;
+    if (typeof bal === "number") {
+      state.balanceVnd = bal;
       const balText = formatVnd(state.balanceVnd);
       setEl("header-balance", balText);
       setEl("sidebar-balance", balText);
@@ -1965,7 +1972,7 @@ function renderWalletTxList() {
   wrap.innerHTML = state.walletTx
     .slice(0, 20)
     .map((tx) => {
-      const plus = ["DEPOSIT", "REFUND", "ADMIN_ADD"].includes(tx.type);
+      const plus = ["DEPOSIT", "REFUND", "ADMIN_ADD", "GIFTCODE"].includes(tx.type) && Number(tx.amount || 0) >= 0;
       return `
         <div class="py-2.5 flex items-center justify-between gap-3 text-[12.5px]">
           <div class="min-w-0">
@@ -2024,11 +2031,14 @@ function renderOrdersSection() {
           : ord.status === "PENDING"
             ? "text-amber-400"
             : "text-zinc-500";
+      const ordTitle = ord.title || ord.productName || "Đơn hàng";
+      const showQty = !ord.title || (Number(ord.quantity || 1) > 1 && !String(ordTitle).includes("×"));
+      const ordAmount = ord.amountVnd ?? ord.finalAmount ?? 0;
       return `
         <div class="rounded-2xl bg-card border border-white/[0.08] p-4 flex items-center justify-between gap-3">
           <div class="min-w-0">
             <div class="text-[13.5px] font-medium text-zinc-100 truncate">
-              ${escapeHtml(ord.productName || "Đơn hàng")} ×${escapeHtml(ord.quantity || 1)}
+              ${escapeHtml(ordTitle)}${showQty ? ` ×${escapeHtml(ord.quantity || 1)}` : ""}
             </div>
             <div class="text-[11.5px] font-mono text-zinc-500 mt-0.5">
               #${escapeHtml(ord.shortId || String(ord.id || "").slice(-8).toUpperCase())} · ${escapeHtml(formatKeyDate(ord.createdAt))}
@@ -2036,7 +2046,7 @@ function renderOrdersSection() {
           </div>
           <div class="text-right shrink-0">
             <div class="font-mono text-[13.5px] font-semibold text-zinc-100 tabular">
-              ${escapeHtml(formatVnd(ord.finalAmount || 0))}
+              ${escapeHtml(formatVnd(ordAmount))}
             </div>
             <div class="text-[11.5px] font-mono mt-0.5 ${stCls}">${escapeHtml(ord.status || "")}</div>
           </div>
@@ -3068,6 +3078,10 @@ const SHOP_ACTIONS = {
     if (!mgr.renewTarget || mgr.renewing) return;
     const addTokens = Math.max(0, Math.round(Number(mgr.addM || 0) * 1_000_000));
     const addDays = Math.max(0, Math.floor(Number(mgr.addDays || 0)));
+    if (addTokens <= 0 && addDays <= 0) {
+      showToast("Vui lòng chọn thêm Token hoặc thêm Ngày gia hạn", "error");
+      return;
+    }
     mgr.renewing = true;
     renderDevApiContent();
     try {

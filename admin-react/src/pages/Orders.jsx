@@ -131,13 +131,13 @@ export default function Orders() {
 
   const statusMut = useMutation({
     mutationFn: ({ id, status }) => api.updateOrderStatus(id, status),
-    onSuccess: () => { qc.invalidateQueries(["orders"]); qc.invalidateQueries(["order-detail"]); },
+    onSuccess: () => { qc.invalidateQueries({ queryKey: ["orders"] }); qc.invalidateQueries({ queryKey: ["order-detail"] }); },
   });
 
   const refundMut = useMutation({
     mutationFn: ({ id, note }) => api.refundOrder(id, note),
     onSuccess: (r) => {
-      qc.invalidateQueries(["orders"]); qc.invalidateQueries(["order-detail"]);
+      qc.invalidateQueries({ queryKey: ["orders"] }); qc.invalidateQueries({ queryKey: ["order-detail"] });
       if (r?.refunded != null) alert(`✅ Đã hoàn ${r.refunded.toLocaleString()}đ vào ví khách.`);
     },
     onError: (e) => alert("❌ Hoàn tiền lỗi: " + (e.response?.data?.error || e.message)),

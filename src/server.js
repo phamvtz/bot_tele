@@ -43,7 +43,7 @@ import { verifyIPNWebhook, parseIPNItems, parseIPNData, orderCancelCutoff } from
 import { adminAddBalance, adminDeductBalance, parseDepositContent, findPendingDeposit, confirmDeposit, promoteSettledWalletOrder, isWalletPaymentMethod } from "./wallet.js";
 import { releaseOrderCoupon } from "./coupon.js";
 import { createGiftCode, updateGiftCode, createGiftCodeBatch, listGiftCodes, toggleGiftCode, deleteGiftCode, getGiftCodeRedemptions } from "./giftcode.js";
-import { warmGpt2apiConfig, listKeyStatuses, getConfig as getGpt2apiConfig, getProfiles, warmKeyStatuses, startKeyStatusWarmer } from "./gpt2api.js";
+import { warmGpt2apiConfig, listKeyStatuses, listAllProfilesKeyStatusesCached, getConfig as getGpt2apiConfig, getProfiles, warmKeyStatuses, startKeyStatusWarmer } from "./gpt2api.js";
 import { DEFAULT_BUY_PRESETS_M, DEFAULT_RPM_PRESETS, DEFAULT_DAYS_PRESETS, MAX_BUY_TOKENS } from "./apikey-pricing.js";
 import { warmReferralConfig, getReferralConfig } from "./referral.js";
 import { sendLog, warnIfScanTruncated } from "./lib/logger.js";
@@ -210,9 +210,18 @@ function launchBotPollingInBackground(label = "polling launch") {
 // Register admin commands
 registerAdminCommands(bot);
 
+function resolveTrustProxy(raw, nodeEnv) {
+  const val = String(raw ?? "").trim().toLowerCase();
+  if (val === "false" || val === "0" || val === "off") return false;
+  if (/^\d+$/.test(val)) return Number(val);
+  if (val === "true" || val === "on") return 1;
+  if (val) return raw;
+  return nodeEnv === "production" ? 1 : false;
+}
+
 // Initialize Express server
 const app = express();
-app.set("trust proxy", Boolean(process.env.TRUST_PROXY || process.env.NODE_ENV === "production"));
+app.set("trust proxy", resolveTrustProxy(process.env.TRUST_PROXY, process.env.NODE_ENV));
 
 // Gzip compression — giảm bandwidth ~60-80% cho catalog/admin API.
 // Mặc định compression bỏ qua response < 1KB và nén từ 1KB trở lên.
@@ -1623,7 +1632,7 @@ function startPaymentServices() {
       scheduleApiKeyNotifier({
         prisma,
         telegram: bot.telegram,
-        listKeyStatuses,
+        listKeyStatuses: () => listAllProfilesKeyStatusesCached(60_000),
         getConfig: getGpt2apiConfig,
         icon: iconOf,
       });

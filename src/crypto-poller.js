@@ -4,7 +4,7 @@ import { releaseOrderCoupon } from "./coupon.js";
 import { sendLog, warnIfScanTruncated } from "./lib/logger.js";
 import { confirmDeposit, TxStatus, TxType } from "./wallet.js";
 import { getCryptoConfigSync } from "./shop-config.js";
-import { claimPaymentEvent, completePaymentEvent, releasePaymentEvent, isOrderSettledBy } from "./lib/payment-events.js";
+import { claimPaymentEvent, completePaymentEvent, releasePaymentEvent, isOrderSettledBy, SETTLED_ORDER_STATUSES } from "./lib/payment-events.js";
 import {
     cryptoTransferMatchesWalletTransaction,
     cryptoTransferMatchesOrder,
@@ -112,7 +112,7 @@ const ORDER_PENDING_WHERE = {
     status: "PENDING",
     paymentMethod: { in: ["crypto_trc20", "crypto_bep20", "crypto_binance_pay"] },
 };
-const DEPOSIT_PENDING_WHERE = { type: TxType.DEPOSIT, status: TxStatus.PENDING };
+const DEPOSIT_PENDING_WHERE = { type: TxType.DEPOSIT, status: TxStatus.PENDING, cryptoNetwork: { not: null } };
 
 /**
  * Đơn crypto CÒN KHỚP ĐƯỢC — tập dùng để khớp giao dịch.
@@ -260,11 +260,15 @@ async function processTransfer({ transfer, orders, telegram, clearPaymentMessage
         );
 
         const fresh = await prisma.order.findUnique({ where: { id: order.id } });
-        await deliverOrder({
-            prisma,
-            telegram,
-            order: fresh || { ...order, status: "PAID", paymentRef: eventKey },
-        });
+        try {
+            await deliverOrder({
+                prisma,
+                telegram,
+                order: fresh || { ...order, status: "PAID", paymentRef: eventKey },
+            });
+        } catch (error) {
+            console.error(`[crypto] deliverOrder failed for paid order ${order.id}:`, error.message);
+        }
         return true;
     }
 
@@ -372,7 +376,7 @@ export async function getTakenCryptoAmounts(network) {
                 take: 500,
             }),
             prisma.order.findMany({
-                where: { status: { in: ["PAID", "DELIVERED"] }, cryptoNetwork: network, createdAt: { gte: reserveSince } },
+                where: { status: { in: SETTLED_ORDER_STATUSES }, cryptoNetwork: network, createdAt: { gte: reserveSince } },
                 orderBy: { createdAt: "desc" },
                 take: 500,
             }),
@@ -420,7 +424,7 @@ export async function confirmOrderByCryptoScan(orderId, telegramId) {
     const order = await prisma.order.findUnique({ where: { id: orderId } });
     if (!order) return { success: false, error: "Không tìm thấy đơn hàng" };
     if (String(order.odelegramId) !== String(telegramId)) return { success: false, error: "Không có quyền" };
-    if (order.status === "DELIVERED" || order.status === "PAID") {
+    if (SETTLED_ORDER_STATUSES.includes(order.status)) {
         return { success: true, alreadyProcessed: true, order };
     }
     if (order.status !== "PENDING") return { success: false, error: `Đơn hàng đang ở trạng thái ${order.status}` };

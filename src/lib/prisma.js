@@ -179,6 +179,22 @@ function mapWhere(where = {}) {
         const field = key === "id" ? "_id" : key;
         if (value && typeof value === "object" && !Array.isArray(value) && !(value instanceof Date) && !(value instanceof ObjectId)) {
             const condition = {};
+            const exprClauses = [];
+            const addStringMatch = (patternStr, defaultInsensitive = false) => {
+                const flags = (value.mode === "insensitive" || defaultInsensitive) ? "i" : "";
+                if (field === "_id") {
+                    exprClauses.push({
+                        $regexMatch: {
+                            input: { $toString: "$_id" },
+                            regex: patternStr,
+                            ...(flags ? { options: flags } : {}),
+                        },
+                    });
+                } else {
+                    condition.$regex = new RegExp(patternStr, flags);
+                }
+            };
+
             if ("in" in value) {
                 condition.$in = value.in.flatMap((item) => REF_ID_FIELDS.has(field) && isObjectIdLike(item)
                     ? [item, new ObjectId(item)]
@@ -189,21 +205,26 @@ function mapWhere(where = {}) {
             if ("lt" in value) condition.$lt = value.lt;
             if ("lte" in value) condition.$lte = value.lte;
             if ("not" in value) condition.$ne = value.not;
-            if ("endsWith" in value) condition.$regex = new RegExp(`${escapeRegExp(value.endsWith)}$`);
+            if ("endsWith" in value) addStringMatch(`${escapeRegExp(value.endsWith)}$`, field === "_id");
             if ("equals" in value) {
                 if (value.mode === "insensitive") {
-                    condition.$regex = new RegExp(`^${escapeRegExp(value.equals)}$`, "i");
+                    addStringMatch(`^${escapeRegExp(value.equals)}$`, true);
                 } else {
-                    condition.$eq = value.equals;
+                    condition.$eq = field === "_id" ? toDocId(value.equals) : value.equals;
                 }
             }
             if ("contains" in value) {
-                const flags = value.mode === "insensitive" ? "i" : "";
-                condition.$regex = new RegExp(escapeRegExp(value.contains), flags);
+                addStringMatch(escapeRegExp(value.contains), field === "_id");
             }
-            if ("startsWith" in value) condition.$regex = new RegExp(`^${escapeRegExp(value.startsWith)}`);
+            if ("startsWith" in value) addStringMatch(`^${escapeRegExp(value.startsWith)}`, field === "_id");
             if ("isNot" in value) condition.$ne = value.isNot;
-            query[field] = condition;
+
+            if (Object.keys(condition).length) {
+                query[field] = condition;
+            }
+            for (const clause of exprClauses) {
+                query.$expr = query.$expr ? { $and: [query.$expr, clause] } : clause;
+            }
         } else {
             Object.assign(query, maybeIdQuery(key, value));
         }
@@ -228,13 +249,22 @@ function mapOrderBy(orderBy) {
     })));
 }
 
+function stripUndefined(obj = {}) {
+    const out = {};
+    for (const [k, v] of Object.entries(obj)) {
+        if (v !== undefined) out[k] = v;
+    }
+    return out;
+}
+
 function applyDefaults(model, data) {
+    const clean = stripUndefined(data);
     const now = new Date();
     return {
         ...(DEFAULTS[model] || {}),
-        ...data,
-        createdAt: data.createdAt || now,
-        ...(UPDATED_AT_MODELS.has(model) ? { updatedAt: data.updatedAt || now } : {}),
+        ...clean,
+        createdAt: clean.createdAt || now,
+        ...(UPDATED_AT_MODELS.has(model) ? { updatedAt: clean.updatedAt || now } : {}),
     };
 }
 
@@ -243,11 +273,18 @@ function mapUpdateData(data = {}, model) {
     const $inc = {};
 
     for (const [key, value] of Object.entries(data)) {
-        if (value && typeof value === "object" && !Array.isArray(value) && "increment" in value) {
-            $inc[key] = value.increment;
-        } else {
-            $set[key] = value;
+        if (value === undefined) continue;
+        if (value && typeof value === "object" && !Array.isArray(value) && !(value instanceof Date) && !(value instanceof ObjectId)) {
+            if ("increment" in value) {
+                $inc[key] = value.increment;
+                continue;
+            }
+            if ("decrement" in value) {
+                $inc[key] = -Number(value.decrement);
+                continue;
+            }
         }
+        $set[key] = value;
     }
 
     if (UPDATED_AT_MODELS.has(model)) {
@@ -367,6 +404,77 @@ async function includeRelations(db, model, doc, include) {
     return result;
 }
 
+async function includeRelationsMany(db, model, docs, include) {
+    if (!docs.length || !include) return docs;
+    if (docs.length === 1) {
+        return [await includeRelations(db, model, docs[0], include)];
+    }
+
+    if (model === "user" && (include.wallet || include._count?.select?.orders)) {
+        const tgIds = [...new Set(docs.map((d) => (d.telegramId ? String(d.telegramId) : null)).filter(Boolean))];
+        const [wallets, orderCounts] = await Promise.all([
+            include.wallet && tgIds.length
+                ? prisma.wallet.findMany({ where: { odelegramId: { in: tgIds } }, select: include.wallet?.select }).catch(() => [])
+                : [],
+            include._count?.select?.orders && tgIds.length
+                ? db.collection(MODEL_COLLECTIONS.order)
+                    .aggregate([
+                        { $match: { odelegramId: { $in: tgIds } } },
+                        { $group: { _id: "$odelegramId", count: { $sum: 1 } } },
+                    ])
+                    .toArray()
+                    .catch(() => [])
+                : [],
+        ]);
+        const walletByTg = new Map(wallets.map((w) => [String(w.odelegramId), w]));
+        const countByTg = new Map(orderCounts.map((r) => [String(r._id), r.count]));
+        return docs.map((doc) => {
+            const out = { ...doc };
+            const tg = doc.telegramId ? String(doc.telegramId) : "";
+            if (include.wallet) out.wallet = (tg && walletByTg.get(tg)) || null;
+            if (include._count?.select?.orders) {
+                out._count = { ...(out._count || {}), orders: (tg && countByTg.get(tg)) || 0 };
+            }
+            return out;
+        });
+    }
+
+    if (model === "order" && (include.product || include.user || include.coupon)) {
+        const productIds = include.product ? [...new Set(docs.map((d) => d.productId).filter(Boolean))] : [];
+        const userIds = include.user ? [...new Set(docs.map((d) => d.userId).filter(Boolean))] : [];
+        const couponIds = include.coupon ? [...new Set(docs.map((d) => d.couponId).filter(Boolean))] : [];
+        const [products, users, coupons] = await Promise.all([
+            productIds.length ? prisma.product.findMany({ where: { id: { in: productIds } }, include: include.product?.include, select: include.product?.select }).catch(() => []) : [],
+            userIds.length ? prisma.user.findMany({ where: { id: { in: userIds } }, select: include.user?.select }).catch(() => []) : [],
+            couponIds.length ? prisma.coupon.findMany({ where: { id: { in: couponIds } }, select: include.coupon?.select }).catch(() => []) : [],
+        ]);
+        const prodMap = new Map(products.map((p) => [String(p.id), p]));
+        const userMap = new Map(users.map((u) => [String(u.id), u]));
+        const couponMap = new Map(coupons.map((c) => [String(c.id), c]));
+        return docs.map((doc) => {
+            const out = { ...doc };
+            if (include.product) out.product = (doc.productId && prodMap.get(String(doc.productId))) || null;
+            if (include.user) out.user = (doc.userId && userMap.get(String(doc.userId))) || null;
+            if (include.coupon) out.coupon = (doc.couponId && couponMap.get(String(doc.couponId))) || null;
+            return out;
+        });
+    }
+
+    if (model === "walletTransaction" && include.wallet) {
+        const walletIds = [...new Set(docs.map((d) => d.walletId).filter(Boolean))];
+        const wallets = walletIds.length
+            ? await prisma.wallet.findMany({ where: { id: { in: walletIds } }, select: include.wallet?.select }).catch(() => [])
+            : [];
+        const walletMap = new Map(wallets.map((w) => [String(w.id), w]));
+        return docs.map((doc) => ({
+            ...doc,
+            wallet: (doc.walletId && walletMap.get(String(doc.walletId))) || null,
+        }));
+    }
+
+    return Promise.all(docs.map((doc) => includeRelations(db, model, doc, include)));
+}
+
 async function findRaw(db, model, args = {}) {
     const collection = db.collection(MODEL_COLLECTIONS[model]);
     let cursor = collection.find(mapWhere(args.where));
@@ -387,7 +495,7 @@ async function findRaw(db, model, args = {}) {
         if (args.skip) docs = docs.slice(args.skip);
         if (args.take) docs = docs.slice(0, args.take);
     }
-    const withIncludes = await Promise.all(docs.map((doc) => includeRelations(db, model, doc, args.include)));
+    const withIncludes = await includeRelationsMany(db, model, docs, args.include);
     return args.select ? withIncludes.map((doc) => applySelect(doc, args.select)) : withIncludes;
 }
 
@@ -469,18 +577,21 @@ class ModelDelegate {
 
     async upsert(args = {}) {
         const collection = await this.collection();
-        const now = new Date();
-        const setData = { ...(args.update || {}), ...(UPDATED_AT_MODELS.has(this.model) ? { updatedAt: now } : {}) };
+        const mappedUpdate = mapUpdateData(args.update || {}, this.model);
         const insertData = applyDefaults(this.model, args.create || {});
-        for (const key of Object.keys(setData)) {
+        for (const key of Object.keys(mappedUpdate.$set || {})) {
             delete insertData[key];
         }
+        for (const key of Object.keys(mappedUpdate.$inc || {})) {
+            delete insertData[key];
+        }
+        const updateDoc = {
+            ...mappedUpdate,
+            ...(Object.keys(insertData).length ? { $setOnInsert: insertData } : {}),
+        };
         const result = await collection.findOneAndUpdate(
             mapWhere(args.where),
-            {
-                $set: setData,
-                $setOnInsert: insertData,
-            },
+            updateDoc,
             { upsert: true, returnDocument: "after" },
         );
         return normalize(result);

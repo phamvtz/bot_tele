@@ -186,7 +186,7 @@ export async function checkAndUpgradeVip(userId) {
     const levels = await getVipLevels();
 
     // Enforce VIP expiration: if vipExpiresAt is set and has passed, reset to level 0
-    if (user.vipLevel > 0 && user.vipExpiresAt && new Date() > user.vipExpiresAt) {
+    if (user.vipLevel > 0 && user.vipExpiresAt && new Date() > new Date(user.vipExpiresAt)) {
         await prisma.user.update({
             where: { id: userId },
             data: { vipLevel: 0, vipExpiresAt: null },
@@ -248,15 +248,17 @@ export async function getVipDiscount(userId, prefetchedUser = null) {
 export async function getVipReferralBonus(userId, prefetchedUser = null) {
     const user = prefetchedUser || await prisma.user.findUnique({ where: { id: userId } });
     if (!user) return 5; // Default 5%
+    const expired = user.vipLevel > 0 && user.vipExpiresAt && new Date() > new Date(user.vipExpiresAt);
+    const effectiveVipLevel = expired ? 0 : (user.vipLevel || 0);
 
     const levels = await getVipLevels().catch(() => null);
     const cachedLevel = Array.isArray(levels)
-        ? levels.find((l) => l.level === user.vipLevel)
+        ? levels.find((l) => l.level === effectiveVipLevel)
         : null;
     if (cachedLevel) return cachedLevel.referralBonus || 5;
 
     const level = await prisma.vipLevel.findUnique({
-        where: { level: user.vipLevel },
+        where: { level: effectiveVipLevel },
     });
 
     return level?.referralBonus || 5;

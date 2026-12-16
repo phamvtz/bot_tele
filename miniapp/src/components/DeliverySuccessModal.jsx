@@ -12,14 +12,31 @@ export default function DeliverySuccessModal({ data, onClose }) {
   if (!data) return null;
 
   let parsedKey = data.apiKey || null;
+  let parsedRenew = null;
   if (!parsedKey && data.deliveryContent) {
     try {
       const maybe = JSON.parse(data.deliveryContent);
-      if (maybe && maybe.key) parsedKey = maybe;
+      if (maybe && (maybe.key || maybe.issuedKey)) {
+        parsedKey = {
+          ...maybe,
+          key: maybe.key || maybe.issuedKey,
+        };
+      } else if (maybe && maybe.action === "renew") {
+        parsedRenew = maybe;
+      }
     } catch {}
   }
 
-  const copyText = parsedKey?.key || data.deliveryContent || "";
+  const formattedRenewSummary = parsedRenew
+    ? [
+        parsedRenew.maskedKey ? `Key: ${parsedRenew.maskedKey}` : null,
+        Number(parsedRenew.addTokens) > 0 ? `+${formatTokensCompact(parsedRenew.addTokens)} tokens` : null,
+        Number(parsedRenew.addDays) > 0 ? `+${parsedRenew.addDays} ngày` : null,
+        parsedRenew.newExpiresAt ? `Hạn mới: ${new Date(parsedRenew.newExpiresAt).toLocaleString("vi-VN")}` : null,
+      ].filter(Boolean).join("\n")
+    : "";
+
+  const copyText = parsedKey?.key || formattedRenewSummary || data.deliveryContent || "";
 
   const handleCopy = async (text, label = "nội dung") => {
     const ok = await copyToClipboard(text);

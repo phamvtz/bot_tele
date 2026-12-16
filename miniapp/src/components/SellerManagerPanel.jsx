@@ -182,7 +182,7 @@ export default function SellerManagerPanel({ devApi, onGoTopup }) {
     hapticImpact("medium");
     setCreating(true);
     try {
-      const canNotifyOthers = meInfo?.role === "SUPPLIER" || (Array.isArray(meInfo?.scopes) && meInfo.scopes.includes("stock"));
+      const canNotifyOthers = me?.role === "SUPPLIER" || (Array.isArray(me?.scopes) && me.scopes.includes("stock"));
       const cleanTg = canNotifyOthers ? custTgId.trim() : "";
       const res = await sellerFetch("/keys", {
         method: "POST",
@@ -509,7 +509,7 @@ export default function SellerManagerPanel({ devApi, onGoTopup }) {
             </div>
           </div>
 
-          {(meInfo?.role === "SUPPLIER" || (Array.isArray(meInfo?.scopes) && meInfo.scopes.includes("stock"))) ? (
+          {(me?.role === "SUPPLIER" || (Array.isArray(me?.scopes) && me.scopes.includes("stock"))) ? (
             <div className="space-y-2">
               <label className="block text-[11.5px] text-zinc-400">
                 Telegram ID khách (bỏ trống nếu chỉ quản lý tại đây)

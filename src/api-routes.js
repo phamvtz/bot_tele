@@ -5,7 +5,8 @@ import { createReadStream } from "node:fs";
 import { unlink } from "node:fs/promises";
 import prisma from "./lib/prisma.js";
 import { adminAuth } from "./middleware/adminAuth.js";
-import { SECRET_SETTING_KEYS, isSecretSettingKey, isMaskedOrEmptySecretValue, maskSettingsForClient, maskProviderForClient, mergeProviderUpdate } from "./settings-mask.js";
+import { SECRET_SETTING_KEYS, isSecretSettingKey, isHiddenSettingKey, isMaskedOrEmptySecretValue, maskSettingsForClient, maskProviderForClient, mergeProviderUpdate } from "./settings-mask.js";
+import { normalizeCouponRecord } from "./coupon.js";
 import { getCryptoPayMe, getCryptoPayConfig, USD_STABLE_ASSETS } from "./payment/cryptopay.js";
 import { reconcileBankTransactions } from "./bank-reconcile.js";
 import { autoEnableOnStock, invalidateStockCache, resetLowStockUserNotified } from "./inventory.js";
@@ -39,9 +40,9 @@ import { invalidateShopConfig, getSepayApiKeySync } from "./shop-config.js";
 import { invalidateCategoryCache } from "./category.js";
 import { invalidateEmojiCache } from "./emoji-map.js";
 import { buildCustomEmojiCheckResult, normalizeCustomEmojiId } from "./icon-utils.js";
-import { reverseRefundTransaction } from "./wallet.js";
+import { reverseRefundTransaction, adminAddBalance, adminDeductBalance } from "./wallet.js";
 import { createGiftCode, updateGiftCode, createGiftCodeBatch, listGiftCodes, toggleGiftCode, deleteGiftCode, getGiftCodeRedemptions } from "./giftcode.js";
-import { getConfig as getGpt2apiConfig, getProfileConfig, invalidateGpt2apiConfig, invalidateGpt2apiGroups, listModelGroups, createApiKey, listKeyStatusesCached, renewApiKey, setApiKeyEnabled } from "./gpt2api.js";
+import { getConfig as getGpt2apiConfig, getProfileConfig, invalidateGpt2apiConfig, invalidateGpt2apiGroups, listModelGroups, createApiKey, listKeyStatusesCached, listAllProfilesKeyStatusesCached, lookupKeyStatus, renewApiKey, setApiKeyEnabled } from "./gpt2api.js";
 import { getProductTranslations, setProductTranslation, translateProductCopy } from "./product-i18n.js";
 import { parseProfiles, normalizeProfiles, serializeProfiles, MAX_PROFILES, KEY_SOURCE_NAMES, sourceSettingKey, resolveSourceProfileId } from "./apikey-profiles.js";
 import { listAllIssuedKeys, countAllIssuedKeys, setIssuedKeyHidden, saveIssuedKey, scanIssuedKeysForStatus, ADMIN_STATUS_SCAN_MAX, KeySource } from "./apikey-store.js";
@@ -560,9 +561,11 @@ router.get("/orders", async (req, res) => {
         }
         if (andClauses.length) where.AND = andClauses;
         if (req.query.startDate || req.query.endDate) {
-            where.createdAt = {};
-            if (req.query.startDate) where.createdAt.gte = new Date(req.query.startDate);
-            if (req.query.endDate) where.createdAt.lte = new Date(req.query.endDate + "T23:59:59");
+            const gte = parseVnDateBound(req.query.startDate, false);
+            const lte = parseVnDateBound(req.query.endDate, true);
+            if (gte || lte) {
+                where.createdAt = { ...(gte ? { gte } : {}), ...(lte ? { lte } : {}) };
+            }
         }
         const SORT_ORDERS = { createdAt: true, finalAmount: true, quantity: true };
         const sortField = SORT_ORDERS[req.query.sort] ? req.query.sort : "createdAt";
@@ -602,7 +605,16 @@ router.get("/orders/:id", async (req, res) => {
     } catch (e) { res.status(500).json({ error: e.message }); }
 });
 
-// Manual refund for an order
+function parseVnDateBound(raw, isEnd = false) {
+    const str = String(raw || "").trim();
+    if (!str) return null;
+    if (/^\d{4}-\d{2}-\d{2}$/.test(str)) {
+        const d = new Date(`${str}T${isEnd ? "23:59:59.999" : "00:00:00.000"}+07:00`);
+        return Number.isNaN(d.getTime()) ? null : d;
+    }
+    const d = new Date(str);
+    return Number.isNaN(d.getTime()) ? null : d;
+}
 router.post("/orders/:id/refund", async (req, res) => {
     try {
         const order = await prisma.order.findUnique({ where: { id: req.params.id } });
@@ -611,13 +623,38 @@ router.post("/orders/:id/refund", async (req, res) => {
             return res.status(400).json({ error: `Chỉ hoàn được đơn PAID/CANCELED/DELIVERING, hiện là ${order.status}` });
         }
 
+        if (order.status === "CANCELED") {
+            let hasPaymentProof = Boolean(order.walletSettledAt || order.manualPaidAt);
+            if (!hasPaymentProof) {
+                const [purchaseTx, settledEvent] = await Promise.all([
+                    prisma.walletTransaction?.findFirst?.({
+                        where: { orderId: order.id, type: "PURCHASE", status: "SUCCESS" },
+                    }).catch(() => null),
+                    prisma.paymentEvent?.findFirst?.({
+                        where: { targetId: order.id, status: "PROCESSED" },
+                    }).catch(() => null),
+                ]);
+                const legacyNonInvoiceRef = Boolean(
+                    order.paymentRef
+                    && !String(order.paymentRef).startsWith("CRYPTOPAY:INVOICE:"),
+                );
+                hasPaymentProof = Boolean(purchaseTx || settledEvent || legacyNonInvoiceRef);
+            }
+            if (!hasPaymentProof) {
+                return res.status(400).json({
+                    error: "Đơn đã hủy nhưng chưa có giao dịch thanh toán hợp lệ — không thể hoàn tiền.",
+                });
+            }
+        }
+
         // Idempotent check: chặn refund 2 lần cho cùng 1 order (admin click trùng,
-        // hoặc đơn đã tự refund OUT_OF_STOCK rồi).
+        // hoặc đơn đã tự refund OUT_OF_STOCK rồi). Bỏ qua bản hoàn đã bị thu hồi.
         const existingRefund = await prisma.walletTransaction.findFirst({
             where: {
                 orderId: order.id,
                 type: "REFUND",
                 status: { in: ["SUCCESS", "PENDING"] },
+                reversedAt: null,
             },
         });
         if (existingRefund) {
@@ -851,45 +888,31 @@ router.get("/users", async (req, res) => {
 router.put("/users/:id/wallet", async (req, res) => {
     try {
         const { amount, note } = req.body;
-        const amt = Number(amount);
-        if (!amt || isNaN(amt)) return res.status(400).json({ error: "Số tiền không hợp lệ" });
+        const amt = Math.round(Number(amount));
+        if (!amt || !Number.isFinite(amt)) return res.status(400).json({ error: "Số tiền không hợp lệ" });
         const user = await prisma.user.findUnique({ where: { id: req.params.id } });
         if (!user) return res.status(404).json({ error: "User not found" });
-        let wallet = await prisma.wallet.findUnique({ where: { odelegramId: user.telegramId } });
-        if (!wallet) {
-            wallet = await prisma.wallet.create({ data: { odelegramId: user.telegramId, balance: 0 } });
+
+        const desc = note || "Admin điều chỉnh";
+        const result = amt > 0
+            ? await adminAddBalance(user.telegramId, amt, "web-admin", desc)
+            : await adminDeductBalance(user.telegramId, Math.abs(amt), "web-admin", desc);
+        if (!result?.success) {
+            return res.status(400).json({ error: result?.error || "Điều chỉnh số dư thất bại" });
         }
-        const balanceBefore = wallet.balance;
-        // Chặn trừ quá số dư → ví âm.
-        if (amt < 0 && balanceBefore + amt < 0) {
-            return res.status(400).json({ error: `Số dư không đủ để trừ. Hiện có ${balanceBefore.toLocaleString("vi-VN")}đ` });
-        }
-        // Cập nhật NGUYÊN TỬ bằng increment (tránh lost-update khi 2 request đồng thời).
-        const updatedWallet = await prisma.wallet.update({
-            where: { id: wallet.id },
-            data: { balance: { increment: amt } },
-        });
-        const balanceAfter = updatedWallet.balance;
-        await prisma.walletTransaction.create({ data: {
-            walletId: wallet.id,
-            amount: amt,
-            type: amt > 0 ? "ADMIN_ADD" : "ADMIN_DEDUCT",
-            balanceBefore,
-            balanceAfter,
-            description: note || "Admin điều chỉnh",
-            status: "SUCCESS",
-        }});
+        const balanceAfter = result.newBalance;
+        const balanceBefore = balanceAfter - amt;
         logAction("web-admin", "ADJUST_WALLET", req.params.id, { amount: amt, note });
 
         // Notify user via Telegram
         if (_bot && user.telegramId) {
-            const sign = amt > 0 ? "+" : "";
+            const sign = amt > 0 ? "+" : "-";
             const emoji = amt > 0 ? "✅" : "⚠️";
             const action = amt > 0 ? "Cộng tiền" : "Trừ tiền";
             const msg = `${emoji} <b>${action} số dư ví</b>\n\n` +
                 `💰 Số tiền: <b>${sign}${Math.abs(amt).toLocaleString("vi-VN")}đ</b>\n` +
                 `💳 Số dư mới: <b>${balanceAfter.toLocaleString("vi-VN")}đ</b>` +
-                (note ? `\n📝 Lý do: ${note}` : "");
+                (note ? `\n📝 Lý do: ${escapeHtml(String(note))}` : "");
             _bot.telegram.sendMessage(user.telegramId, msg, { parse_mode: "HTML" }).catch(() => {});
         }
 
@@ -972,9 +995,11 @@ router.get("/transactions", async (req, res) => {
             where.OR = orClauses;
         }
         if (req.query.startDate || req.query.endDate) {
-            where.createdAt = {};
-            if (req.query.startDate) where.createdAt.gte = new Date(req.query.startDate);
-            if (req.query.endDate) where.createdAt.lte = new Date(req.query.endDate + "T23:59:59");
+            const gte = parseVnDateBound(req.query.startDate, false);
+            const lte = parseVnDateBound(req.query.endDate, true);
+            if (gte || lte) {
+                where.createdAt = { ...(gte ? { gte } : {}), ...(lte ? { lte } : {}) };
+            }
         }
         const SORT_TX = { createdAt: true, amount: true };
         const sortField = SORT_TX[req.query.sort] ? req.query.sort : "createdAt";
@@ -1049,31 +1074,77 @@ router.post("/transactions/:id/reverse-refund", async (req, res) => {
 });
 
 // ─── Coupons ─────────────────────────────────────────────────────────────────
+function parseVipOnlyInput(vipOnly) {
+    if (vipOnly === true) return 1;
+    if (vipOnly === false || vipOnly == null || vipOnly === "") return 0;
+    const n = Math.floor(Number(vipOnly));
+    return Number.isFinite(n) && n >= 0 ? Math.min(4, n) : 0;
+}
+
 router.get("/coupons", async (req, res) => {
     try {
-        const coupons = await prisma.coupon.findMany({ orderBy: { createdAt: "desc" } });
-        res.json({ coupons });
+        const rows = await prisma.coupon.findMany({ orderBy: { createdAt: "desc" } });
+        res.json({ coupons: rows.map(normalizeCouponRecord) });
     } catch (e) { res.status(500).json({ error: e.message }); }
 });
 
 router.post("/coupons", async (req, res) => {
     try {
-        const { code, discountType, discountValue, maxUses, expiresAt, vipOnly } = req.body;
+        const { code, discountType, discount, discountValue, maxDiscount, minOrder, maxUses, expiresAt, vipOnly, isActive } = req.body;
+        const cleanCode = String(code || "").trim().toUpperCase();
+        if (!cleanCode) return res.status(400).json({ error: "Mã coupon không được để trống" });
+        const rawVal = Number(discount ?? discountValue);
+        if (!Number.isFinite(rawVal) || rawVal <= 0) {
+            return res.status(400).json({ error: "Giá trị giảm giá phải lớn hơn 0" });
+        }
+        const safeType = discountType === "FIXED" ? "FIXED" : "PERCENT";
+        if (safeType === "PERCENT" && rawVal > 100) {
+            return res.status(400).json({ error: "Mức giảm % không được vượt quá 100%" });
+        }
         const coupon = await prisma.coupon.create({
-            data: { code: code.toUpperCase(), discountType, discountValue: Number(discountValue), maxUses: maxUses ? Number(maxUses) : null, expiresAt: expiresAt ? new Date(expiresAt) : null, vipOnly: !!vipOnly },
+            data: {
+                code: cleanCode,
+                discountType: safeType,
+                discount: rawVal,
+                discountValue: rawVal,
+                maxDiscount: maxDiscount ? Number(maxDiscount) : null,
+                minOrder: minOrder ? Number(minOrder) : 0,
+                maxUses: maxUses ? Number(maxUses) : null,
+                expiresAt: expiresAt ? new Date(expiresAt) : null,
+                vipOnly: parseVipOnlyInput(vipOnly),
+                isActive: isActive === undefined ? true : Boolean(isActive),
+            },
         });
-        res.json(coupon);
+        res.json(normalizeCouponRecord(coupon));
     } catch (e) { res.status(500).json({ error: e.message }); }
 });
 
 router.put("/coupons/:id", async (req, res) => {
     try {
-        const { discountType, discountValue, maxUses, expiresAt, vipOnly } = req.body;
+        const { discountType, discount, discountValue, maxDiscount, minOrder, maxUses, expiresAt, vipOnly, isActive } = req.body;
+        const rawVal = Number(discount ?? discountValue);
+        if (!Number.isFinite(rawVal) || rawVal <= 0) {
+            return res.status(400).json({ error: "Giá trị giảm giá phải lớn hơn 0" });
+        }
+        const safeType = discountType === "FIXED" ? "FIXED" : "PERCENT";
+        if (safeType === "PERCENT" && rawVal > 100) {
+            return res.status(400).json({ error: "Mức giảm % không được vượt quá 100%" });
+        }
         const coupon = await prisma.coupon.update({
             where: { id: req.params.id },
-            data: { discountType, discountValue: Number(discountValue), maxUses: maxUses ? Number(maxUses) : null, expiresAt: expiresAt ? new Date(expiresAt) : null, vipOnly: !!vipOnly },
+            data: {
+                discountType: safeType,
+                discount: rawVal,
+                discountValue: rawVal,
+                ...(maxDiscount !== undefined ? { maxDiscount: maxDiscount ? Number(maxDiscount) : null } : {}),
+                ...(minOrder !== undefined ? { minOrder: minOrder ? Number(minOrder) : 0 } : {}),
+                maxUses: maxUses ? Number(maxUses) : null,
+                expiresAt: expiresAt ? new Date(expiresAt) : null,
+                vipOnly: parseVipOnlyInput(vipOnly),
+                ...(isActive !== undefined ? { isActive: Boolean(isActive) } : {}),
+            },
         });
-        res.json(coupon);
+        res.json(normalizeCouponRecord(coupon));
     } catch (e) { res.status(500).json({ error: e.message }); }
 });
 
@@ -1392,7 +1463,7 @@ router.get("/issued-keys/stats", async (req, res) => {
         const all = await prisma.issuedApiKey.findMany({
             select: {
                 quotaTokens: true, source: true, priceUsd: true, orderId: true,
-                externalId: true, expiresAt: true, renewCount: true,
+                externalId: true, profileId: true, expiresAt: true, renewCount: true,
             },
         });
         // Hardcode danh sách nguồn: thêm nguồn mới vào KeySource mà quên thêm ở đây
@@ -1419,14 +1490,13 @@ router.get("/issued-keys/stats", async (req, res) => {
 
         // Sức khoẻ đội key ngay lúc này. Đây là con số admin cần để biết hôm nay
         // có bao nhiêu khách đang cần mời gia hạn.
-        const statuses = await listKeyStatusesCached().catch(() => ({ ok: false, byId: new Map() }));
-        const byId = statuses?.byId instanceof Map ? statuses.byId : new Map();
+        const statuses = await listAllProfilesKeyStatusesCached().catch(() => ({ ok: false, byId: new Map() }));
         const now = Date.now();
         const byStatus = { active: 0, low: 0, exhausted: 0, expired: 0, disabled: 0, missing: 0 };
         let renewedKeys = 0;
         let renewTotal = 0;
         for (const k of all) {
-            byStatus[liveKeyView(k, byId.get(k.externalId), now, 0).status] += 1;
+            byStatus[liveKeyView(k, lookupKeyStatus(statuses, k), now, 0).status] += 1;
             const n = Number(k.renewCount) || 0;
             if (n > 0) { renewedKeys += 1; renewTotal += n; }
         }
@@ -1487,10 +1557,9 @@ router.get("/issued-keys", async (req, res) => {
         const status = ISSUED_KEY_STATUSES.includes(req.query.status) ? req.query.status : "";
 
         const [statuses, shopCfg] = await Promise.all([
-            listKeyStatusesCached().catch(() => ({ ok: false, byId: new Map() })),
+            listAllProfilesKeyStatusesCached().catch(() => ({ ok: false, byId: new Map() })),
             getGpt2apiConfig().catch(() => ({})),
         ]);
-        const byId = statuses?.byId instanceof Map ? statuses.byId : new Map();
         const now = Date.now();
         const refPrice = shopCfg.quotaRefPrice ?? 0;
 
@@ -1521,7 +1590,7 @@ router.get("/issued-keys", async (req, res) => {
         let scanned = null;
         if (status) {
             const all = await scanIssuedKeysForStatus({ source, q, telegramIds });
-            const kept = all.filter((k) => liveKeyView(k, byId.get(k.externalId), now, refPrice).status === status);
+            const kept = all.filter((k) => liveKeyView(k, lookupKeyStatus(statuses, k), now, refPrice).status === status);
             total = kept.length;
             scanned = all.length;
             rows = kept.slice((page - 1) * limit, page * limit);
@@ -1583,7 +1652,7 @@ router.get("/issued-keys", async (req, res) => {
                 lastRenewAt: k.lastRenewAt || null,
                 notifyStage: Number(k.notifyStage) || 0,
                 notifyAt: k.notifyAt || null,
-                ...liveKeyView(k, byId.get(k.externalId), now, refPrice),
+                ...liveKeyView(k, lookupKeyStatus(statuses, k), now, refPrice),
             };
         });
         res.json({
@@ -1676,8 +1745,8 @@ router.get("/issued-keys/:id", async (req, res) => {
             k.giftCodeId ? prisma.giftCode.findUnique({ where: { id: k.giftCodeId } }).catch(() => null) : null,
             prisma.user.findUnique({ where: { telegramId: String(k.telegramId) } }).catch(() => null),
             prisma.giftCodeRedemption.findFirst({ where: { issuedKeyId: k.id } }).catch(() => null),
-            listKeyStatusesCached().catch(() => ({ ok: false, byId: new Map() })),
-            getGpt2apiConfig().catch(() => ({})),
+            listAllProfilesKeyStatusesCached().catch(() => ({ ok: false, byId: new Map() })),
+            (k.profileId != null ? getProfileConfig(k.profileId) : getGpt2apiConfig()).catch(() => ({})),
             // Mọi đơn GIA HẠN của chính key này — "khách đã nạp thêm mấy lần, mỗi
             // lần bao nhiêu" là câu admin hay phải trả lời nhất khi hỗ trợ.
             prisma.order.findMany({
@@ -1685,10 +1754,9 @@ router.get("/issued-keys/:id", async (req, res) => {
                 orderBy: { createdAt: "desc" }, take: 50,
             }).catch(() => []),
         ]);
-        const byId = statuses?.byId instanceof Map ? statuses.byId : new Map();
         res.json({
             key: k, // nguyên văn — admin cần để trace / hỗ trợ khách
-            live: liveKeyView(k, byId.get(k.externalId), Date.now(), shopCfg.quotaRefPrice ?? 0),
+            live: liveKeyView(k, lookupKeyStatus(statuses, k), Date.now(), shopCfg.quotaRefPrice ?? 0),
             order: order ? {
                 id: order.id, code: String(order.id).slice(-8).toUpperCase(), status: order.status,
                 displayFinalUsd: order.displayFinalUsd ?? null, finalAmount: order.finalAmount ?? null,
@@ -1824,8 +1892,8 @@ router.get("/key-orders", async (req, res) => {
         const kind = String(req.query.kind || "").trim().toLowerCase(); // "new" | "renew"
         const profileId = req.query.profileId !== undefined && req.query.profileId !== "" ? Number(req.query.profileId) : null;
         const q = String(req.query.q || "").trim();
-        const startDate = req.query.startDate ? new Date(req.query.startDate) : null;
-        const endDate = req.query.endDate ? new Date(req.query.endDate + "T23:59:59.999Z") : null;
+        const startDate = parseVnDateBound(req.query.startDate, false);
+        const endDate = parseVnDateBound(req.query.endDate, true);
 
         const where = {
             OR: [
@@ -2030,11 +2098,35 @@ router.get("/key-orders", async (req, res) => {
 // Admin thử giao lại đơn hàng key bị lỗi
 router.post("/key-orders/:id/retry", async (req, res) => {
     try {
-        const order = await prisma.order.findUnique({ where: { id: req.params.id } });
+        const order = await prisma.order.findUnique({ where: { id: req.params.id }, include: { product: true } });
         if (!order) return res.status(404).json({ error: "Không tìm thấy đơn" });
-        if (order.status === "CANCELED") return res.status(400).json({ error: "Đơn đã bị huỷ, không thể giao lại" });
+        if (!SETTLED_ORDER_STATUSES.includes(order.status)) {
+            return res.status(400).json({ error: `Chỉ giao lại được đơn đã thanh toán (PAID/DELIVERING/DELIVERED), hiện là ${order.status}` });
+        }
 
-        if (!(order.deliveryContent && String(order.deliveryContent).trim()) && String(order.deliveryRef || "").endsWith("_WIP")) {
+        // Đơn đã có deliveryContent: chỉ gửi lại key đã lưu, không tạo key mới và không cộng lại VIP spending.
+        if (order.deliveryContent && String(order.deliveryContent).trim()) {
+            const { resendStoredOrderDelivery } = await import("./delivery.js");
+            const user = order.userId
+                ? await prisma.user.findUnique({ where: { id: order.userId }, select: { language: true } }).catch(() => null)
+                : null;
+            const sent = await resendStoredOrderDelivery({
+                telegram: _bot?.telegram || null,
+                order,
+                product: order.product,
+                lang: user?.language || "vi",
+            });
+            if (order.status !== "DELIVERED") {
+                await prisma.order.update({
+                    where: { id: order.id },
+                    data: { status: "DELIVERED", deliveryError: null },
+                });
+            }
+            await logAction("web-admin", "RETRY_KEY_DELIVERY_RESEND", order.id, sent);
+            return res.json({ ok: true, status: "DELIVERED", resent: true, ...sent });
+        }
+
+        if (String(order.deliveryRef || "").endsWith("_WIP")) {
             return res.status(409).json({
                 ok: false,
                 blocked: true,
@@ -2085,9 +2177,11 @@ router.get("/audit-logs", async (req, res) => {
         if (req.query.adminId) where.adminId = req.query.adminId;
         if (req.query.target) where.target = { contains: req.query.target };
         if (req.query.startDate || req.query.endDate) {
-            where.createdAt = {};
-            if (req.query.startDate) where.createdAt.gte = new Date(req.query.startDate);
-            if (req.query.endDate) where.createdAt.lte = new Date(req.query.endDate + "T23:59:59");
+            const gte = parseVnDateBound(req.query.startDate, false);
+            const lte = parseVnDateBound(req.query.endDate, true);
+            if (gte || lte) {
+                where.createdAt = { ...(gte ? { gte } : {}), ...(lte ? { lte } : {}) };
+            }
         }
         const [logs, total] = await Promise.all([
             prisma.auditLog.findMany({ where, skip: (page - 1) * limit, take: limit, orderBy: { createdAt: "desc" } }),
@@ -2299,9 +2393,19 @@ router.post("/settings/check-icons", async (req, res) => {
 router.put("/settings", async (req, res) => {
     try {
         const rawUpdates = { ...req.body };
+        const clearKeys = Array.isArray(rawUpdates.__clearKeys)
+            ? rawUpdates.__clearKeys.map((k) => String(k || "").trim()).filter((k) => k && !isHiddenSettingKey(k))
+            : [];
+        delete rawUpdates.__clearKeys;
+        if (clearKeys.length) {
+            await Promise.all(
+                clearKeys.map((k) => prisma.setting.delete({ where: { key: k } }).catch(() => null)),
+            );
+        }
         const updates = {};
         for (const [k, v] of Object.entries(rawUpdates)) {
             if (k.endsWith("_SET")) continue;
+            if (isHiddenSettingKey(k)) continue;
             if (isSecretSettingKey(k) && isMaskedOrEmptySecretValue(v)) continue;
             updates[k] = v;
         }
@@ -3034,7 +3138,8 @@ router.post("/stock-items/bulk-items", async (req, res) => {
 
 router.delete("/stock-items/:id", async (req, res) => {
     try {
-        await prisma.stockItem.delete({ where: { id: req.params.id } });
+        const deleted = await prisma.stockItem.delete({ where: { id: req.params.id } });
+        invalidateStockCache(deleted?.productId || undefined);
         logAction("web-admin", "DELETE_STOCK_ITEM", req.params.id);
         res.json({ ok: true });
     } catch (e) { res.status(500).json({ error: e.message }); }
@@ -3043,6 +3148,7 @@ router.delete("/stock-items/:id", async (req, res) => {
 router.delete("/products/:id/stock-unsold", async (req, res) => {
     try {
         const result = await prisma.stockItem.deleteMany({ where: { productId: req.params.id, isSold: false } });
+        invalidateStockCache(req.params.id);
         logAction("web-admin", "CLEAR_UNSOLD_STOCK", req.params.id, { deleted: result.count });
         res.json({ deleted: result.count });
     } catch (e) { res.status(500).json({ error: e.message }); }
@@ -3088,6 +3194,27 @@ router.post("/broadcast/send", async (req, res) => {
 });
 
 // ─── Export CSV ───────────────────────────────────────────────────────────────
+function streamCsvFile(res, filepath, filename) {
+    res.setHeader("Content-Disposition", `attachment; filename="${filename}"`);
+    res.setHeader("Content-Type", "text/csv; charset=utf-8");
+    const stream = createReadStream(filepath);
+    let cleaned = false;
+    const cleanup = () => {
+        if (cleaned) return;
+        cleaned = true;
+        stream.destroy();
+        unlink(filepath).catch(() => {});
+    };
+    stream.on("error", (err) => {
+        cleanup();
+        if (!res.headersSent) res.status(500).json({ error: err.message });
+        else res.destroy(err);
+    });
+    res.on("finish", cleanup);
+    res.on("close", cleanup);
+    stream.pipe(res);
+}
+
 router.get("/export/orders", async (req, res) => {
     try {
         const { filepath, filename } = await exportOrdersCSV({
@@ -3096,33 +3223,21 @@ router.get("/export/orders", async (req, res) => {
             start: req.query.start || req.query.startDate || null,
             end: req.query.end || req.query.endDate || null,
         });
-        res.setHeader("Content-Disposition", `attachment; filename="${filename}"`);
-        res.setHeader("Content-Type", "text/csv; charset=utf-8");
-        const stream = createReadStream(filepath);
-        stream.pipe(res);
-        res.on("finish", () => unlink(filepath).catch(() => {}));
+        streamCsvFile(res, filepath, filename);
     } catch (e) { res.status(500).json({ error: e.message }); }
 });
 
 router.get("/export/revenue", async (req, res) => {
     try {
         const { filepath, filename } = await exportRevenueCSV(Number(req.query.days) || 30);
-        res.setHeader("Content-Disposition", `attachment; filename="${filename}"`);
-        res.setHeader("Content-Type", "text/csv; charset=utf-8");
-        const stream = createReadStream(filepath);
-        stream.pipe(res);
-        res.on("finish", () => unlink(filepath).catch(() => {}));
+        streamCsvFile(res, filepath, filename);
     } catch (e) { res.status(500).json({ error: e.message }); }
 });
 
 router.get("/export/users", async (req, res) => {
     try {
         const { filepath, filename } = await exportUsersCSV();
-        res.setHeader("Content-Disposition", `attachment; filename="${filename}"`);
-        res.setHeader("Content-Type", "text/csv; charset=utf-8");
-        const stream = createReadStream(filepath);
-        stream.pipe(res);
-        res.on("finish", () => unlink(filepath).catch(() => {}));
+        streamCsvFile(res, filepath, filename);
     } catch (e) { res.status(500).json({ error: e.message }); }
 });
 
@@ -3276,13 +3391,13 @@ router.post("/complaints/:id/reply", async (req, res) => {
             data: { messages, status: c.status === "OPEN" ? "IN_PROGRESS" : c.status, updatedAt: new Date() },
         });
 
-        // Gửi tin nhắn cho user qua bot (nếu có)
+        // Gửi tin nhắn cho user qua bot (nếu có) — dùng HTML escape tránh vỡ Markdown khi có ký tự _ hoặc *
         if (_bot && c.odelegramId) {
             try {
                 await _bot.telegram.sendMessage(
                     c.odelegramId,
-                    `💬 *Phản hồi khiếu nại #${String(c.id).slice(-6).toUpperCase()}*\n\n${message.trim()}`,
-                    { parse_mode: "Markdown" }
+                    `💬 <b>Phản hồi khiếu nại #${escapeHtml(String(c.id).slice(-6).toUpperCase())}</b>\n\n${escapeHtml(message.trim())}`,
+                    { parse_mode: "HTML" }
                 );
             } catch (err) { console.log("[complaint reply] notify fail:", err.message); }
         }
@@ -3646,6 +3761,12 @@ router.get("/db/collections/:collection", async (req, res) => {
             // Key sk-* là bí mật của khách — che ở trình xem DB (trang "Cửa hàng
             // API key" mới là nơi xem đầy đủ, có kiểm soát).
             if (name === "issuedApiKeys" && copy.key) copy.key = maskIssuedKey(copy.key);
+            if (name === "orders" && copy.deliveryContent) {
+                copy.deliveryContent = "[REDACTED_DELIVERY_CONTENT]";
+            }
+            if (name === "stockItems" && copy.content) {
+                copy.content = copy.isSold ? "[REDACTED_SOLD_STOCK]" : "[REDACTED_UNSOLD_STOCK]";
+            }
             if (name === "settings" && copy.key) {
                 if (isSecretSettingKey(copy.key) && copy.value) {
                     copy.value = maskIssuedKey(copy.value);
@@ -3653,6 +3774,12 @@ router.get("/db/collections/:collection", async (req, res) => {
                     copy.value = String(copy.value).replace(/"adminToken"\s*:\s*"([^"]+)"/g, (_m, tok) => `"adminToken":"${maskIssuedKey(tok)}"`);
                 } else if (copy.key === "api_providers" && copy.value) {
                     copy.value = String(copy.value).replace(/"apiKey"\s*:\s*"([^"]+)"/g, (_m, tok) => `"apiKey":"${maskIssuedKey(tok)}"`);
+                } else if (copy.key === "seller_api_keys" && copy.value) {
+                    copy.value = String(copy.value)
+                        .replace(/"(key|secret|token|keyHash)"\s*:\s*"([^"]+)"/g, (_m, fld, tok) => `"${fld}":"${maskIssuedKey(tok)}"`)
+                        .replace(/\bsk_[A-Za-z0-9_-]{8,}\b/g, (tok) => maskIssuedKey(tok));
+                } else if (isHiddenSettingKey(copy.key) && copy.value) {
+                    copy.value = "[REDACTED_HIDDEN_SETTING]";
                 }
             }
             return copy;

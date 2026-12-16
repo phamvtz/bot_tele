@@ -89,7 +89,7 @@ export default function Customers() {
   const adjustMut = useMutation({
     mutationFn: ({ id, amount, note }) => api.adjustWallet(id, { amount, note }),
     onSuccess: () => {
-      qc.invalidateQueries(["users"]);
+      qc.invalidateQueries({ queryKey: ["users"] });
       setWalletModal(null);
       setWalletAmount("");
       setWalletNote("");
@@ -99,7 +99,7 @@ export default function Customers() {
   const pointsMut = useMutation({
     mutationFn: ({ target, deltaPoints, reason }) => api.adjustReferralPoints({ target, deltaPoints, reason }),
     onSuccess: () => {
-      qc.invalidateQueries(["users"]);
+      qc.invalidateQueries({ queryKey: ["users"] });
       setPointsModal(null);
       setPointsDelta("5");
       setPointsReason("");
@@ -109,7 +109,7 @@ export default function Customers() {
   const blockMut = useMutation({
     mutationFn: ({ id, block }) => block ? api.blockUser(id) : api.unblockUser(id),
     onSuccess: (updated, vars) => {
-      qc.invalidateQueries(["users"]);
+      qc.invalidateQueries({ queryKey: ["users"] });
       setDetailUser((u) => u ? { ...u, isBlocked: vars.block } : null);
     },
   });
@@ -117,14 +117,14 @@ export default function Customers() {
   const notificationMut = useMutation({
     mutationFn: ({ id, mode }) => api.setOrderNotifications(id, mode),
     onSuccess: (updated, vars) => {
-      qc.invalidateQueries(["users"]);
+      qc.invalidateQueries({ queryKey: ["users"] });
       setDetailUser((u) => u ? { ...u, orderNotificationMode: vars.mode } : null);
     },
   });
 
   const { data: userOrdersData, isLoading: userOrdersLoading } = useQuery({
     queryKey: ["user-orders", detailUser?.id],
-    queryFn: () => api.orders({ userId: detailUser.id, limit: 10 }),
+    queryFn: () => api.userOrders(detailUser.id, { limit: 20 }),
     enabled: !!detailUser && detailTab === "orders",
   });
 
@@ -152,7 +152,7 @@ export default function Customers() {
     const ids = [...selected];
     if (!confirm(`${block ? "Khóa" : "Mở khóa"} ${ids.length} tài khoản?`)) return;
     await Promise.allSettled(ids.map(id => api[block ? "blockUser" : "unblockUser"](id)));
-    qc.invalidateQueries(["users"]);
+    qc.invalidateQueries({ queryKey: ["users"] });
     clearSelection();
   }
 

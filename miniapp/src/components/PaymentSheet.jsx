@@ -15,12 +15,18 @@ export default function PaymentSheet({
 }) {
   const [checking, setChecking] = useState(false);
   const [canceling, setCanceling] = useState(false);
+  const [orderPhase, setOrderPhase] = useState("PENDING");
   const [now, setNow] = useState(Date.now());
   const { showToast } = useToast();
 
   const payment = session?.payment;
   const isOrder = session?.mode === "order";
   const targetId = session?.targetId;
+  const isSettledDelivering = isOrder && (orderPhase === "PAID" || orderPhase === "DELIVERING");
+
+  useEffect(() => {
+    setOrderPhase(session?.status || "PENDING");
+  }, [targetId, session?.status]);
 
   useEffect(() => {
     if (!session) return undefined;
@@ -38,7 +44,9 @@ export default function PaymentSheet({
           const res = await tmaFetch(`/orders/${targetId}`);
           if (cancelled) return;
           const st = res?.order?.status;
-          if (st === "DELIVERED") {
+          if (st === "PAID" || st === "DELIVERING") {
+            setOrderPhase(st);
+          } else if (st === "DELIVERED") {
             hapticNotify("success");
             onCompleted?.({
               mode: "order",
@@ -102,6 +110,9 @@ export default function PaymentSheet({
           title: session.title,
           deliveryContent: res.deliveryContent,
         });
+      } else if (isOrder && (res.status === "PAID" || res.status === "DELIVERING")) {
+        setOrderPhase(res.status);
+        showToast("Đã nhận thanh toán — hệ thống đang kích hoạt / giao hàng cho bạn!", "success");
       } else if (!isOrder && res.status === "SUCCESS") {
         hapticNotify("success");
         onCompleted?.({
@@ -169,6 +180,20 @@ export default function PaymentSheet({
           </button>
         </div>
 
+        {isSettledDelivering ? (
+          <div className="rounded-2xl bg-emerald-500/10 border border-emerald-500/30 p-5 text-center space-y-2.5 my-2">
+            <div className="w-8 h-8 rounded-full bg-emerald-500/20 border border-emerald-400/40 flex items-center justify-center mx-auto">
+              <span className="w-2.5 h-2.5 rounded-full bg-emerald-400 animate-ping" />
+            </div>
+            <div className="text-[15px] font-semibold text-emerald-300">
+              Đã ghi nhận thanh toán thành công!
+            </div>
+            <p className="text-[12.5px] text-zinc-300 leading-relaxed">
+              Hệ thống đang lấy sản phẩm / khởi tạo Key cho đơn hàng của bạn. Vui lòng <b>không chuyển khoản thêm</b> và chờ vài giây...
+            </p>
+          </div>
+        ) : (
+          <>
         {/* VIETQR */}
         {payment.kind === "vietqr" && (
           <div className="space-y-3.5">
@@ -318,6 +343,8 @@ export default function PaymentSheet({
             </button>
           </div>
         )}
+          </>
+        )}
 
         <div className="mt-4 space-y-2">
           <button
@@ -326,17 +353,27 @@ export default function PaymentSheet({
             onClick={handleManualCheck}
             className="w-full h-11 rounded-xl bg-zinc-100 hover:bg-white text-zinc-950 font-semibold text-[14px] transition-colors disabled:opacity-50"
           >
-            {checking ? "Đang kiểm tra..." : tr(lang, "checkPayment")}
+            {checking ? "Đang kiểm tra..." : isSettledDelivering ? "Kiểm tra trạng thái giao hàng" : tr(lang, "checkPayment")}
           </button>
 
-          <button
-            type="button"
-            disabled={canceling}
-            onClick={handleCancel}
-            className="w-full h-10 rounded-xl text-zinc-400 hover:text-zinc-200 text-[13px] font-medium transition-colors"
-          >
-            {isOrder ? tr(lang, "cancelOrder") : "Thu gọn"}
-          </button>
+          {!isSettledDelivering ? (
+            <button
+              type="button"
+              disabled={canceling}
+              onClick={handleCancel}
+              className="w-full h-10 rounded-xl text-zinc-400 hover:text-zinc-200 text-[13px] font-medium transition-colors"
+            >
+              {isOrder ? tr(lang, "cancelOrder") : "Thu gọn"}
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={onClose}
+              className="w-full h-10 rounded-xl text-zinc-400 hover:text-zinc-200 text-[13px] font-medium transition-colors"
+            >
+              Thu gọn (vẫn tự giao ở nền)
+            </button>
+          )}
         </div>
       </div>
     </div>

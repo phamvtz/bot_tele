@@ -62,7 +62,9 @@ import {
     getProfileConfig,
     listKeyStatusesCached,
     peekKeyStatuses,
+    peekKeyStatusesForProfiles,
     warmKeyStatuses,
+    warmKeyStatusesForProfiles,
     getKeyStatusesFor,
     getKeyStatus,
 } from "./gpt2api.js";
@@ -1351,9 +1353,18 @@ export function createTmaApiRouter(deps = {}) {
 
     async function quoteNewApiKey({ user, body }) {
         const b = body || {};
-        const profileId = (b.profileId === undefined || b.profileId === null || b.profileId === "")
-            ? null
-            : (Math.floor(Number(b.profileId)) || null);
+        let profileId = null;
+        if (b.profileId !== undefined && b.profileId !== null && b.profileId !== "") {
+            const pNum = Number(b.profileId);
+            if (!Number.isInteger(pNum) || pNum < 1) {
+                return { ok: false, status: 400, error: "Server profileId không hợp lệ." };
+            }
+            const allProfiles = await getProfiles({ onlyEnabled: false }).catch(() => []);
+            if (Array.isArray(allProfiles) && allProfiles.length > 0 && !allProfiles.some((p) => Number(p.profileId) === pNum)) {
+                return { ok: false, status: 400, error: "Máy chủ API Key được chọn không tồn tại." };
+            }
+            profileId = pNum;
+        }
 
         const cfg = await getProfileConfig(profileId).catch(() => null);
         if (!cfg?.configured || !cfg?.enabled) {
@@ -1478,6 +1489,8 @@ export function createTmaApiRouter(deps = {}) {
 
         let order = null;
         let priceVnd = 0;
+        let walletDebited = false;
+        let deliveryEntered = false;
         try {
             const method = String(req.body?.paymentMethod || "wallet").toLowerCase();
             const cleanRef = String(req.body?.clientRef || "").trim().slice(0, 100);
@@ -1562,15 +1575,28 @@ export function createTmaApiRouter(deps = {}) {
                     await prisma.order.update({ where: { id: order.id }, data: { status: "CANCELED" } }).catch(() => {});
                     return res.status(400).json({ error: paid.error || "Không thể trừ số dư ví." });
                 }
+                walletDebited = true;
 
-                await prisma.order.update({
-                    where: { id: order.id },
-                    data: { status: "PAID", paymentRef: paid.transaction?.id || `WALLET:${order.id}` },
-                });
+                const promoted = await promoteSettledWalletOrder(order.id).catch(() => null);
+                if (!promoted?.settled) {
+                    const settledAt = new Date();
+                    await prisma.order.update({
+                        where: { id: order.id },
+                        data: {
+                            status: "PAID",
+                            paymentRef: paid.transaction?.id || `WALLET:${order.id}`,
+                            walletSettledAt: settledAt,
+                        },
+                    });
+                    order.walletSettledAt = settledAt;
+                } else if (promoted.order) {
+                    order = { ...order, ...promoted.order };
+                }
                 order.status = "PAID";
                 balanceCache.invalidate(tgId);
 
                 const safeTg = buildCustomerTolerantTelegram(getBot()?.telegram || null, tgId);
+                deliveryEntered = true;
                 try {
                     await deliverOrderFn({ prisma, telegram: safeTg, order });
                 } catch (delivErr) {
@@ -1630,8 +1656,12 @@ export function createTmaApiRouter(deps = {}) {
             }
         } catch (err) {
             console.error("[tma/apikey/checkout] unexpected:", err);
-            if (order?.id && priceVnd > 0 && order.status === "PAID") {
-                await walletRefund(tgId, priceVnd, order.id, "Hoàn tiền: lỗi hệ thống khi tạo API key").catch(() => null);
+            if (order?.id && priceVnd > 0 && walletDebited && !deliveryEntered) {
+                await walletRefund(tgId, priceVnd, order.id, "Hoàn tiền: lỗi hệ thống trước khi giao API key").catch(() => null);
+                await prisma.order.update({
+                    where: { id: order.id },
+                    data: { status: "CANCELED", cancelReason: "pre_delivery_exception" },
+                }).catch(() => {});
             }
             res.status(500).json({ error: err.message });
         } finally {
@@ -1641,11 +1671,10 @@ export function createTmaApiRouter(deps = {}) {
 
     async function loadKeyStatusesFast(keys) {
         const empty = { ok: false, byId: new Map() };
-        const peek = peekKeyStatuses(null);
-        if (peek && peek.ageMs < MYKEYS_STALE_MS) {
-            return listKeyStatusesCached(null, 60_000, { staleMs: MYKEYS_STALE_MS }).catch(() => empty);
-        }
-        warmKeyStatuses(null);
+        const profileIds = [...new Set((keys || []).filter((k) => k.externalId).map((k) => k.profileId ?? null))];
+        const peekAll = peekKeyStatusesForProfiles(profileIds.length ? profileIds : [null], MYKEYS_STALE_MS);
+        if (peekAll) return peekAll;
+        warmKeyStatusesForProfiles(profileIds.length ? profileIds : [null]);
         const own = (keys || [])
             .filter((k) => k.externalId)
             .slice(0, 25)
@@ -2068,10 +2097,21 @@ export function createTmaApiRouter(deps = {}) {
                     return res.status(400).json({ error: paid.error || "Không thể trừ số dư ví." });
                 }
 
-                await prisma.order.update({
-                    where: { id: order.id },
-                    data: { status: "PAID", paymentRef: paid.transaction?.id || `WALLET:${order.id}` },
-                });
+                const promoted = await promoteSettledWalletOrder(order.id).catch(() => null);
+                if (!promoted?.settled) {
+                    const settledAt = new Date();
+                    await prisma.order.update({
+                        where: { id: order.id },
+                        data: {
+                            status: "PAID",
+                            paymentRef: paid.transaction?.id || `WALLET:${order.id}`,
+                            walletSettledAt: settledAt,
+                        },
+                    });
+                    order.walletSettledAt = settledAt;
+                } else if (promoted.order) {
+                    order = { ...order, ...promoted.order };
+                }
                 order.status = "PAID";
                 balanceCache.invalidate(tgId);
 
@@ -2174,9 +2214,37 @@ export function createTmaApiRouter(deps = {}) {
         }
     });
 
+    const _tmaWindowBuckets = new Map();
+    function checkTmaRateBucket(bucketKey, maxHits, windowMs = 60_000) {
+        const now = Date.now();
+        const entry = _tmaWindowBuckets.get(bucketKey);
+        if (!entry || now - entry.windowStart >= windowMs) {
+            _tmaWindowBuckets.set(bucketKey, { windowStart: now, count: 1 });
+            if (_tmaWindowBuckets.size > 5000) {
+                for (const [k, v] of _tmaWindowBuckets) {
+                    if (now - v.windowStart >= windowMs) _tmaWindowBuckets.delete(k);
+                }
+            }
+            return { ok: true };
+        }
+        if (entry.count >= maxHits) {
+            const retryAfterSec = Math.max(1, Math.ceil((entry.windowStart + windowMs - now) / 1000));
+            return { ok: false, retryAfterSec };
+        }
+        entry.count += 1;
+        return { ok: true };
+    }
+
     router.post("/wallet/deposit", tmaAuth, requireChannelJoin, async (req, res) => {
         try {
             const tgId = req.tmaUser.telegramId;
+            const depRate = checkTmaRateBucket(`tma_dep:${tgId}`, 8, 60_000);
+            if (!depRate.ok) {
+                return res.status(429).json({
+                    error: `Bạn tạo lệnh nạp quá nhanh. Vui lòng thử lại sau ${depRate.retryAfterSec} giây.`,
+                    retryAfterSec: depRate.retryAfterSec,
+                });
+            }
             const method = String(req.body?.method || "vietqr").toLowerCase();
             const usdVndRate = getUsdVndRate();
             const maxDeposit = await getMaxDeposit().catch(() => 0);
@@ -2415,7 +2483,11 @@ export function createTmaApiRouter(deps = {}) {
                 const list = await getCryptoPayInvoices({ invoiceIds: [invoiceId] }).catch(() => null);
                 const inv = Array.isArray(list?.items) ? list.items[0] : (Array.isArray(list) ? list[0] : null);
                 if (inv?.status === "paid") {
-                    await processCryptoPayInvoicePaid(inv, { telegram: getBot()?.telegram || null });
+                    await processCryptoPayInvoicePaid({
+                        invoice: inv,
+                        prisma,
+                        telegram: getBot()?.telegram || null,
+                    });
                 }
             } else if (tx.cryptoNetwork) {
                 await confirmDepositByCryptoScan(tx.id, tgId).catch(() => null);
@@ -2618,17 +2690,22 @@ export function createTmaApiRouter(deps = {}) {
                 const list = await getCryptoPayInvoices({ invoiceIds: [invoiceId] }).catch(() => null);
                 const inv = Array.isArray(list?.items) ? list.items[0] : (Array.isArray(list) ? list[0] : null);
                 if (inv?.status === "paid") {
-                    await processCryptoPayInvoicePaid(inv, { telegram: bot?.telegram || null });
+                    await processCryptoPayInvoicePaid({
+                        invoice: inv,
+                        prisma,
+                        telegram: bot?.telegram || null,
+                        deliverOrderFn,
+                    });
                 }
             } else if (isCryptoPaymentMethod(method)) {
                 const scan = await confirmOrderByCryptoScan(order.id, tgId).catch(() => null);
-                if (scan?.confirmed && scan.order?.status === "PAID") {
+                if ((scan?.confirmed || scan?.success) && scan.order?.status === "PAID") {
                     const safeTg = buildCustomerTolerantTelegram(bot?.telegram || null, tgId);
                     await deliverOrderFn({ prisma, telegram: safeTg, order: scan.order }).catch(() => {});
                 }
             } else if (method === "vietqr") {
                 const scan = await confirmOrderByBankScan(order.id, tgId).catch(() => null);
-                if (scan?.confirmed && scan.order?.status === "PAID") {
+                if ((scan?.confirmed || scan?.success) && scan.order?.status === "PAID") {
                     const safeTg = buildCustomerTolerantTelegram(bot?.telegram || null, tgId);
                     await deliverOrderFn({ prisma, telegram: safeTg, order: scan.order }).catch(() => {});
                 }
@@ -2750,6 +2827,13 @@ export function createTmaApiRouter(deps = {}) {
     router.post("/giftcode/redeem", tmaAuth, requireChannelJoin, async (req, res) => {
         try {
             const tgId = req.tmaUser.telegramId;
+            const gcRate = checkTmaRateBucket(`tma_gc:${tgId}`, 10, 60_000);
+            if (!gcRate.ok) {
+                return res.status(429).json({
+                    error: `Bạn nhập mã quá nhiều lần. Vui lòng chờ ${gcRate.retryAfterSec} giây.`,
+                    retryAfterSec: gcRate.retryAfterSec,
+                });
+            }
             const rawCode = String(req.body?.code || "").trim();
             if (!rawCode) {
                 return res.status(400).json({ error: "Vui lòng nhập mã Giftcode." });
@@ -2939,6 +3023,13 @@ export function createTmaApiRouter(deps = {}) {
 
     router.post("/referral/redeem-welcome", tmaAuth, requireChannelJoin, async (req, res) => {
         try {
+            const welRate = checkTmaRateBucket(`tma_wel:${req.tmaUser.telegramId}`, 10, 60_000);
+            if (!welRate.ok) {
+                return res.status(429).json({
+                    error: `Bạn thử mã quá nhiều lần. Vui lòng chờ ${welRate.retryAfterSec} giây.`,
+                    retryAfterSec: welRate.retryAfterSec,
+                });
+            }
             const rawCode = String(req.body?.code || req.tmaUser.refWelcomeCode || "").trim();
             if (!rawCode) {
                 return res.status(400).json({ error: "Vui lòng nhập mã quà chào mừng (WEL...)." });

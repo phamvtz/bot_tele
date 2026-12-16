@@ -1,4 +1,4 @@
-import { useState, useEffect } from "react";
+import { useState, useMemo } from "react";
 import { Link } from "react-router-dom";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import {
@@ -97,7 +97,7 @@ function ToggleSwitch({ checked, onChange, label, hint }) {
 export default function Referral() {
   const [tab, setTab] = useState("leaderboard");
   const [copied, setCopied] = useState(false);
-  const [form, setForm] = useState({});
+  const [edits, setEdits] = useState({});
   const [bonusTarget, setBonusTarget] = useState("");
   const [bonusDelta, setBonusDelta] = useState("5");
   const [bonusReason, setBonusReason] = useState("");
@@ -148,10 +148,10 @@ export default function Referral() {
 
   const eff = cfgData?.effective || {};
 
-  useEffect(() => {
-    if (!cfgData?.effective) return;
+  const baseForm = useMemo(() => {
+    if (!cfgData?.effective) return {};
     const e = cfgData.effective;
-    setForm({
+    return {
       referralEnabled: e.referralEnabled !== false,
       referralChannelId: e.channelId || "",
       referralChannelUrl: e.channelUrl || "",
@@ -213,14 +213,16 @@ export default function Referral() {
       referralRedeemBh3dPoints: String(e.redeemBh3dPoints ?? 2),
       referralRedeemBh7dPoints: String(e.redeemBh7dPoints ?? 3),
       referralRedeemGptPoints: String(e.redeemGptPoints ?? 5),
-    });
+    };
   }, [cfgData]);
 
-  const setF = (key, val) => setForm((p) => ({ ...p, [key]: val }));
+  const form = useMemo(() => ({ ...baseForm, ...edits }), [baseForm, edits]);
+  const setF = (key, val) => setEdits((p) => ({ ...p, [key]: val }));
 
   const saveMut = useMutation({
     mutationFn: (payload) => api.updateReferralConfig(payload),
     onSuccess: () => {
+      setEdits({});
       qc.invalidateQueries({ queryKey: ["referral-config"] });
     },
   });
@@ -228,6 +230,7 @@ export default function Referral() {
   const resetBatchMut = useMutation({
     mutationFn: () => api.resetReferralTokenBatch(),
     onSuccess: () => {
+      setEdits({});
       qc.invalidateQueries({ queryKey: ["referral-config"] });
     },
   });

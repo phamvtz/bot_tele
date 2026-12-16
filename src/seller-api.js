@@ -12,7 +12,7 @@ import {
 } from "./gpt2api.js";
 import {
     parseTokenAmount, parseRpmAmount, parseTpmAmount, parseDaysAmount, priceUsdForKey, keyPriceFactors,
-    MIN_KEY_RPM, MAX_KEY_RPM, MIN_KEY_TPM, MAX_KEY_TPM, DEFAULT_KEY_TPM, MIN_KEY_DAYS, MAX_KEY_DAYS,
+    MIN_BUY_TOKENS, MIN_KEY_RPM, MAX_KEY_RPM, MIN_KEY_TPM, MAX_KEY_TPM, DEFAULT_KEY_TPM, MIN_KEY_DAYS, MAX_KEY_DAYS,
 } from "./apikey-pricing.js";
 import { priceAddTokens, priceAddDays, remainingDaysForPricing, keyLifecycle, classifyKeyStatus, renewability, toDisplayTokens, computeRenewal } from "./apikey-renew.js";
 import {
@@ -271,7 +271,8 @@ function extractBearerOrApiKey(req) {
 }
 
 async function sellerAuth(req, res, next) {
-    const clientIp = req.ip || req.socket?.remoteAddress || "unknown";
+    try {
+        const clientIp = req.ip || req.socket?.remoteAddress || "unknown";
     const gate = _failedAuthLimiter.isBlocked(clientIp);
     if (gate.blocked) {
         res.setHeader("Retry-After", String(gate.retryAfterSec));
@@ -349,8 +350,12 @@ async function sellerAuth(req, res, next) {
         }
     }
 
-    req.apiKey = found;
-    next();
+        req.apiKey = found;
+        next();
+    } catch (err) {
+        console.error("[seller-api] sellerAuth error:", err.message);
+        return res.status(500).json({ error: "Lỗi xác thực hệ thống, vui lòng thử lại sau." });
+    }
 }
 
 // ─── Helper: Product ảo API Key ───────────────────────────────────────────────
@@ -631,7 +636,7 @@ router.get("/products", async (req, res) => {
         const [rawProducts, hiddenCategories] = await Promise.all([
             prisma.product.findMany({
                 where: { isActive: true },
-                select: { id: true, name: true, price: true, currency: true, deliveryMode: true, description: true, payload: true, categoryId: true },
+                select: { id: true, name: true, price: true, currency: true, deliveryMode: true, description: true, payload: true, categoryId: true, unlisted: true },
                 orderBy: { createdAt: "desc" },
             }),
             prisma.category?.findMany
@@ -639,9 +644,10 @@ router.get("/products", async (req, res) => {
                 : Promise.resolve([]),
         ]);
         const hiddenCategoryIds = new Set((hiddenCategories || []).map((c) => String(c.id)));
-        const products = filterProductsByVisibleCategories(rawProducts, hiddenCategoryIds);
+        const products = filterProductsByVisibleCategories(rawProducts, hiddenCategoryIds)
+            .filter((p) => !p.unlisted && p.deliveryMode !== "API_KEY");
         const apiStockById = await getApiCallStockCounts(products).catch(() => new Map());
-        const result = await Promise.all(products.map(async ({ payload: _payload, categoryId: _catId, ...p }) => {
+        const result = await Promise.all(products.map(async ({ payload: _payload, categoryId: _catId, unlisted: _unlisted, ...p }) => {
             if (p.deliveryMode === "STOCK_LINES") {
                 const stock = await getStockCount(p.id).catch(() => 0);
                 return { ...p, stock };
@@ -1009,7 +1015,7 @@ router.post("/quote", async (req, res) => {
             return res.status(409).json({ error: "Server này hiện đang tạm ngừng bán", code: "disabled" });
         }
 
-        const parsedTokens = parseTokenAmount(b.tokens ?? b.quotaTokens, { min: 1, max: Number(cfg.maxBuyTokens) || undefined });
+        const parsedTokens = parseTokenAmount(b.tokens ?? b.quotaTokens, { min: MIN_BUY_TOKENS, max: Number(cfg.maxBuyTokens) || undefined });
         if (!parsedTokens.ok) return res.status(400).json({ error: `tokens không hợp lệ (${parsedTokens.error})` });
 
         let rpm = 0;
@@ -1092,11 +1098,11 @@ router.post("/keys", async (req, res) => {
             return res.status(409).json({ error: "Server này hiện đang tạm ngừng bán", code: "disabled" });
         }
 
-        const parsedTokens = parseTokenAmount(b.tokens ?? b.quotaTokens, { min: 1, max: Number(cfg.maxBuyTokens) || undefined });
+        const parsedTokens = parseTokenAmount(b.tokens ?? b.quotaTokens, { min: MIN_BUY_TOKENS, max: Number(cfg.maxBuyTokens) || undefined });
         if (!parsedTokens.ok) {
             return res.status(400).json({
                 error: `tokens không hợp lệ (${parsedTokens.error})`,
-                min: parsedTokens.min ?? 1, max: parsedTokens.max ?? null,
+                min: parsedTokens.min ?? MIN_BUY_TOKENS, max: parsedTokens.max ?? null,
             });
         }
         const tokens = parsedTokens.tokens;
@@ -1525,7 +1531,7 @@ router.patch("/keys/:id", async (req, res) => {
                 return;
             }
             if (addTokens > 0) {
-                const p = parseTokenAmount(addTokens, { min: 1, max: Number(cfg.maxBuyTokens) || undefined });
+                const p = parseTokenAmount(addTokens, { min: MIN_BUY_TOKENS, max: Number(cfg.maxBuyTokens) || undefined });
                 if (!p.ok) {
                     res.status(400).json({ error: `addTokens không hợp lệ (${p.error})`, min: p.min, max: p.max });
                     return;
@@ -1586,7 +1592,7 @@ router.patch("/keys/:id", async (req, res) => {
             });
 
             estPriceVnd = vndAmountForUsd(estValueUsd, usdVndRate);
-            if (sellerTelegramId && addTokens > 0 && Number(cfg.usdPerMtoken) > 0 && estPriceVnd <= 0) {
+            if (sellerTelegramId && (addTokens > 0 || addDays > 0) && Number(cfg.usdPerMtoken) > 0 && estPriceVnd <= 0) {
                 res.status(400).json({ error: "Đơn giá gia hạn không hợp lệ", code: "invalid_price" });
                 return;
             }

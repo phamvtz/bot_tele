@@ -144,7 +144,7 @@ export function isTotalDiscountProduct(product) {
  * Tách ra như vậy để không chỗ nào vừa giảm giá đơn vị vừa giảm tổng (nhân đôi).
  */
 export function flashPriceFor(product, offer) {
-    const base = Number(product?.price) || 0;
+    const base = Number(product?.priceBeforeFlash ?? product?.price) || 0;
     const pct = normalizeDiscountPct(offer?.discountPct);
     if (!product || !offer || !pct) return { price: base, pct: 0, mode: "none", offer: null };
     if (isTotalDiscountProduct(product)) {

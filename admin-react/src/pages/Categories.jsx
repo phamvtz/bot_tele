@@ -17,15 +17,15 @@ export default function Categories() {
 
   const saveMut = useMutation({
     mutationFn: (d) => modal?.cat ? api.updateCategory(modal.cat.id, d) : api.createCategory(d),
-    onSuccess: () => { qc.invalidateQueries(["categories"]); setModal(null); },
+    onSuccess: () => { qc.invalidateQueries({ queryKey: ["categories"] }); setModal(null); },
   });
   const delMut = useMutation({
     mutationFn: (id) => api.deleteCategory(id),
-    onSuccess: () => qc.invalidateQueries(["categories"]),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ["categories"] }),
   });
   const toggleMut = useMutation({
     mutationFn: ({ id, isActive }) => api.updateCategory(id, { isActive }),
-    onSuccess: () => qc.invalidateQueries(["categories"]),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ["categories"] }),
   });
 
   function openCreate() { setForm(EMPTY_FORM); setModal({ cat: null }); }

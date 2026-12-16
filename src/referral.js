@@ -621,12 +621,16 @@ export async function getOrCreateUser(telegramUser, referredByParam = null) {
         const usernameChanged = (user.username || null) !== (telegramUser.username || null);
         const nameChanged = (user.firstName || null) !== (telegramUser.first_name || null);
         const premiumChanged = isPremium && !user.isTelegramPremium;
+        // Khách từng chặn bot (isBlocked=true do lỗi 403) nay quay lại nhắn /start → tự gỡ cờ chặn bot
+        // (khác với isBanned là Admin chủ động khóa tài khoản).
+        const unblockedBot = user.isBlocked === true && !user.isBanned;
 
-        if (usernameChanged || nameChanged || premiumChanged) {
+        if (usernameChanged || nameChanged || premiumChanged || unblockedBot) {
             const patch = {
                 username: telegramUser.username,
                 firstName: telegramUser.first_name,
                 ...(premiumChanged ? { isTelegramPremium: true } : {}),
+                ...(unblockedBot ? { isBlocked: false } : {}),
             };
             await prisma.user.update({ where: { id: user.id }, data: patch });
             user = { ...user, ...patch };
@@ -764,7 +768,12 @@ async function claimRedeemLock({
             ? new Date(existing.updatedAt).getTime()
             : (existing.createdAt ? new Date(existing.createdAt).getTime() : 0);
         const isStale = now - updatedMs > KEY_TOPUP_LEASE_MS;
-        if (existing.status === "failed" || isStale) {
+        const retryCount = Number(existing.retryCount) || 0;
+        const canRetryFailed = existing.status === "failed"
+            && existing.nextRetryAt != null
+            && retryCount <= GW_RETRY_MAX;
+        const canReclaimStaleMinting = existing.status === "minting" && isStale;
+        if (canRetryFailed || canReclaimStaleMinting) {
             const reclaim = await prisma.redeemRequest.updateMany({
                 where: { id: existing.id, status: existing.status },
                 data: { status: "minting", tokensGranted: tokensGranted || existing.tokensGranted },
@@ -823,6 +832,7 @@ async function mintFreshGiftKey({
     validDays,
     rpm,
     label,
+    deterministicName = null,
     keyCfg,
     profileId,
     now = Date.now(),
@@ -830,7 +840,7 @@ async function mintFreshGiftKey({
     const effectiveRpm = rpm > 0 ? rpm : (keyCfg.rpm ?? 100);
     const created = await createApiKey({
         quotaTokens: tokens,
-        name: `${label}-${String(user.telegramId).slice(-6)}-${now.toString(36)}`,
+        name: deterministicName || `${label}-${String(user.telegramId).slice(-6)}-${now.toString(36)}`,
         rpm: effectiveRpm,
         validDays,
         models: keyCfg.models,
@@ -1212,6 +1222,7 @@ export async function grantReferralReward(telegramId, userObj = null, { rng = Ma
                     validDays: cfg.inviteTokenDays,
                     rpm: cfg.tokenNewKeyRpm,
                     label: "ref-invite",
+                    deterministicName: `ref-invite-${String(referee.telegramId).slice(-6)}-${referral.id}`,
                     keyCfg,
                     profileId,
                 });
@@ -1224,11 +1235,14 @@ export async function grantReferralReward(telegramId, userObj = null, { rng = Ma
                     });
                     refereeReward = minted;
                 } else {
-                    await prisma.referral.updateMany({
-                        where: { id: referral.id },
-                        data: { rewardRefereeAt: null },
-                    }).catch(() => {});
-                    await failRedeemLock(lock.row, minted.message || minted.code, { retryable: true, now });
+                    const safeRetry = isSafeApiKeyCreateFailure(minted);
+                    if (safeRetry) {
+                        await prisma.referral.updateMany({
+                            where: { id: referral.id },
+                            data: { rewardRefereeAt: null },
+                        }).catch(() => {});
+                    }
+                    await failRedeemLock(lock.row, minted.message || minted.code, { retryable: safeRetry, now });
                 }
             } else {
                 await completeRedeemLock(lock.row, { note: "referred|synced" });
@@ -1684,19 +1698,21 @@ export async function processReferralCommission(userId, orderId, orderAmount, { 
                 });
                 if (vLock.state === "claimed") {
                     const baseCode = `REF${cfg.personalVoucherPercent}-${referrer.telegramId}`;
-                    let finalCode = baseCode;
+                    let finalCode = `${baseCode}-${crypto.randomBytes(2).toString("hex").toUpperCase()}`;
                     const exists = await prisma.coupon.findUnique({ where: { code: finalCode } }).catch(() => null);
-                    if (exists) finalCode = `${baseCode}-${crypto.randomBytes(2).toString("hex").toUpperCase()}`;
+                    if (exists) finalCode = `${baseCode}-${crypto.randomBytes(3).toString("hex").toUpperCase()}`;
 
                     const expiresAt = new Date(Date.now() + 3 * 86_400_000);
                     const createdCoupon = await prisma.coupon.create({
                         data: {
                             code: finalCode,
                             discount: cfg.personalVoucherPercent,
+                            discountValue: cfg.personalVoucherPercent,
                             discountType: "PERCENT",
                             maxUses: 1,
                             usedCount: 0,
                             vipOnly: 0,
+                            ownerTelegramId: String(referrer.telegramId),
                             expiresAt,
                             isActive: true,
                         },
@@ -1819,7 +1835,7 @@ async function validateAndDeductRedeemPoints(telegramId, pointsToUse, { now = Da
     const tgId = String(telegramId);
     const user = await prisma.user.findUnique({ where: { telegramId: tgId } });
     if (!user) return { ok: false, error: "USER_NOT_FOUND" };
-    if (user.isBlocked) return { ok: false, error: "BANNED" };
+    if (user.isBanned) return { ok: false, error: "BANNED" };
     if (isTooNewForRedeem(user, now)) return { ok: false, error: "TOO_NEW" };
 
     const curPoints = Number(user.referralPoints) || 0;
@@ -2058,7 +2074,7 @@ export async function redeemPointsToClassicProduct(
         const tgId = String(telegramId);
         const user = await prisma.user.findUnique({ where: { telegramId: tgId } });
         if (!user) return { ok: false, error: "USER_NOT_FOUND" };
-        if (user.isBlocked) return { ok: false, error: "BANNED" };
+        if (user.isBanned) return { ok: false, error: "BANNED" };
         if (isTooNewForRedeem(user, now)) return { ok: false, error: "TOO_NEW" };
 
         const cd = evaluateClassicRedeemCooldown(user.lastRedeemAt, now);
@@ -2183,6 +2199,60 @@ export async function redeemPointsToClassicProduct(
                 remainingPoints: Number(updatedUser?.referralPoints) ?? Math.max(0, curPoints - cost),
             };
         } catch (err) {
+            const [freshOrder, claimedStockCount] = await Promise.all([
+                order?.id && prisma.order?.findUnique
+                    ? prisma.order.findUnique({ where: { id: order.id } }).catch(() => null)
+                    : null,
+                order?.id && prisma.stockItem?.count
+                    ? prisma.stockItem.count({ where: { orderId: order.id, isSold: true } }).catch(() => 0)
+                    : 0,
+            ]);
+            const hasAllocatedGoods = Boolean(
+                freshOrder?.status === "DELIVERED"
+                || (freshOrder?.deliveryContent && String(freshOrder.deliveryContent).trim())
+                || Number(claimedStockCount) > 0,
+            );
+            const hasPendingSupplierWip = Boolean(
+                String(freshOrder?.deliveryRef || "").endsWith("_WIP")
+                || freshOrder?.deliveryWaitReason,
+            );
+
+            if (hasAllocatedGoods) {
+                if (freshOrder?.status !== "DELIVERED" && order?.id && prisma.order?.update) {
+                    await prisma.order.update({
+                        where: { id: order.id },
+                        data: { status: "DELIVERED", deliveryError: `notify_error:${err.message}`.slice(0, 300) },
+                    }).catch(() => {});
+                }
+                await completeRedeemLock(reqRow, {
+                    tokensGranted: 0,
+                    externalId: order.id,
+                    note: `${product.code || product.name}|order:${order.id}|notify_err`,
+                });
+                const updatedUser = await prisma.user.findUnique({ where: { id: user.id } }).catch(() => null);
+                return {
+                    ok: true,
+                    tierKey: String(tierKey).toLowerCase(),
+                    productId: product.id,
+                    productCode: product.code,
+                    productName: product.name,
+                    orderId: order.id,
+                    pointsUsed: cost,
+                    remainingPoints: Number(updatedUser?.referralPoints) ?? Math.max(0, curPoints - cost),
+                    deliveryWarning: err.message,
+                };
+            }
+
+            if (hasPendingSupplierWip) {
+                await failRedeemLock(reqRow, `pending_wip:${err.message}`, { retryable: false, now });
+                return {
+                    ok: false,
+                    error: "DELIVERY_PENDING_RECONCILE",
+                    orderId: order?.id || null,
+                    message: err.message,
+                };
+            }
+
             await prisma.user.update({
                 where: { id: user.id },
                 data: { referralPoints: { increment: cost }, lastRedeemAt: prevLastRedeemAt },
@@ -2363,55 +2433,61 @@ async function grantDailyTopPrizeToWinner({ winnerTgId, rank, dayKey, tokens, cf
     if (eligible.length > 0) {
         const target = eligible[0];
         const leased = await claimIssuedKeyTopupLease(target.id, now);
-        if (leased) {
-            const renewed = await renewApiKey({
-                externalId: target.externalId,
-                addTokens: tokens,
-                addDays: 0,
-                profileId: target.profileId ?? null,
-            });
-            if (renewed?.ok) {
-                const profCfg = await getProfileConfig(target.profileId ?? null).catch(() => serverInfo.keyCfg);
-                const newTotal = renewed.after?.quotaLimit
-                    ? toDisplayTokens(renewed.after.quotaLimit, renewed.quotaRefPrice || profCfg?.quotaRefPrice || 0)
-                    : (Number(target.quotaTokens) || 0) + tokens;
-                const expIso = renewed.after?.expiresAt || (target.expiresAt ? new Date(target.expiresAt).toISOString() : null);
-                await prisma.issuedApiKey.update({
-                    where: { id: target.id },
-                    data: {
-                        quotaTokens: newTotal,
-                        renewCount: { increment: 1 },
-                        lastRenewAt: new Date(now),
-                        notifyStage: 0,
-                        renewWipAt: null,
-                    },
-                }).catch(() => releaseIssuedKeyTopupLease(target.id));
-                invalidateKeyStatusCache?.();
-                await completeRedeemLock(lock.row, {
-                    tokensGranted: tokens,
-                    issuedKeyId: target.id,
-                    externalId: target.externalId,
-                    note: `${dayKey}|rank${rank}|topup`,
-                });
-                return {
-                    outcome: "granted",
-                    prize: {
-                        rank,
-                        mode: "topup",
-                        telegramId: String(winnerTgId),
-                        language: user.language || "vi",
-                        tokensAdded: tokens,
-                        totalTokens: newTotal,
-                        key: target.key,
-                        expiresAt: expIso,
-                        rpm: renewed.after?.rpm || target.rpm,
-                        endpoint: profCfg?.endpoint || serverInfo.keyCfg.endpoint || "",
-                        docUrl: profCfg?.docUrl || serverInfo.keyCfg.docUrl || "",
-                    },
-                };
-            }
-            await releaseIssuedKeyTopupLease(target.id);
+        if (!leased) {
+            await failRedeemLock(lock.row, "key_topup_busy", { retryable: true, now });
+            return { outcome: "transient_failure", prize: null };
         }
+        const renewed = await renewApiKey({
+            externalId: target.externalId,
+            addTokens: tokens,
+            addDays: 0,
+            profileId: target.profileId ?? null,
+        });
+        if (renewed?.ok) {
+            const profCfg = await getProfileConfig(target.profileId ?? null).catch(() => serverInfo.keyCfg);
+            const newTotal = renewed.after?.quotaLimit
+                ? toDisplayTokens(renewed.after.quotaLimit, renewed.quotaRefPrice || profCfg?.quotaRefPrice || 0)
+                : (Number(target.quotaTokens) || 0) + tokens;
+            const expIso = renewed.after?.expiresAt || (target.expiresAt ? new Date(target.expiresAt).toISOString() : null);
+            await prisma.issuedApiKey.update({
+                where: { id: target.id },
+                data: {
+                    quotaTokens: newTotal,
+                    renewCount: { increment: 1 },
+                    lastRenewAt: new Date(now),
+                    notifyStage: 0,
+                    renewWipAt: null,
+                },
+            }).catch(() => releaseIssuedKeyTopupLease(target.id));
+            invalidateKeyStatusCache?.();
+            await completeRedeemLock(lock.row, {
+                tokensGranted: tokens,
+                issuedKeyId: target.id,
+                externalId: target.externalId,
+                note: `${dayKey}|rank${rank}|topup`,
+            });
+            return {
+                outcome: "granted",
+                prize: {
+                    rank,
+                    mode: "topup",
+                    telegramId: String(winnerTgId),
+                    language: user.language || "vi",
+                    tokensAdded: tokens,
+                    totalTokens: newTotal,
+                    key: target.key,
+                    expiresAt: expIso,
+                    rpm: renewed.after?.rpm || target.rpm,
+                    endpoint: profCfg?.endpoint || serverInfo.keyCfg.endpoint || "",
+                    docUrl: profCfg?.docUrl || serverInfo.keyCfg.docUrl || "",
+                },
+            };
+        }
+        await releaseIssuedKeyTopupLease(target.id);
+        // Không được rơi xuống mintFreshGiftKey khi renewApiKey lỗi (nếu lỗi sau PATCH sẽ cấp trùng cả topup lẫn key mới).
+        const safeRetry = renewed?.providerMutationPossible === false;
+        await failRedeemLock(lock.row, renewed?.message || renewed?.code || "daily_top_renew_failed", { retryable: safeRetry, now });
+        return { outcome: safeRetry ? "transient_failure" : "permanent_skip", prize: null };
     }
 
     // Chưa có key còn hạn → tạo key mới hạn inviteTokenDays (mặc định 1 ngày)
@@ -2421,12 +2497,14 @@ async function grantDailyTopPrizeToWinner({ winnerTgId, rank, dayKey, tokens, cf
         validDays: cfg.inviteTokenDays,
         rpm: cfg.tokenNewKeyRpm,
         label: `ref-top${rank}`,
+        deterministicName: `ref-top${rank}-${String(user.telegramId).slice(-6)}-${dayKey}`,
         keyCfg: serverInfo.keyCfg,
         profileId: serverInfo.profileId,
     });
     if (!minted.ok) {
-        await failRedeemLock(lock.row, minted.message || minted.code, { retryable: true, now });
-        return { outcome: "transient_failure", prize: null };
+        const safeRetry = isSafeApiKeyCreateFailure(minted);
+        await failRedeemLock(lock.row, minted.message || minted.code, { retryable: safeRetry, now });
+        return { outcome: safeRetry ? "transient_failure" : "permanent_skip", prize: null };
     }
 
     await completeRedeemLock(lock.row, {
