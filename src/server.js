@@ -301,9 +301,10 @@ const _upload = multer({
 });
 
 // Serve uploaded files (immutable timestamp+UUID filenames)
+const enableStaticAssetCache = process.env.NODE_ENV !== "development";
 app.use("/uploads", express.static(path.join(publicDir, "uploads"), {
-  maxAge: process.env.NODE_ENV === "production" ? "7d" : 0,
-  immutable: process.env.NODE_ENV === "production",
+  maxAge: enableStaticAssetCache ? "7d" : 0,
+  immutable: enableStaticAssetCache,
 }));
 
 app.get(["/shop", "/shop/"], (_req, res) => {
@@ -370,13 +371,13 @@ app.use(
 
 const miniAppDist = path.join(process.cwd(), "miniapp", "dist");
 app.use("/app/assets", express.static(path.join(miniAppDist, "assets"), {
-    maxAge: process.env.NODE_ENV === "production" ? "1y" : 0,
-    immutable: process.env.NODE_ENV === "production",
+    maxAge: enableStaticAssetCache ? "1y" : 0,
+    immutable: enableStaticAssetCache,
     index: false,
     redirect: false,
 }));
 app.use("/app", express.static(miniAppDist, {
-    maxAge: process.env.NODE_ENV === "production" ? "1h" : 0,
+    maxAge: enableStaticAssetCache ? "1h" : 0,
     index: false,
     redirect: false,
 }));
@@ -394,13 +395,13 @@ app.get("/app/*", serveMiniAppIndex);
 
 const reactAdminDist = path.join(process.cwd(), "admin-react", "dist");
 app.use("/admin-new/assets", express.static(path.join(reactAdminDist, "assets"), {
-    maxAge: process.env.NODE_ENV === "production" ? "1y" : 0,
-    immutable: process.env.NODE_ENV === "production",
+    maxAge: enableStaticAssetCache ? "1y" : 0,
+    immutable: enableStaticAssetCache,
     index: false,
     redirect: false,
 }));
 app.use("/admin-new", express.static(reactAdminDist, {
-    maxAge: process.env.NODE_ENV === "production" ? "1h" : 0,
+    maxAge: enableStaticAssetCache ? "1h" : 0,
     index: false,
     redirect: false,
 }));
