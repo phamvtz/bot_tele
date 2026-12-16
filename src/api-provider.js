@@ -47,7 +47,7 @@ const AMBIGUOUS_ERROR_CODES = new Set([
     "ORDER_EXISTS",
 ]);
 const IDEMPOTENCY_ALLOWED_RE = /[^A-Za-z0-9_.:-]/g;
-const FALLBACK_STOCK_FIELDS = ["available_quantity", "stock", "quantity", "available", "qty", "remain", "remaining"];
+const FALLBACK_STOCK_FIELDS = ["available_quantity", "available_stock", "stock", "quantity", "available", "qty", "remain", "remaining"];
 
 /**
  * Xây HTTP headers gửi sang nhà cung cấp API, hỗ trợ authMode + customHeaders.
@@ -109,10 +109,14 @@ export function extractProviderProductList(data) {
 /**
  * Xác định giao thức API của provider ("standard" | "teleshop" | "mrdev" | "telehub").
  */
-export function detectProviderApiFormat({ apiFormat = "", purchaseEndpoint = "", listEndpoint = "" } = {}) {
+export function detectProviderApiFormat({ apiFormat = "", purchaseEndpoint = "", listEndpoint = "", baseUrl = "" } = {}) {
     const explicit = String(apiFormat || "").trim().toLowerCase();
     const purchase = String(purchaseEndpoint || "");
     const list = String(listEndpoint || "");
+    const base = String(baseUrl || "");
+
+    if (explicit === "bunnies") return "bunnies";
+    if (/bunnies-shop-bot\.workers\.dev/i.test(base)) return "bunnies";
 
     if (explicit === "telehub") return "telehub";
     if (/\/api\/v1\/telehub\/buy\b/i.test(purchase)) return "telehub";
@@ -181,32 +185,37 @@ export function parseApiCallConfig(productOrConfig) {
         apiFormat: raw.apiFormat,
         purchaseEndpoint,
         listEndpoint,
+        baseUrl,
     });
     const explicitIdField = String(raw.idField || "").trim();
     const idField = explicitIdField || (
         apiFormat === "mrdev"
             ? "product"
-            : apiFormat === "telehub"
+            : apiFormat === "telehub" || apiFormat === "bunnies"
                 ? "id"
                 : ""
     );
     const explicitStockField = String(raw.stockField || "").trim();
     const stockField = explicitStockField || (
-        apiFormat === "teleshop" || apiFormat === "telehub"
-            ? "stock"
-            : apiFormat === "mrdev"
-                ? "available_quantity"
-                : ""
+        apiFormat === "bunnies"
+            ? "available_stock"
+            : apiFormat === "teleshop" || apiFormat === "telehub"
+                ? "stock"
+                : apiFormat === "mrdev"
+                    ? "available_quantity"
+                    : ""
     );
     const explicitBalanceEndpoint = String(raw.balanceEndpoint || "").trim();
     const balanceEndpoint = explicitBalanceEndpoint || (
-        apiFormat === "teleshop"
-            ? "/api/v1/balance"
-            : apiFormat === "mrdev"
-                ? "/api/v1/me"
-                : apiFormat === "telehub"
-                    ? "/api/v1/telehub/user"
-                    : ""
+        apiFormat === "bunnies"
+            ? "/api/v1/profile"
+            : apiFormat === "teleshop"
+                ? "/api/v1/balance"
+                : apiFormat === "mrdev"
+                    ? "/api/v1/me"
+                    : apiFormat === "telehub"
+                        ? "/api/v1/telehub/user"
+                        : ""
     );
 
     return {
@@ -324,6 +333,24 @@ export function buildProviderPurchaseRequest({ config = {}, order = {}, orderCod
     const headers = buildProviderHeaders({ ...config, includeJsonContentType: true });
     const format = detectProviderApiFormat(config);
     const quantity = Math.max(1, Math.floor(Number(order?.quantity) || 1));
+
+    if (format === "bunnies") {
+        if (!hasHeaderCaseInsensitive(headers, "idempotency-key")) {
+            headers["Idempotency-Key"] = buildTeleShopIdempotencyKey(order?.id || orderCode);
+        }
+        const rawId = config.providerProductId ?? foundProduct?.id ?? config.providerProductCode ?? "";
+        const categoryId = Number(String(rawId).trim());
+        if (!Number.isSafeInteger(categoryId) || categoryId <= 0) {
+            throw new Error("Thiếu category_id (ID sản phẩm số nguyên dương) để gọi Bunnies Shop API");
+        }
+        const currency = String(config.currency || "VND").trim().toUpperCase() === "USDT" ? "USDT" : "VND";
+        return {
+            format,
+            url,
+            headers,
+            body: { category_id: categoryId, quantity, currency },
+        };
+    }
 
     if (format === "telehub") {
         const rawId = config.providerProductId ?? foundProduct?.id ?? config.providerProductCode ?? "";
@@ -585,7 +612,7 @@ export function extractProviderBalance(data, { apiFormat = "standard" } = {}) {
 
     return {
         balance: bal,
-        unit: apiFormat === "teleshop" || apiFormat === "telehub" ? "VND" : "",
+        unit: apiFormat === "teleshop" || apiFormat === "telehub" || apiFormat === "bunnies" ? "VND" : "",
         acceptingOrders: true,
         accountLabel: String(
             data.user?.nap_name
@@ -614,7 +641,7 @@ export function extractProviderUnitCost(foundProduct, { apiFormat = "standard" }
         const n = Number(foundProduct.custom_price ?? foundProduct.price);
         return Number.isFinite(n) && n > 0 ? { unitCost: n, unit: "VND" } : null;
     }
-    if (apiFormat === "telehub") {
+    if (apiFormat === "telehub" || apiFormat === "bunnies") {
         const n = Number(foundProduct.price_vnd ?? foundProduct.price);
         return Number.isFinite(n) && n > 0 ? { unitCost: n, unit: "VND" } : null;
     }

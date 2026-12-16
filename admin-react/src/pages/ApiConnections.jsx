@@ -18,7 +18,7 @@ function pick(obj, candidates) {
 function guessId(p)    { return String(pick(p, ["id","ID","productId","service_id","code","product","slug"]) || ""); }
 function guessName(p)  { return String(pick(p, ["name","title","Name","product_name","service_name","label","description"]) || ""); }
 function guessPrice(p) { return Number(pick(p, ["price_vnd","price","Price","cost","amount","original_price","sell_price"]) || 0); }
-function guessStock(p) { const v = pick(p, ["available_quantity","stock","quantity","available","qty","inStock","in_stock"]); return v !== "" ? v : undefined; }
+function guessStock(p) { const v = pick(p, ["available_quantity","available_stock","stock","quantity","available","qty","inStock","in_stock"]); return v !== "" ? v : undefined; }
 function guessDesc(p)  { return String(pick(p, ["description","desc","detail","content","note","info","remark","product_description","short_description"]) || ""); }
 
 export default function ApiConnections() {
@@ -134,7 +134,7 @@ export default function ApiConnections() {
         const autoId = keys.find((k) => /^(id|product|code|productId|service_id)$/i.test(k)) || keys.find((k) => /id|ID/i.test(k)) || keys[0];
         const autoName = keys.find((k) => /name|title|service/i.test(k)) || keys[1] || "";
         const autoPrice = keys.find((k) => /^price_vnd$/i.test(k)) || keys.find((k) => /price|cost|amount/i.test(k)) || "";
-        const autoStock = keys.find((k) => /^(available_quantity|stock|quantity|available|qty)$/i.test(k)) || keys.find((k) => /stock|quantity|available|qty/i.test(k)) || "";
+        const autoStock = keys.find((k) => /^(available_quantity|available_stock|stock|quantity|available|qty)$/i.test(k)) || keys.find((k) => /stock|quantity|available|qty/i.test(k)) || "";
         const autoDesc = keys.find((k) => /desc|description|detail|content/i.test(k)) || "";
         setIdField(autoId || ""); setNameField(autoName); setPriceField(autoPrice); setStockField(autoStock); setDescField(autoDesc);
       }
@@ -217,6 +217,15 @@ export default function ApiConnections() {
     const isDefaultList = (v) => !v || v === "/products" || v === "/api/v1/products" || v === "/api/v1/shop/products" || v === "/api/v1/telehub/products";
     const isDefaultBuy = (v) => !v || v === "/orders" || v === "/api/v1/orders" || v === "/api/v1/shop/buy" || v === "/api/v1/telehub/buy";
     setForm((prev) => {
+      if (nextFmt === "bunnies") {
+        return {
+          ...prev,
+          apiFormat: nextFmt,
+          authMode: "bearer",
+          listEndpoint: isDefaultList(prev.listEndpoint) ? "/api/v1/products" : prev.listEndpoint,
+          purchaseEndpoint: isDefaultBuy(prev.purchaseEndpoint) ? "/api/v1/orders" : prev.purchaseEndpoint,
+        };
+      }
       if (nextFmt === "telehub") {
         return {
           ...prev,
@@ -659,7 +668,11 @@ export default function ApiConnections() {
               <option value="teleshop">TeleShop / ShopMail API v1 (/api/v1/products & /api/v1/orders)</option>
               <option value="mrdev">Gemini Shop / mrdev API v1 (/api/v1/shop/products & /api/v1/shop/buy)</option>
               <option value="telehub">QwanHai / Telehub API v1 (/api/v1/telehub/products & /api/v1/telehub/buy)</option>
+              <option value="bunnies">Bunnies Shop Worker API v1 (/api/v1/products & /api/v1/orders — category_id)</option>
             </select>
+            {form.apiFormat === "bunnies" && (
+              <p className="text-[11px] text-cyan-400 mt-1">Tự gửi <code>Authorization: Bearer</code> + <code>Idempotency-Key</code>, body <code>{"{ category_id, quantity, currency }"}</code> và đọc tồn kho <code>available_stock</code>.</p>
+            )}
             {form.apiFormat === "teleshop" && (
               <p className="text-[11px] text-cyan-400 mt-1">Tự gửi <code>product_code</code> + header <code>Idempotency-Key</code> và tách mỗi dòng tài khoản.</p>
             )}

@@ -516,3 +516,41 @@ test("QwanHaiShop Telehub API v1 (telehub): detect format, config defaults, buy 
     assert.equal(isDefinitiveApiCallRejection(race409), true);
     assert.equal(isApiCallProviderBusyError(race409), true);
 });
+
+test("Bunnies Shop Worker API v1 (bunnies): detect format, available_stock, category_id order body & profile balance", () => {
+    const cfg = parseApiCallConfig({
+        baseUrl: "https://telegram-shop-bot.bunnies-shop-bot.workers.dev/",
+        apiFormat: "bunnies",
+        authMode: "bearer",
+        apiKey: "sk_live_bunnies_test",
+        listEndpoint: "/api/v1/products",
+        purchaseEndpoint: "/api/v1/orders",
+        providerProductId: "2",
+    });
+    assert.equal(cfg?.apiFormat, "bunnies");
+    assert.equal(cfg?.idField, "id");
+    assert.equal(cfg?.stockField, "available_stock");
+    assert.equal(cfg?.balanceEndpoint, "/api/v1/profile");
+
+    const foundItem = { id: 2, name: "CHATGPT PLUS UPI", price: 120000, price_vnd: 120000, available_stock: 4 };
+    assert.equal(extractProviderStockCount(foundItem, { stockField: cfg.stockField }), 4);
+
+    const buyReq = buildProviderPurchaseRequest({
+        config: cfg,
+        order: { id: "ord_bunnies_01", quantity: 2 },
+        foundProduct: foundItem,
+    });
+    assert.equal(buyReq.format, "bunnies");
+    assert.equal(buyReq.url, "https://telegram-shop-bot.bunnies-shop-bot.workers.dev/api/v1/orders");
+    assert.equal(buyReq.headers.Authorization, "Bearer sk_live_bunnies_test");
+    assert.ok(buyReq.headers["Idempotency-Key"]);
+    assert.deepEqual(buyReq.body, { category_id: 2, quantity: 2, currency: "VND" });
+
+    const bal = extractProviderBalance({
+        success: true,
+        data: { id: 39, username: "mortal_vic", balance: 360000, balance_usdt: 0 },
+    }, { apiFormat: "bunnies" });
+    assert.equal(bal?.balance, 360000);
+    assert.equal(bal?.unit, "VND");
+    assert.equal(bal?.accountLabel, "mortal_vic");
+});
