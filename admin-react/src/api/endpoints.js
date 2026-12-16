@@ -10,6 +10,8 @@ export const api = {
   createProduct: (data) => client.post("/products", data).then((r) => r.data),
   bulkCreateProducts: (data) => client.post("/products/bulk-create", data).then((r) => r.data),
   bulkProducts: (data) => client.post("/products/bulk", data).then((r) => r.data),
+  apiLiveStocks: (data) => client.post("/products/api-live-stocks", data).then((r) => r.data),
+  exportProductsStock: (ids) => client.post("/products/export-stock", { ids }).then((r) => r.data),
   updateProduct: (id, data) => client.put(`/products/${id}`, data).then((r) => r.data),
   deleteProduct: (id, hard = false) =>
     client.delete(`/products/${id}`, { params: hard ? { hard: "true" } : undefined }).then((r) => r.data),

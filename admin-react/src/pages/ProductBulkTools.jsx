@@ -2,7 +2,8 @@ import { useMemo, useState } from "react";
 import { createPortal } from "react-dom";
 import {
   Sparkles, Pencil, Eye, EyeOff, Link2, Copy, CopyPlus, Trash2, X,
-  CheckSquare, AlertTriangle, Layers, Globe
+  CheckSquare, AlertTriangle, Layers, Globe, RefreshCw, Zap, Bell,
+  Download, FileText, Eraser, Tag, PackageX, Unlock
 } from "lucide-react";
 import { formatCurrency } from "../utils/format";
 
@@ -46,9 +47,15 @@ export function BulkActionToolbar({
   onClearSelection,
   onQuickAction,
   onOpenTranslate,
+  onOpenSyncApi,
   onOpenEdit,
+  onOpenFlashSale,
   onOpenDelete,
   onCopyLinks,
+  onCopyPriceList,
+  onExportCsv,
+  onExportStock,
+  onClearUnsoldStock,
 }) {
   if (selectedCount <= 0) return null;
 
@@ -56,7 +63,7 @@ export function BulkActionToolbar({
     "inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[11px] font-mono font-medium border transition-all cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed";
 
   return (
-    <div className="sticky top-2 z-30 rounded-xl bg-slate-950/95 border border-indigo-500/40 shadow-xl shadow-indigo-950/30 p-3 space-y-2.5 animate-fade-in">
+    <div className="sticky top-2 z-30 rounded-xl bg-slate-950/95 border border-indigo-500/40 shadow-xl shadow-indigo-950/30 p-3 space-y-2 animate-fade-in">
       <div className="flex items-center justify-between gap-2 flex-wrap">
         <div className="flex items-center gap-2 flex-wrap">
           <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-indigo-500/20 text-indigo-200 border border-indigo-400/40 text-[11px] font-mono font-semibold">
@@ -85,15 +92,28 @@ export function BulkActionToolbar({
         </button>
       </div>
 
-      <div className="flex items-center gap-1.5 flex-wrap pt-1 border-t border-slate-800/80">
+      {/* Hàng 1: AI, API, Chỉnh sửa, Khuyến mãi & Hiển thị */}
+      <div className="flex items-center gap-1.5 flex-wrap pt-1.5 border-t border-slate-800/80">
         <button
           type="button"
           disabled={busy}
           onClick={onOpenTranslate}
           className={`${btnBase} bg-indigo-600/25 text-indigo-200 border-indigo-500/40 hover:bg-indigo-600/40`}
+          title="Dịch tự động Tiếng Anh & Tiếng Trung cho các sản phẩm đã chọn"
         >
           <Sparkles size={12} className="text-indigo-300" />
           <span>Dịch Anh / Trung</span>
+        </button>
+
+        <button
+          type="button"
+          disabled={busy}
+          onClick={onOpenSyncApi}
+          className={`${btnBase} bg-purple-600/20 text-purple-200 border-purple-500/40 hover:bg-purple-600/35`}
+          title="Kéo tên, giá vốn, mô tả sạch & trạng thái mới nhất từ API nhà cung cấp"
+        >
+          <RefreshCw size={12} className="text-purple-300" />
+          <span>Đồng bộ API</span>
         </button>
 
         <button
@@ -104,6 +124,28 @@ export function BulkActionToolbar({
         >
           <Pencil size={12} className="text-cyan-300" />
           <span>Sửa hàng loạt</span>
+        </button>
+
+        <button
+          type="button"
+          disabled={busy}
+          onClick={onOpenFlashSale}
+          className={`${btnBase} bg-amber-500/20 text-amber-200 border-amber-500/40 hover:bg-amber-500/30`}
+          title="Khởi chạy chiến dịch Flash Sale giảm giá cho sản phẩm đang chọn"
+        >
+          <Zap size={12} className="text-amber-300" />
+          <span>Flash Sale</span>
+        </button>
+
+        <button
+          type="button"
+          disabled={busy}
+          onClick={() => onQuickAction("notify_restock")}
+          className={`${btnBase} bg-sky-500/15 text-sky-200 border-sky-500/35 hover:bg-sky-500/25`}
+          title="Gửi tin nhắn Telegram báo Kho hàng vừa bổ sung kèm giá & nút Mua ngay cho khách"
+        >
+          <Bell size={12} className="text-sky-300" />
+          <span>Báo lên hàng</span>
         </button>
 
         <span className="h-4 w-px bg-slate-800 mx-0.5 hidden sm:inline-block" />
@@ -135,18 +177,32 @@ export function BulkActionToolbar({
           disabled={busy}
           onClick={() => onQuickAction("set_unlisted")}
           className={`${btnBase} bg-amber-500/15 text-amber-300 border-amber-500/30 hover:bg-amber-500/25`}
-          title="Bật sản phẩm ở chế độ chỉ bán qua link riêng"
+          title="Chuyển sang chỉ bán qua link riêng"
         >
           <Link2 size={12} />
           <span>Bán riêng</span>
         </button>
 
+        <button
+          type="button"
+          disabled={busy}
+          onClick={() => onQuickAction("set_public")}
+          className={`${btnBase} bg-slate-900 text-slate-300 border-slate-700 hover:text-emerald-300 hover:border-emerald-500/40`}
+          title="Tắt chế độ bán riêng để hiện công khai trong danh mục"
+        >
+          <Unlock size={12} />
+          <span>Công khai</span>
+        </button>
+      </div>
+
+      {/* Hàng 2: Copy, Báo giá, Xuất CSV/Kho, Dọn dẹp & Xóa */}
+      <div className="flex items-center gap-1.5 flex-wrap pt-1.5 border-t border-slate-800/50">
         {botUsername && (
           <button
             type="button"
             disabled={busy}
             onClick={onCopyLinks}
-            className={`${btnBase} bg-slate-900 text-slate-300 border-slate-700 hover:text-amber-300 hover:border-amber-500/40`}
+            className={`${btnBase} bg-slate-900/90 text-slate-300 border-slate-800 hover:text-amber-300 hover:border-amber-500/40`}
             title="Copy danh sách link mua trực tiếp trên Telegram"
           >
             <Copy size={12} />
@@ -157,12 +213,80 @@ export function BulkActionToolbar({
         <button
           type="button"
           disabled={busy}
+          onClick={onCopyPriceList}
+          className={`${btnBase} bg-slate-900/90 text-slate-300 border-slate-800 hover:text-emerald-300 hover:border-emerald-500/40`}
+          title="Copy bảng báo giá đẹp (Tên + Giá + Bảo hành + Link) để dán vào nhóm/kênh"
+        >
+          <FileText size={12} />
+          <span>Copy Báo giá</span>
+        </button>
+
+        <button
+          type="button"
+          disabled={busy}
+          onClick={onExportCsv}
+          className={`${btnBase} bg-slate-900/90 text-slate-300 border-slate-800 hover:text-cyan-300 hover:border-cyan-500/40`}
+          title="Tải file CSV (chuẩn UTF-8 mở bằng Excel) của các sản phẩm đang chọn"
+        >
+          <Download size={12} />
+          <span>Xuất CSV</span>
+        </button>
+
+        <button
+          type="button"
+          disabled={busy}
+          onClick={onExportStock}
+          className={`${btnBase} bg-slate-900/90 text-slate-300 border-slate-800 hover:text-cyan-300 hover:border-cyan-500/40`}
+          title="Tải toàn bộ dòng tài khoản/mã chưa bán của các SP kho dòng ra file .txt"
+        >
+          <Download size={12} />
+          <span>Xuất kho (.txt)</span>
+        </button>
+
+        <span className="h-4 w-px bg-slate-800 mx-0.5 hidden sm:inline-block" />
+
+        <button
+          type="button"
+          disabled={busy}
+          onClick={() => onQuickAction("clean_html")}
+          className={`${btnBase} bg-slate-900/90 text-slate-300 border-slate-800 hover:text-indigo-300 hover:border-indigo-500/40`}
+          title="Gỡ sạch thẻ HTML / tg-emoji rác trong mô tả và lưu ý"
+        >
+          <Eraser size={12} />
+          <span>Dọn HTML mô tả</span>
+        </button>
+
+        <button
+          type="button"
+          disabled={busy}
+          onClick={() => onQuickAction("regen_code")}
+          className={`${btnBase} bg-slate-900/90 text-slate-300 border-slate-800 hover:text-indigo-300 hover:border-indigo-500/40`}
+          title="Tạo lại mã Code sản phẩm sạch theo tên hiện tại"
+        >
+          <Tag size={12} />
+          <span>Tạo lại Mã SP</span>
+        </button>
+
+        <button
+          type="button"
+          disabled={busy}
           onClick={() => onQuickAction("duplicate")}
-          className={`${btnBase} bg-slate-900 text-slate-300 border-slate-700 hover:text-indigo-300 hover:border-indigo-500/40`}
-          title="Tạo bản sao nháp (đang ẩn) cho các sản phẩm đã chọn"
+          className={`${btnBase} bg-slate-900/90 text-slate-300 border-slate-800 hover:text-indigo-300 hover:border-indigo-500/40`}
+          title="Tạo bản sao nháp (đang ẩn) kèm sẵn bản dịch"
         >
           <CopyPlus size={12} />
           <span>Nhân bản</span>
+        </button>
+
+        <button
+          type="button"
+          disabled={busy}
+          onClick={onClearUnsoldStock}
+          className={`${btnBase} bg-slate-900/90 text-slate-300 border-slate-800 hover:text-rose-300 hover:border-rose-500/40`}
+          title="Xóa toàn bộ các dòng kho chưa bán của các SP STOCK đang chọn"
+        >
+          <PackageX size={12} />
+          <span>Dọn kho trống</span>
         </button>
 
         <button
@@ -856,6 +980,282 @@ export function BulkDeleteModal({ open, count, busy, onClose, onConfirm }) {
             className="flex-1 py-1.5 rounded-lg text-xs font-medium text-white bg-rose-600 hover:bg-rose-500 disabled:opacity-50 cursor-pointer"
           >
             {busy ? "ĐANG XỬ LÝ..." : `XÁC NHẬN (${count} SP)`}
+          </button>
+        </div>
+      </div>
+    </div>,
+    document.body
+  );
+}
+
+export function BulkSyncApiModal({ open, count, busy, onClose, onConfirm }) {
+  const [syncName, setSyncName] = useState(true);
+  const [syncCost, setSyncCost] = useState(true);
+  const [syncDesc, setSyncDesc] = useState(true);
+  const [disableMissing, setDisableMissing] = useState(true);
+  const [recalcPrice, setRecalcPrice] = useState(false);
+  const [markupPct, setMarkupPct] = useState("50");
+  const [roundTo1k, setRoundTo1k] = useState(true);
+
+  if (!open) return null;
+
+  return createPortal(
+    <div className="fixed inset-0 bg-black/80 z-[9999] flex items-center justify-center p-4 animate-fade-in">
+      <div className="bento-card border-slate-800 w-full max-w-lg flex flex-col shadow-2xl animate-modal-in">
+        <div className="px-5 py-3.5 border-b border-slate-800/80 flex items-center justify-between">
+          <div>
+            <span className="eyebrow text-purple-400 block mb-0.5">UPSTREAM SYNC // API PROVIDER</span>
+            <h2 className="font-bold text-slate-100 text-sm">
+              Đồng bộ từ API nguồn ({count} sản phẩm đã chọn)
+            </h2>
+          </div>
+          <button onClick={onClose} disabled={busy} className="text-slate-400 hover:text-white p-1 cursor-pointer">
+            <X size={16} />
+          </button>
+        </div>
+
+        <div className="p-5 space-y-3 text-xs font-sans">
+          <p className="text-slate-400 leading-relaxed">
+            Hệ thống sẽ gọi trực tiếp API nhà cung cấp của từng sản phẩm <code className="text-amber-300 font-mono">API_CALL</code> đang chọn để đồng bộ dữ liệu mới nhất:
+          </p>
+
+          {[
+            [syncName, setSyncName, "Cập nhật Tên sản phẩm mới nhất từ API nguồn"],
+            [syncCost, setSyncCost, "Cập nhật Giá vốn (costPrice) theo giá API nguồn hiện tại"],
+            [syncDesc, setSyncDesc, "Cập nhật Mô tả mới nhất & tự động bóc sạch thẻ HTML rác"],
+            [disableMissing, setDisableMissing, "Tự động Tạm ẩn nếu sản phẩm đã bị nhà cung cấp xóa khỏi API"],
+          ].map(([val, setter, label]) => (
+            <label key={label} className="flex items-center gap-2.5 p-2.5 rounded-lg bg-slate-900/60 border border-slate-800 cursor-pointer select-none text-slate-200">
+              <input type="checkbox" checked={val} onChange={(e) => setter(e.target.checked)} className="accent-purple-500" />
+              <span>{label}</span>
+            </label>
+          ))}
+
+          <div className={`p-3 rounded-xl border transition-colors ${recalcPrice ? "bg-purple-950/25 border-purple-500/40" : "bg-slate-900/60 border-slate-800"}`}>
+            <label className="flex items-center gap-2.5 cursor-pointer select-none font-semibold text-slate-200">
+              <input type="checkbox" checked={recalcPrice} onChange={(e) => setRecalcPrice(e.target.checked)} className="accent-purple-500" />
+              <span>Tự tính lại Giá bán theo % lợi nhuận từ giá API nguồn</span>
+            </label>
+            {recalcPrice && (
+              <div className="mt-2.5 space-y-2 font-mono">
+                <div className="flex items-center gap-2 flex-wrap">
+                  <span className="text-[11px] text-slate-400">Lợi nhuận (%):</span>
+                  <input
+                    type="number"
+                    value={markupPct}
+                    onChange={(e) => setMarkupPct(e.target.value)}
+                    className="w-24 dev-input px-2.5 py-1 text-xs"
+                  />
+                  {[20, 30, 50, 75, 100].map((pct) => (
+                    <button
+                      key={pct}
+                      type="button"
+                      onClick={() => setMarkupPct(String(pct))}
+                      className={`px-2 py-0.5 rounded text-[11px] border cursor-pointer ${
+                        Number(markupPct) === pct
+                          ? "bg-purple-600/30 text-purple-200 border-purple-400/50"
+                          : "bg-slate-800 text-slate-300 border-slate-700"
+                      }`}
+                    >
+                      +{pct}%
+                    </button>
+                  ))}
+                </div>
+                <label className="flex items-center gap-2 text-[11px] text-slate-300 cursor-pointer select-none font-sans">
+                  <input type="checkbox" checked={roundTo1k} onChange={(e) => setRoundTo1k(e.target.checked)} className="accent-purple-500" />
+                  <span>Làm tròn đến 1.000đ gần nhất</span>
+                </label>
+              </div>
+            )}
+          </div>
+        </div>
+
+        <div className="px-5 py-3 border-t border-slate-800/80 flex gap-2 font-mono">
+          <button
+            type="button"
+            disabled={busy}
+            onClick={onClose}
+            className="flex-1 py-1.5 rounded-lg text-xs text-slate-400 border border-slate-800 hover:text-white cursor-pointer"
+          >
+            HỦY
+          </button>
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() =>
+              onConfirm({
+                syncName,
+                syncCost,
+                syncDesc,
+                disableMissing,
+                recalcPrice,
+                markupPct: Number(markupPct) || 0,
+                roundTo1k,
+              })
+            }
+            className="flex-1 py-1.5 rounded-lg text-xs font-medium text-white bg-purple-600 hover:bg-purple-500 disabled:opacity-50 cursor-pointer flex items-center justify-center gap-1.5"
+          >
+            <RefreshCw size={12} className={busy ? "animate-spin" : ""} />
+            <span>{busy ? "ĐANG ĐỒNG BỘ..." : "ĐỒNG BỘ NGAY"}</span>
+          </button>
+        </div>
+      </div>
+    </div>,
+    document.body
+  );
+}
+
+export function QuickFlashSaleModal({ product, busy, onClose, onConfirm }) {
+  const [discountPct, setDiscountPct] = useState(20);
+  const [validityMinutes, setValidityMinutes] = useState(60);
+  const [maxSlots, setMaxSlots] = useState(0);
+  const [sendBroadcast, setSendBroadcast] = useState(true);
+  const [guideText, setGuideText] = useState("");
+
+  if (!product) return null;
+
+  const origPrice = Number(product.price) || 0;
+  const pct = Math.min(90, Math.max(1, Number(discountPct) || 0));
+  const salePrice = Math.round(origPrice * (1 - pct / 100));
+
+  return createPortal(
+    <div className="fixed inset-0 bg-black/80 z-[9999] flex items-center justify-center p-4 animate-fade-in">
+      <div className="bento-card border-slate-800 w-full max-w-md flex flex-col shadow-2xl animate-modal-in">
+        <div className="px-5 py-3.5 border-b border-slate-800/80 flex items-center justify-between">
+          <div>
+            <span className="eyebrow text-amber-400 block mb-0.5">QUICK PROMOTION // FLASH SALE</span>
+            <h2 className="font-bold text-slate-100 text-sm flex items-center gap-1.5">
+              <Zap size={14} className="text-amber-400" />
+              Tạo nhanh Flash Sale
+            </h2>
+          </div>
+          <button onClick={onClose} disabled={busy} className="text-slate-400 hover:text-white p-1 cursor-pointer">
+            <X size={16} />
+          </button>
+        </div>
+
+        <div className="p-5 space-y-3.5 text-xs font-mono">
+          <div className="p-3 rounded-xl bg-amber-950/20 border border-amber-500/30 space-y-1 font-sans">
+            <p className="font-semibold text-slate-100">{product.name}</p>
+            {origPrice > 0 && (
+              <p className="text-slate-300">
+                Giá gốc: <span className="line-through text-slate-500">{formatCurrency(origPrice)}</span>{" "}
+                ➔ Flash Sale: <span className="font-bold text-emerald-400">{formatCurrency(salePrice)}</span>{" "}
+                <span className="text-amber-300">(−{pct}%)</span>
+              </p>
+            )}
+          </div>
+
+          <div>
+            <label className="text-[10px] text-slate-400 block mb-1.5 uppercase tracking-wider">Mức giảm giá (%)</label>
+            <div className="flex items-center gap-2 flex-wrap">
+              <input
+                type="number"
+                min={1}
+                max={90}
+                value={discountPct}
+                onChange={(e) => setDiscountPct(e.target.value)}
+                className="w-20 dev-input px-2.5 py-1.5 text-xs"
+              />
+              {[10, 15, 20, 30, 50].map((p) => (
+                <button
+                  key={p}
+                  type="button"
+                  onClick={() => setDiscountPct(p)}
+                  className={`px-2.5 py-1 rounded-lg text-xs font-semibold cursor-pointer ${
+                    Number(discountPct) === p
+                      ? "bg-amber-500 text-black"
+                      : "bg-slate-900 border border-slate-800 text-slate-400 hover:text-white"
+                  }`}
+                >
+                  {p}%
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="grid grid-cols-2 gap-2.5">
+            <div>
+              <label className="text-[10px] text-slate-400 block mb-1 uppercase tracking-wider">Thời hạn giữ ưu đãi</label>
+              <select
+                value={validityMinutes}
+                onChange={(e) => setValidityMinutes(Number(e.target.value))}
+                className="w-full dev-input px-2.5 py-1.5 text-xs font-sans"
+              >
+                <option value={15}>15 phút</option>
+                <option value={30}>30 phút</option>
+                <option value={60}>1 giờ</option>
+                <option value={120}>2 giờ</option>
+                <option value={240}>4 giờ</option>
+                <option value={1440}>24 giờ</option>
+              </select>
+            </div>
+            <div>
+              <label className="text-[10px] text-slate-400 block mb-1 uppercase tracking-wider">Số suất tối đa</label>
+              <select
+                value={maxSlots}
+                onChange={(e) => setMaxSlots(Number(e.target.value))}
+                className="w-full dev-input px-2.5 py-1.5 text-xs font-sans"
+              >
+                <option value={0}>∞ Không giới hạn</option>
+                <option value={10}>10 suất</option>
+                <option value={20}>20 suất</option>
+                <option value={50}>50 suất</option>
+                <option value={100}>100 suất</option>
+              </select>
+            </div>
+          </div>
+
+          <label className="flex items-start gap-2.5 p-2.5 rounded-lg bg-slate-900/60 border border-slate-800 cursor-pointer select-none font-sans">
+            <input
+              type="checkbox"
+              checked={sendBroadcast}
+              onChange={(e) => setSendBroadcast(e.target.checked)}
+              className="mt-0.5 accent-amber-500"
+            />
+            <div>
+              <p className="text-xs font-medium text-slate-200">Phát sóng thông báo Telegram cho toàn bộ khách</p>
+              <p className="text-[11px] text-slate-500 mt-0.5">Tự gửi kèm nút [⚡ Nhận ưu đãi] ngay sau khi bấm khởi chạy.</p>
+            </div>
+          </label>
+
+          <div>
+            <label className="text-[10px] text-slate-400 block mb-1 uppercase tracking-wider">Lưu ý đính kèm (Tùy chọn)</label>
+            <input
+              value={guideText}
+              onChange={(e) => setGuideText(e.target.value)}
+              placeholder="Để trống nếu dùng hướng dẫn mặc định..."
+              className="w-full dev-input px-3 py-1.5 text-xs font-sans"
+            />
+          </div>
+        </div>
+
+        <div className="px-5 py-3 border-t border-slate-800/80 flex gap-2 font-mono">
+          <button
+            type="button"
+            disabled={busy}
+            onClick={onClose}
+            className="flex-1 py-1.5 rounded-lg text-xs text-slate-400 border border-slate-800 hover:text-white cursor-pointer"
+          >
+            HỦY
+          </button>
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() =>
+              onConfirm({
+                productId: product.id,
+                discountPct: pct,
+                validityMinutes,
+                maxSlots,
+                sendBroadcast,
+                guideText: guideText.trim() || undefined,
+              })
+            }
+            className="flex-1 py-1.5 rounded-lg text-xs font-medium text-black bg-amber-500 hover:bg-amber-400 disabled:opacity-50 cursor-pointer flex items-center justify-center gap-1.5"
+          >
+            <Zap size={13} />
+            <span>{busy ? "ĐANG KHỞI CHẠY..." : "KHỞI CHẠY FLASH SALE"}</span>
           </button>
         </div>
       </div>

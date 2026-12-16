@@ -4,7 +4,7 @@ import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import {
   Plus, Package, Pencil, Trash2, X, Eye, EyeOff, Copy, Check,
   ChevronDown, ChevronUp, Link2, Link2Off, Sparkles, CheckSquare,
-  Square, MinusSquare, Layers
+  Square, MinusSquare, Layers, RefreshCw, Zap, Bell, CopyPlus
 } from "lucide-react";
 import { api } from "../api/endpoints";
 import SearchBar from "../components/SearchBar";
@@ -20,6 +20,8 @@ import {
   BulkEditModal,
   BulkCreateModal,
   BulkDeleteModal,
+  BulkSyncApiModal,
+  QuickFlashSaleModal,
 } from "./ProductBulkTools";
 
 const normalizeFormTranslations = (raw) => ({
@@ -112,7 +114,10 @@ export default function Products() {
   const [copied, setCopied] = useState(null);
   const [selectedMap, setSelectedMap] = useState({});
   const [selectingAllFiltered, setSelectingAllFiltered] = useState(false);
-  const [bulkModal, setBulkModal] = useState(null); // null | "translate" | "edit" | "create" | "delete"
+  const [bulkModal, setBulkModal] = useState(null); // null | "translate" | "edit" | "create" | "delete" | "sync_api"
+  const [flashSaleProduct, setFlashSaleProduct] = useState(null);
+  const [apiStockMap, setApiStockMap] = useState({});
+  const [loadingApiStocks, setLoadingApiStocks] = useState(false);
   const [quickTranslatingId, setQuickTranslatingId] = useState(null);
   const lastClickedIdxRef = useRef(null);
   const qc = useQueryClient();
@@ -221,10 +226,41 @@ export default function Products() {
         toast.success(`✓ Đã tạm ẩn ${res?.affected ?? 0} sản phẩm`);
       } else if (act === "set_unlisted") {
         toast.success(`✓ Đã chuyển ${res?.affected ?? 0} sản phẩm sang Bán riêng`);
+      } else if (act === "set_public") {
+        toast.success(`✓ Đã chuyển ${res?.affected ?? 0} sản phẩm sang Công khai`);
+      } else if (act === "clean_html") {
+        toast.success(`✓ Đã làm sạch thẻ HTML mô tả cho ${res?.affected ?? 0} sản phẩm`);
+      } else if (act === "regen_code") {
+        toast.success(`✓ Đã tạo lại mã Code cho ${res?.affected ?? 0} sản phẩm`);
+      } else if (act === "clear_unsold_stock") {
+        toast.success(`✓ Đã dọn ${res?.affected ?? 0} dòng kho chưa bán`);
+      } else if (act === "notify_restock") {
+        toast.success(
+          res?.skippedOut
+            ? `✓ Đã phát thông báo lên hàng cho ${res.notified} SP (bỏ qua ${res.skippedOut} SP đang hết kho)`
+            : `✓ Đã phát thông báo lên hàng Telegram cho ${res?.notified ?? 0} sản phẩm!`,
+        );
+      } else if (act === "sync_api") {
+        const parts = [`Đồng bộ ${res?.synced ?? 0} SP API`];
+        if (res?.disabledMissing) parts.push(`tạm ẩn ${res.disabledMissing} SP nguồn đã gỡ`);
+        if (res?.skippedNonApi) parts.push(`bỏ qua ${res.skippedNonApi} SP không phải API`);
+        toast.success(`✓ ${parts.join(" · ")}`);
+        setBulkModal(null);
       }
     },
     onError: (e) => {
       toast.error(`❌ ${e?.response?.data?.error || e.message || "Thao tác hàng loạt thất bại"}`);
+    },
+  });
+
+  const flashSaleMut = useMutation({
+    mutationFn: (payload) => api.createFlashSale(payload),
+    onSuccess: () => {
+      setFlashSaleProduct(null);
+      toast.success("⚡ Đã khởi chạy chiến dịch Flash Sale thành công!");
+    },
+    onError: (e) => {
+      toast.error(`❌ Flash Sale thất bại: ${e?.response?.data?.error || e.message}`);
     },
   });
 
@@ -268,6 +304,23 @@ export default function Products() {
     return enOk && zhOk;
   }
 
+  function summarizeForSelect(p) {
+    return {
+      id: p.id,
+      code: p.code || "",
+      name: p.name || "",
+      price: Number(p.price) || 0,
+      costPrice: p.costPrice ?? "",
+      currency: p.currency || "VND",
+      deliveryMode: p.deliveryMode || "",
+      categoryName: p.category?.name || "",
+      isActive: Boolean(p.isActive),
+      unlisted: Boolean(p.unlisted),
+      note: p.note || "",
+      stockCount: p.deliveryMode === "STOCK_LINES" ? (p._count?.stockItems ?? 0) : (apiStockMap[p.id] ?? ""),
+    };
+  }
+
   function toggleRowSelect(prod, idx, shiftKey = false) {
     setSelectedMap((prev) => {
       const next = { ...prev };
@@ -278,11 +331,11 @@ export default function Products() {
         for (let i = start; i <= end; i++) {
           const item = products[i];
           if (!item) continue;
-          if (willSelect) next[item.id] = { id: item.id, name: item.name, price: item.price };
+          if (willSelect) next[item.id] = summarizeForSelect(item);
           else delete next[item.id];
         }
       } else if (willSelect) {
-        next[prod.id] = { id: prod.id, name: prod.name, price: prod.price };
+        next[prod.id] = summarizeForSelect(prod);
       } else {
         delete next[prod.id];
       }
@@ -297,7 +350,7 @@ export default function Products() {
       if (allPageSelected) {
         for (const p of products) delete next[p.id];
       } else {
-        for (const p of products) next[p.id] = { id: p.id, name: p.name, price: p.price };
+        for (const p of products) next[p.id] = summarizeForSelect(p);
       }
       return next;
     });
@@ -311,7 +364,7 @@ export default function Products() {
     }
     setSelectedMap((prev) => {
       const next = { ...prev };
-      for (const p of missing) next[p.id] = { id: p.id, name: p.name, price: p.price };
+      for (const p of missing) next[p.id] = summarizeForSelect(p);
       return next;
     });
     toast.success(`✓ Đã chọn ${missing.length} sản phẩm chưa dịch đủ trên trang này`);
@@ -334,7 +387,7 @@ export default function Products() {
       const list = res?.products || [];
       const next = {};
       for (const p of list) {
-        next[p.id] = { id: p.id, name: p.name, price: p.price };
+        next[p.id] = summarizeForSelect(p);
       }
       setSelectedMap(next);
       toast.success(`✓ Đã chọn toàn bộ ${list.length} sản phẩm theo bộ lọc`);
@@ -342,6 +395,24 @@ export default function Products() {
       toast.error(`❌ Không thể tải danh sách chọn: ${e?.response?.data?.error || e.message}`);
     } finally {
       setSelectingAllFiltered(false);
+    }
+  }
+
+  async function refreshApiLiveStocks(targetIds = null) {
+    const ids = targetIds || products.filter((p) => p.deliveryMode === "API_CALL").map((p) => p.id);
+    if (ids.length === 0) {
+      toast.success("Trang hiện tại không có sản phẩm API_CALL nào");
+      return;
+    }
+    setLoadingApiStocks(true);
+    try {
+      const res = await api.apiLiveStocks({ ids, force: true });
+      setApiStockMap((prev) => ({ ...prev, ...(res?.stocks || {}) }));
+      toast.success(`✓ Đã cập nhật tồn kho Live cho ${Object.keys(res?.stocks || {}).length} sản phẩm API`);
+    } catch (e) {
+      toast.error(`❌ Lỗi kiểm tra kho API: ${e?.response?.data?.error || e.message}`);
+    } finally {
+      setLoadingApiStocks(false);
     }
   }
 
@@ -356,6 +427,73 @@ export default function Products() {
     });
     navigator.clipboard?.writeText(lines.join("\n"));
     toast.success(`✓ Đã copy ${lines.length} link sản phẩm vào clipboard`);
+  }
+
+  function copySelectedPriceList() {
+    if (selectedIds.length === 0) return;
+    const header = "🔥 BẢNG BÁO GIÁ SẢN PHẨM 🔥\n━━━━━━━━━━━━━━━━━━";
+    const rows = selectedIds.map((id, idx) => {
+      const info = selectedMap[id] || {};
+      const priceText = info.price > 0 ? formatCurrency(info.price) : "Liên hệ";
+      const notePart = info.note ? ` · ${info.note}` : "";
+      const linkPart = botUsername ? `\n   👉 Mua ngay: https://t.me/${botUsername}?start=product_${id}` : "";
+      return `${idx + 1}. ${info.name || id} — 💰 ${priceText}${notePart}${linkPart}`;
+    });
+    navigator.clipboard?.writeText(`${header}\n${rows.join("\n")}`);
+    toast.success(`✓ Đã copy bảng báo giá (${rows.length} sản phẩm) vào clipboard`);
+  }
+
+  function exportSelectedCsv() {
+    if (selectedIds.length === 0) return;
+    const esc = (v) => `"${String(v ?? "").replace(/"/g, '""')}"`;
+    const headers = ["ID", "Mã SP", "Tên sản phẩm", "Danh mục", "Giá bán", "Giá vốn", "Kiểu giao", "Tồn kho", "Trạng thái", "Lưu ý"];
+    const lines = [headers.map(esc).join(",")];
+    for (const id of selectedIds) {
+      const it = selectedMap[id] || { id };
+      const st = !it.isActive ? "Đã ẩn" : it.unlisted ? "Bán riêng" : "Đang bán";
+      const stockVal = it.deliveryMode === "API_CALL" ? (apiStockMap[id] ?? it.stockCount ?? "") : (it.stockCount ?? "");
+      lines.push([
+        it.id,
+        it.code,
+        it.name,
+        it.categoryName,
+        it.price,
+        it.costPrice,
+        it.deliveryMode,
+        stockVal,
+        st,
+        it.note,
+      ].map(esc).join(","));
+    }
+    const blob = new Blob(["\uFEFF" + lines.join("\r\n")], { type: "text/csv;charset=utf-8;" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `products-export-${new Date().toISOString().slice(0, 10)}.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
+    toast.success(`✓ Đã xuất file CSV (${selectedIds.length} sản phẩm)`);
+  }
+
+  async function exportSelectedUnsoldStock() {
+    if (selectedIds.length === 0) return;
+    try {
+      const res = await api.exportProductsStock(selectedIds);
+      if (!res?.count || !res?.text) {
+        toast.error("Các sản phẩm đã chọn hiện không có dòng kho chưa bán nào để xuất");
+        return;
+      }
+      const blob = new Blob([res.text], { type: "text/plain;charset=utf-8;" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `unsold-stock-${new Date().toISOString().slice(0, 10)}.txt`;
+      a.click();
+      URL.revokeObjectURL(url);
+      toast.success(`✓ Đã tải ${res.count} dòng kho chưa bán (.txt)`);
+    } catch (e) {
+      toast.error(`❌ Xuất kho thất bại: ${e?.response?.data?.error || e.message}`);
+    }
   }
 
   async function quickTranslateRow(prod) {
@@ -438,6 +576,15 @@ export default function Products() {
         </div>
 
         <div className="flex items-center gap-2 flex-wrap">
+          <button
+            onClick={() => refreshApiLiveStocks()}
+            disabled={loadingApiStocks}
+            title="Kiểm tra & hiển thị số lượng tồn kho Live của các sản phẩm API ngay trên bảng"
+            className="flex items-center gap-1.5 px-3 py-1.5 bg-slate-900/80 hover:bg-slate-800 text-amber-300 border border-amber-500/30 rounded-lg text-xs font-mono font-medium transition-all cursor-pointer disabled:opacity-50"
+          >
+            <RefreshCw size={13} className={loadingApiStocks ? "animate-spin" : ""} />
+            <span>{loadingApiStocks ? "ĐANG CHECK KHO..." : "CHECK KHO API"}</span>
+          </button>
           <button
             onClick={() => setBulkModal("create")}
             className="flex items-center gap-1.5 px-3 py-1.5 bg-slate-900/80 hover:bg-slate-800 text-indigo-300 border border-indigo-500/30 rounded-lg text-xs font-mono font-medium transition-all cursor-pointer"
@@ -535,9 +682,23 @@ export default function Products() {
           onClearSelection={() => setSelectedMap({})}
           onQuickAction={(action) => bulkMut.mutate({ ids: selectedIds, action })}
           onOpenTranslate={() => setBulkModal("translate")}
+          onOpenSyncApi={() => setBulkModal("sync_api")}
           onOpenEdit={() => setBulkModal("edit")}
+          onOpenFlashSale={() => {
+            const firstId = selectedIds[0];
+            const found = products.find((p) => p.id === firstId) || selectedMap[firstId];
+            if (found) setFlashSaleProduct(found);
+          }}
           onOpenDelete={() => setBulkModal("delete")}
           onCopyLinks={copySelectedLinks}
+          onCopyPriceList={copySelectedPriceList}
+          onExportCsv={exportSelectedCsv}
+          onExportStock={exportSelectedUnsoldStock}
+          onClearUnsoldStock={() => {
+            if (confirm(`Xóa toàn bộ các dòng kho chưa bán của ${selectedCount} sản phẩm đang chọn?`)) {
+              bulkMut.mutate({ ids: selectedIds, action: "clear_unsold_stock" });
+            }
+          }}
         />
 
         {isLoading ? (
@@ -649,8 +810,21 @@ export default function Products() {
                       <td className="px-3 py-3 text-center">
                         {p.deliveryMode === "STOCK_LINES" ? (
                           <StockBadge count={p._count?.stockItems ?? 0} onClick={() => openStock(p)} />
+                        ) : p.deliveryMode === "API_CALL" ? (
+                          apiStockMap[p.id] !== undefined && apiStockMap[p.id] !== null ? (
+                            <StockBadge count={apiStockMap[p.id]} onClick={() => refreshApiLiveStocks([p.id])} />
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => refreshApiLiveStocks([p.id])}
+                              title="Bấm để xem tồn kho API live"
+                              className="text-[10px] font-mono px-2 py-0.5 rounded bg-slate-900 text-amber-300/80 hover:text-amber-200 border border-slate-800 hover:border-amber-500/40 transition-colors cursor-pointer"
+                            >
+                              Check
+                            </button>
+                          )
                         ) : (
-                          <span className="text-xs font-mono text-slate-600">—</span>
+                          <span className="text-xs font-mono text-slate-600">∞</span>
                         )}
                       </td>
                       <td className="px-3 py-3">
@@ -675,7 +849,16 @@ export default function Products() {
                         {formatDate(p.createdAt)}
                       </td>
                       <td className="px-3.5 py-3 text-right">
-                        <div className="flex items-center justify-end gap-1.5">
+                        <div className="flex items-center justify-end gap-1">
+                          {p.deliveryMode === "STOCK_LINES" && (
+                            <button
+                              onClick={() => openStock(p)}
+                              title="Quản lý kho dòng (Nạp / Xóa kho)"
+                              className="p-1.5 rounded border border-transparent hover:border-slate-700 text-slate-500 hover:text-emerald-400 hover:bg-slate-800/60 transition-all cursor-pointer"
+                            >
+                              <Package size={13} />
+                            </button>
+                          )}
                           <button
                             onClick={() => toggleMut.mutate(p.id)}
                             disabled={toggleMut.isPending}
@@ -696,15 +879,30 @@ export default function Products() {
                           >
                             {p.unlisted ? <Link2Off size={13} /> : <Link2 size={13} />}
                           </button>
-                          {p.unlisted && botUsername && (
+                          {botUsername && (
                             <button
                               onClick={() => copyItem(`https://t.me/${botUsername}?start=product_${p.id}`, `link-${p.id}`)}
-                              title="Copy link bán riêng"
+                              title="Copy link mua trực tiếp trên Telegram"
                               className="p-1.5 rounded border border-transparent hover:border-slate-700 text-slate-500 hover:text-amber-400 hover:bg-slate-800/60 transition-all cursor-pointer"
                             >
                               {copied === `link-${p.id}` ? <Check size={13} className="text-emerald-400" /> : <Copy size={13} />}
                             </button>
                           )}
+                          <button
+                            onClick={() => setFlashSaleProduct(p)}
+                            title="Tạo nhanh Flash Sale cho sản phẩm này"
+                            className="p-1.5 rounded border border-transparent hover:border-slate-700 text-slate-500 hover:text-amber-300 hover:bg-slate-800/60 transition-all cursor-pointer"
+                          >
+                            <Zap size={13} />
+                          </button>
+                          <button
+                            onClick={() => bulkMut.mutate({ ids: [p.id], action: "notify_restock" })}
+                            disabled={bulkMut.isPending}
+                            title="Bắn thông báo Lên hàng Telegram cho sản phẩm này"
+                            className="p-1.5 rounded border border-transparent hover:border-slate-700 text-slate-500 hover:text-sky-300 hover:bg-slate-800/60 transition-all cursor-pointer"
+                          >
+                            <Bell size={13} />
+                          </button>
                           <button
                             onClick={() => quickTranslateRow(p)}
                             disabled={quickTranslatingId === p.id || bulkMut.isPending}
@@ -718,6 +916,14 @@ export default function Products() {
                             }`}
                           >
                             <Sparkles size={13} />
+                          </button>
+                          <button
+                            onClick={() => bulkMut.mutate({ ids: [p.id], action: "duplicate" })}
+                            disabled={bulkMut.isPending}
+                            title="Nhân bản nhanh sản phẩm này"
+                            className="p-1.5 text-slate-500 hover:text-indigo-300 hover:bg-slate-800/60 rounded border border-transparent hover:border-slate-700 transition-all cursor-pointer"
+                          >
+                            <CopyPlus size={13} />
                           </button>
                           <button
                             onClick={() => openEdit(p)}
@@ -1284,6 +1490,23 @@ export default function Products() {
         onConfirm={(deleteMode) =>
           bulkMut.mutate({ ids: selectedIds, action: "delete", deleteMode })
         }
+      />
+
+      <BulkSyncApiModal
+        open={bulkModal === "sync_api"}
+        count={selectedCount}
+        busy={bulkMut.isPending}
+        onClose={() => setBulkModal(null)}
+        onConfirm={(options) =>
+          bulkMut.mutate({ ids: selectedIds, action: "sync_api", options })
+        }
+      />
+
+      <QuickFlashSaleModal
+        product={flashSaleProduct}
+        busy={flashSaleMut.isPending}
+        onClose={() => setFlashSaleProduct(null)}
+        onConfirm={(payload) => flashSaleMut.mutate(payload)}
       />
 
       <ToastContainer toasts={toast.toasts} onRemove={toast.removeToast} />

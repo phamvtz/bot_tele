@@ -77,7 +77,7 @@ import {
     extractProviderProductList,
     detectProviderApiFormat,
 } from "./api-provider.js";
-import { invalidateApiCallStockCache } from "./api-provider-stock.js";
+import { getApiCallStockCounts, invalidateApiCallStockCache } from "./api-provider-stock.js";
 import {
     API_KEY_DELIVERY_REFS,
     buildGpt2apiProfileIndex,
@@ -497,6 +497,83 @@ async function runPool(items, concurrency, worker) {
     });
     await Promise.all(runners);
 }
+
+function cleanProviderHtmlText(raw) {
+    if (!raw) return "";
+    let s = String(raw);
+    s = s.replace(/<tg-emoji[^>]*>([\s\S]*?)<\/tg-emoji>/gi, "$1");
+    s = s.replace(/(?:✍️\s*){3,}/g, "\n━━━━━━━━━━━━━━━━━━\n");
+    s = s.replace(/<\/blockquote>\s*<blockquote>/gi, "\n\n");
+    s = s.replace(/<\/?blockquote[^>]*>/gi, "\n");
+    s = s.replace(/<br\s*\/?>/gi, "\n");
+    s = s.replace(/<[^>]+>/g, "");
+    s = s
+        .replace(/&gt;/g, ">")
+        .replace(/&lt;/g, "<")
+        .replace(/&amp;/g, "&")
+        .replace(/&quot;/g, '"')
+        .replace(/&#39;/g, "'");
+    return s
+        .split("\n")
+        .map((line) => line.replace(/[ \t]+$/g, ""))
+        .join("\n")
+        .replace(/\n{3,}/g, "\n\n")
+        .trim();
+}
+
+router.post("/products/api-live-stocks", async (req, res) => {
+    try {
+        const { ids = [], force = false } = req.body || {};
+        if (force) invalidateApiCallStockCache();
+        const where = { deliveryMode: "API_CALL" };
+        if (Array.isArray(ids) && ids.length > 0) {
+            where.id = { in: ids.map((x) => String(x || "").trim()).filter(Boolean).slice(0, 500) };
+        }
+        const apiProds = await prisma.product.findMany({
+            where,
+            select: { id: true, name: true, deliveryMode: true, payload: true },
+        });
+        const countsMap = apiProds.length > 0 ? await getApiCallStockCounts(apiProds) : new Map();
+        const stocks = {};
+        for (const p of apiProds) {
+            const val = countsMap.get(p.id);
+            stocks[p.id] = val === undefined ? null : val;
+        }
+        res.json({ ok: true, stocks });
+    } catch (e) {
+        res.status(500).json({ error: e.message });
+    }
+});
+
+router.post("/products/export-stock", async (req, res) => {
+    try {
+        const rawIds = Array.isArray(req.body?.ids) ? req.body.ids : [];
+        const ids = [...new Set(rawIds.map((id) => String(id || "").trim()).filter(Boolean))].slice(0, 500);
+        if (ids.length === 0) return res.status(400).json({ error: "Chưa chọn sản phẩm nào" });
+
+        const [prods, items] = await Promise.all([
+            prisma.product.findMany({ where: { id: { in: ids } }, select: { id: true, code: true, name: true, deliveryMode: true } }),
+            prisma.stockItem.findMany({ where: { productId: { in: ids }, isSold: false }, orderBy: { createdAt: "asc" } }),
+        ]);
+        const grouped = new Map();
+        for (const it of items) {
+            if (!grouped.has(it.productId)) grouped.set(it.productId, []);
+            grouped.get(it.productId).push(it.content);
+        }
+        const blocks = [];
+        let totalLines = 0;
+        for (const p of prods) {
+            const list = grouped.get(p.id) || [];
+            if (list.length === 0) continue;
+            totalLines += list.length;
+            blocks.push(`# [${p.code || p.id}] ${p.name} (${list.length} dòng)\n${list.join("\n")}`);
+        }
+        logAction("web-admin", "EXPORT_UNSOLD_STOCK", `${ids.length} products`, { totalLines });
+        res.json({ ok: true, count: totalLines, text: blocks.join("\n\n") });
+    } catch (e) {
+        res.status(500).json({ error: e.message });
+    }
+});
 
 router.post("/products/bulk-create", async (req, res) => {
     try {
@@ -974,6 +1051,225 @@ router.post("/products/bulk", async (req, res) => {
                 hidden: softIds.length,
             });
             return res.json({ ok: true, deleted: deletedCount, hidden: softIds.length, affected: deletedCount + softIds.length });
+        }
+
+        if (action === "clean_html") {
+            const rows = await prisma.product.findMany({
+                where: { id: { in: ids } },
+                select: { id: true, description: true, note: true },
+            });
+            let cleanedCount = 0;
+            await runPool(rows, 10, async (row) => {
+                const nextDesc = row.description ? cleanProviderHtmlText(row.description) : row.description;
+                const nextNote = row.note ? cleanProviderHtmlText(row.note) : row.note;
+                if (nextDesc !== row.description || nextNote !== row.note) {
+                    await prisma.product.update({
+                        where: { id: row.id },
+                        data: { description: nextDesc || null, note: nextNote || null },
+                    });
+                    cleanedCount += 1;
+                }
+            });
+            invalidateCategoryCache();
+            logAction("web-admin", "BULK_PRODUCTS", "clean_html", { count: ids.length, cleaned: cleanedCount });
+            return res.json({ ok: true, affected: cleanedCount });
+        }
+
+        if (action === "regen_code") {
+            const rows = await prisma.product.findMany({
+                where: { id: { in: ids } },
+                select: { id: true, name: true },
+            });
+            await runPool(rows, 10, async (row, idx) => {
+                await prisma.product.update({
+                    where: { id: row.id },
+                    data: { code: autoCode(row.name, idx) },
+                });
+            });
+            invalidateCategoryCache();
+            logAction("web-admin", "BULK_PRODUCTS", "regen_code", { count: rows.length });
+            return res.json({ ok: true, affected: rows.length });
+        }
+
+        if (action === "clear_unsold_stock") {
+            const delRes = await prisma.stockItem.deleteMany({
+                where: { productId: { in: ids }, isSold: false },
+            });
+            for (const id of ids) invalidateStockCache(id);
+            invalidateCategoryCache();
+            logAction("web-admin", "BULK_PRODUCTS", "clear_unsold_stock", { count: ids.length, deletedLines: delRes.count });
+            return res.json({ ok: true, affected: delRes.count });
+        }
+
+        if (action === "notify_restock") {
+            if (!_bot) return res.status(503).json({ error: "Bot Telegram chưa sẵn sàng" });
+            const rows = await prisma.product.findMany({
+                where: { id: { in: ids } },
+                include: { _count: { select: { stockItems: { where: { isSold: false } } } } },
+            });
+            const apiRows = rows.filter((r) => r.deliveryMode === "API_CALL");
+            invalidateApiCallStockCache();
+            const apiCounts = apiRows.length > 0 ? await getApiCallStockCounts(apiRows).catch(() => new Map()) : new Map();
+
+            let notified = 0;
+            let skippedOut = 0;
+            for (const prod of rows) {
+                let stock = 0;
+                if (prod.deliveryMode === "STOCK_LINES") {
+                    stock = prod._count?.stockItems ?? 0;
+                } else if (prod.deliveryMode === "API_CALL") {
+                    const live = apiCounts.get(prod.id);
+                    stock = Number.isFinite(Number(live)) ? Number(live) : 0;
+                } else {
+                    stock = 1;
+                }
+                if (stock <= 0) {
+                    skippedOut += 1;
+                    continue;
+                }
+                broadcastStockNotify(_bot, prod.name, prod.id, stock, stock, null, {
+                    unitLabel: "sản phẩm",
+                    price: prod.price,
+                    currency: prod.currency || "VND",
+                }).catch((err) => console.error("[bulk notify_restock]", err.message));
+                notified += 1;
+            }
+            logAction("web-admin", "BULK_PRODUCTS", "notify_restock", { count: ids.length, notified, skippedOut });
+            return res.json({ ok: true, notified, skippedOut });
+        }
+
+        if (action === "sync_api") {
+            const opts = body.options || {};
+            const syncName = opts.syncName !== false;
+            const syncCost = opts.syncCost !== false;
+            const syncDesc = opts.syncDesc !== false;
+            const recalcPrice = Boolean(opts.recalcPrice);
+            const markupPct = Number.isFinite(Number(opts.markupPct)) ? Number(opts.markupPct) : 50;
+            const roundTo1k = opts.roundTo1k !== false;
+            const disableMissing = opts.disableMissing !== false;
+
+            const [rows, providers] = await Promise.all([
+                prisma.product.findMany({ where: { id: { in: ids } } }),
+                getProviders(prisma),
+            ]);
+            const providerById = new Map(providers.map((p) => [String(p.id), p]));
+
+            // Fetch each provider catalog at most once
+            const catalogCache = new Map();
+            async function loadProviderCatalog(prov) {
+                const key = prov.id || `${prov.baseUrl}${prov.listEndpoint}`;
+                if (catalogCache.has(key)) return catalogCache.get(key);
+                const p = (async () => {
+                    const headers = buildProviderHeaders(prov);
+                    const url = appendProviderQueryAuth(
+                        `${String(prov.baseUrl || "").replace(/\/$/, "")}${prov.listEndpoint}`,
+                        prov,
+                    );
+                    const data = await httpGetJson(url, headers);
+                    return extractProviderProductList(data);
+                })();
+                catalogCache.set(key, p);
+                return p;
+            }
+
+            let synced = 0;
+            let disabledMissing = 0;
+            let skippedNonApi = 0;
+
+            for (const prod of rows) {
+                if (prod.deliveryMode !== "API_CALL") {
+                    skippedNonApi += 1;
+                    continue;
+                }
+                let pl = {};
+                try { pl = JSON.parse(prod.payload || "{}"); } catch {}
+                const prov = (pl.providerId && providerById.get(String(pl.providerId))) || {
+                    id: pl.providerId || "",
+                    baseUrl: pl.baseUrl || "",
+                    apiKey: pl.apiKey || "",
+                    authMode: pl.authMode || "bearer",
+                    apiFormat: pl.apiFormat || "standard",
+                    listEndpoint: pl.listEndpoint || "/products",
+                    purchaseEndpoint: pl.purchaseEndpoint || "/orders",
+                    balanceEndpoint: pl.balanceEndpoint || "",
+                    customHeaders: pl.customHeaders || "",
+                };
+                if (!prov.baseUrl || !prov.listEndpoint) {
+                    skippedNonApi += 1;
+                    continue;
+                }
+
+                const list = await loadProviderCatalog(prov);
+                const targetOrigId = String(pl.providerProductId ?? "").trim();
+                const targetOrigCode = String(pl.providerProductCode ?? "").trim();
+                const idKey = pl.idField || "id";
+
+                const up = list.find((item) => {
+                    const candId = String(item?.[idKey] ?? item?.id ?? item?.ID ?? item?.productId ?? item?.service_id ?? "").trim();
+                    const candCode = String(item?.code ?? item?.product ?? item?.slug ?? "").trim();
+                    if (targetOrigId && (candId === targetOrigId || candCode === targetOrigId)) return true;
+                    if (targetOrigCode && (candCode === targetOrigCode || candId === targetOrigCode)) return true;
+                    return false;
+                });
+
+                if (!up) {
+                    if (disableMissing && prod.isActive) {
+                        await prisma.product.update({ where: { id: prod.id }, data: { isActive: false } });
+                        disabledMissing += 1;
+                    }
+                    continue;
+                }
+
+                const resolvedFormat = detectProviderApiFormat(prov);
+                const nextPayload = JSON.stringify({
+                    ...pl,
+                    ...(prov.id ? { providerId: prov.id } : {}),
+                    baseUrl: prov.baseUrl,
+                    apiKey: prov.apiKey,
+                    authMode: prov.authMode || "bearer",
+                    apiFormat: resolvedFormat,
+                    listEndpoint: prov.listEndpoint,
+                    purchaseEndpoint: prov.purchaseEndpoint,
+                    ...(prov.balanceEndpoint ? { balanceEndpoint: String(prov.balanceEndpoint).trim() } : {}),
+                    customHeaders: prov.customHeaders || "",
+                });
+
+                const upstreamCost = Number(up.price_vnd ?? up.price ?? up.Price ?? up.cost ?? up.amount ?? 0);
+                const data = { payload: nextPayload };
+
+                if (syncName) {
+                    const upName = String(up.name ?? up.title ?? up.product_name ?? "").trim();
+                    if (upName) data.name = upName;
+                }
+                if (syncCost && Number.isFinite(upstreamCost) && upstreamCost > 0) {
+                    data.costPrice = upstreamCost;
+                }
+                if (recalcPrice && Number.isFinite(upstreamCost) && upstreamCost > 0) {
+                    let calc = upstreamCost * (1 + markupPct / 100);
+                    calc = roundTo1k ? Math.round(calc / 1000) * 1000 : Math.round(calc);
+                    data.price = Math.max(0, calc);
+                }
+                if (syncDesc) {
+                    const rawDesc = up.description ?? up.desc ?? up.detail ?? up.content ?? "";
+                    const cleaned = cleanProviderHtmlText(rawDesc);
+                    if (cleaned) data.description = cleaned;
+                }
+
+                await prisma.product.update({ where: { id: prod.id }, data });
+                synced += 1;
+            }
+
+            invalidateApiCallStockCache();
+            invalidateCategoryCache();
+            logAction("web-admin", "BULK_PRODUCTS", "sync_api", {
+                count: ids.length,
+                synced,
+                disabledMissing,
+                skippedNonApi,
+                recalcPrice,
+                markupPct: recalcPrice ? markupPct : undefined,
+            });
+            return res.json({ ok: true, synced, disabledMissing, skippedNonApi });
         }
 
         return res.status(400).json({ error: `Thao tác hàng loạt không hợp lệ: ${action}` });
