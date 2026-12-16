@@ -1320,7 +1320,7 @@ function CreateSaleModal({ open, onClose, serverMap, profiles = [] }) {
           </button>
           <button
             type="submit"
-            disabled={createMut.isPending || !productId}
+            disabled={createMut.isPending || !effectiveProductId}
             className="flex items-center gap-1.5 px-5 py-2.5 rounded-xl text-xs font-semibold text-white bg-gradient-to-r from-primary-600 to-indigo-600 hover:from-primary-500 hover:to-indigo-500 shadow-lg shadow-primary-950/40 border border-primary-400/30 transition-all cursor-pointer disabled:opacity-50">
             <Zap size={14} />
             <span>{createMut.isPending ? "Đang khởi tạo..." : "Xác nhận & Khởi chạy Flash Sale"}</span>
