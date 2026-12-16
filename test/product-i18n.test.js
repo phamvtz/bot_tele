@@ -161,11 +161,12 @@ test("resolveProductCopy and localizeProduct fall back per field to Vietnamese b
 
 test("translateProductCopy skips empty fields and handles en + zh targets", async () => {
     const requestedUrls = [];
-    const fakeFetch = async (targetUrl) => {
+    const fakeFetch = async (targetUrl, init = {}) => {
         requestedUrls.push(targetUrl);
         const parsed = new URL(targetUrl);
-        const tl = parsed.searchParams.get("tl");
-        const q = parsed.searchParams.get("q");
+        const bodyParams = new URLSearchParams(typeof init?.body === "string" ? init.body : "");
+        const tl = parsed.searchParams.get("tl") || bodyParams.get("tl");
+        const q = bodyParams.get("q") ?? parsed.searchParams.get("q");
         return {
             ok: true,
             async json() {
@@ -185,6 +186,38 @@ test("translateProductCopy skips empty fields and handles en + zh targets", asyn
     assert.deepEqual(result, {
         en: { name: "[en] Gói VIP", description: "[en] Dùng ổn định" },
         zh: { name: "[zh-CN] Gói VIP", description: "[zh-CN] Dùng ổn định" },
+    });
+});
+
+test("translateProductCopy falls back to secondary providers when primary returns HTTP 429", async () => {
+    let calls = 0;
+    const fakeFetch = async (targetUrl, init = {}) => {
+        calls += 1;
+        if (targetUrl.includes("translate.googleapis.com")) {
+            return { ok: false, status: 429 };
+        }
+        const bodyParams = new URLSearchParams(typeof init?.body === "string" ? init.body : "");
+        const tl = bodyParams.get("tl") || new URL(targetUrl).searchParams.get("tl");
+        const q = bodyParams.get("q");
+        return {
+            ok: true,
+            async json() {
+                return { sentences: [{ trans: `[fallback:${tl}] ${q}` }] };
+            },
+        };
+    };
+
+    const result = await translateProductCopy({
+        name: "Hàng live trâu",
+        description: "",
+        note: "",
+        fetchImpl: fakeFetch,
+    });
+
+    assert.equal(calls, 4); // 2 langs * (1 failed primary + 1 successful fallback)
+    assert.deepEqual(result, {
+        en: { name: "[fallback:en] Hàng live trâu" },
+        zh: { name: "[fallback:zh-CN] Hàng live trâu" },
     });
 });
 
