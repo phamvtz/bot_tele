@@ -543,8 +543,15 @@ test("Bunnies Shop Worker API v1 (bunnies): detect format, available_stock, cate
     assert.equal(buyReq.format, "bunnies");
     assert.equal(buyReq.url, "https://telegram-shop-bot.bunnies-shop-bot.workers.dev/api/v1/orders");
     assert.equal(buyReq.headers.Authorization, "Bearer sk_live_bunnies_test");
-    assert.ok(buyReq.headers["Idempotency-Key"]);
+    assert.equal(buyReq.headers["Idempotency-Key"], "viesop:ord_bunnies_01");
     assert.deepEqual(buyReq.body, { category_id: 2, quantity: 2, currency: "VND" });
+
+    const retryReq = buildProviderPurchaseRequest({
+        config: cfg,
+        order: { id: "ord_bunnies_01", quantity: 2, apiCallAttempt: 1 },
+        foundProduct: foundItem,
+    });
+    assert.equal(retryReq.headers["Idempotency-Key"], "viesop:ord_bunnies_01:r1");
 
     const bal = extractProviderBalance({
         success: true,

@@ -2128,6 +2128,9 @@ router.post("/orders/:id/redeliver", async (req, res) => {
 
         // Chưa có nội dung giao → giao mới (claim kho). Đồng thời mở lại cờ retry
         // sau khi admin đã sửa chat ID hoặc thông tin người nhận.
+        const nextAttemptOnRedeliver = String(order.deliveryError || "").startsWith("api_call_")
+            ? (Math.max(0, Math.floor(Number(order.apiCallAttempt) || 0)) + 1)
+            : undefined;
         await prisma.order.update({
             where: { id: order.id },
             data: {
@@ -2136,10 +2139,19 @@ router.post("/orders/:id/redeliver", async (req, res) => {
                 deliveryError: null,
                 deliveryWaitReason: null,
                 providerBalanceAtFailure: null,
+                ...(nextAttemptOnRedeliver !== undefined ? { apiCallAttempt: nextAttemptOnRedeliver } : {}),
             },
         });
         const { deliverOrder } = await import("./delivery.js");
-        const result = await deliverOrder({ prisma, telegram: _bot?.telegram || null, order: { ...order, status: "PAID" } });
+        const result = await deliverOrder({
+            prisma,
+            telegram: _bot?.telegram || null,
+            order: {
+                ...order,
+                status: "PAID",
+                ...(nextAttemptOnRedeliver !== undefined ? { apiCallAttempt: nextAttemptOnRedeliver } : {}),
+            },
+        });
         const updated = await prisma.order.findUnique({ where: { id: order.id } });
         logAction("web-admin", "MANUAL_REDELIVER", order.id, {
             status: updated?.status,
@@ -2193,6 +2205,9 @@ router.post("/orders/:id/clear-wip", async (req, res) => {
                 deliveryError: null,
                 deliveryWaitReason: null,
                 providerBalanceAtFailure: null,
+                ...(previousRef === "API_CALL_WIP"
+                    ? { apiCallAttempt: Math.max(0, Math.floor(Number(order.apiCallAttempt) || 0)) + 1 }
+                    : {}),
             },
         });
         if (order.apikeyRenewKeyId) {

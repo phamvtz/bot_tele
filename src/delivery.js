@@ -2080,6 +2080,11 @@ async function deliverApiCall({
     const normalizedCfg = parseApiCallConfig(config) || {};
     const providerQueueKey = buildProviderPurchaseQueueKey(normalizedCfg);
     const retryDelays = resolveBusyRetryDelaysMs(busyRetryDelaysMs);
+    const baseApiCallAttempt = Math.max(
+        0,
+        Math.floor(Number(persistedOrder?.apiCallAttempt ?? order?.apiCallAttempt) || 0),
+    );
+    let attemptsExecuted = 0;
     let foundProduct = null;
 
     try {
@@ -2144,9 +2149,16 @@ async function deliverApiCall({
                 }
             }
 
-            const purchaseReq = buildProviderPurchaseRequest({ config, order, orderCode: orderId, foundProduct });
             let content = null;
             for (let attempt = 0; ; attempt += 1) {
+                attemptsExecuted = attempt + 1;
+                const purchaseReq = buildProviderPurchaseRequest({
+                    config,
+                    order,
+                    orderCode: orderId,
+                    foundProduct,
+                    attempt: baseApiCallAttempt + attempt,
+                });
                 const providerClaim = await prisma.order.updateMany({
                     where: { id: order.id, status: "DELIVERING", deliveryRef: { in: [null, ""] } },
                     data: { deliveryRef: API_CALL_WIP_REF },
@@ -2251,6 +2263,7 @@ async function deliverApiCall({
                         data: {
                             status: "PAID",
                             deliveryRef: null,
+                            apiCallAttempt: baseApiCallAttempt + Math.max(1, attemptsExecuted),
                             deliveryRetryBlockedAt: new Date(),
                             deliveryError: `api_call_rejected:${e.message}`.slice(0, 500),
                             deliveryWaitReason: PROVIDER_WAIT_BALANCE_REASON,
@@ -2281,6 +2294,7 @@ async function deliverApiCall({
                         data: {
                             status: "PAID",
                             deliveryRef: null,
+                            apiCallAttempt: baseApiCallAttempt + Math.max(1, attemptsExecuted),
                             deliveryRetryBlockedAt: null,
                             deliveryError: `api_call_busy:${e.message}`.slice(0, 500),
                             deliveryWaitReason: null,
@@ -2297,6 +2311,7 @@ async function deliverApiCall({
                         data: {
                             status: "PAID",
                             deliveryRef: null,
+                            apiCallAttempt: baseApiCallAttempt + Math.max(1, attemptsExecuted),
                             deliveryRetryBlockedAt: new Date(),
                             deliveryError: `api_call_rejected:${e.message}`.slice(0, 500),
                             deliveryWaitReason: null,

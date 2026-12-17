@@ -134,11 +134,15 @@ export function detectProviderApiFormat({ apiFormat = "", purchaseEndpoint = "",
 }
 
 /**
- * Tạo Idempotency-Key hợp lệ (8–128 ký tự `[A-Za-z0-9_.:-]`) theo chuẩn TeleShop API v1.
+ * Tạo Idempotency-Key hợp lệ (8–128 ký tự `[A-Za-z0-9_.:-]`) theo chuẩn TeleShop / Bunnies API v1.
+ * Khi lần gọi trước đã bị từ chối đồng bộ (vd. 400 Insufficient balance lúc chưa nạp nguồn),
+ * `attempt > 0` gắn hậu tố `:r<attempt>` để tránh upstream phát lại kết quả lỗi 400 cũ đã cache.
  */
-export function buildTeleShopIdempotencyKey(orderId) {
+export function buildTeleShopIdempotencyKey(orderId, attempt = 0) {
     const clean = String(orderId || "").replace(IDEMPOTENCY_ALLOWED_RE, "");
-    const raw = clean ? `viesop:${clean}` : "viesop:order";
+    const base = clean ? `viesop:${clean}` : "viesop:order";
+    const retryNum = Math.max(0, Math.floor(Number(attempt) || 0));
+    const raw = retryNum > 0 ? `${base}:r${retryNum}` : base;
     const padded = raw.length >= 8 ? raw : `${raw}_00000000`.slice(0, 8);
     return padded.slice(0, 128);
 }
@@ -326,17 +330,18 @@ function hasHeaderCaseInsensitive(headers, name) {
 /**
  * Tạo URL, headers và JSON body cho request mua hàng tại upstream provider.
  */
-export function buildProviderPurchaseRequest({ config = {}, order = {}, orderCode = "", foundProduct = null } = {}) {
+export function buildProviderPurchaseRequest({ config = {}, order = {}, orderCode = "", foundProduct = null, attempt = null } = {}) {
     const baseUrl = String(config.baseUrl || "").replace(/\/$/, "");
     const purchaseEndpoint = String(config.purchaseEndpoint || "/orders");
     const url = appendProviderQueryAuth(`${baseUrl}${purchaseEndpoint}`, config);
     const headers = buildProviderHeaders({ ...config, includeJsonContentType: true });
     const format = detectProviderApiFormat(config);
     const quantity = Math.max(1, Math.floor(Number(order?.quantity) || 1));
+    const effectiveAttempt = attempt !== null && attempt !== undefined ? attempt : (order?.apiCallAttempt ?? 0);
 
     if (format === "bunnies") {
         if (!hasHeaderCaseInsensitive(headers, "idempotency-key")) {
-            headers["Idempotency-Key"] = buildTeleShopIdempotencyKey(order?.id || orderCode);
+            headers["Idempotency-Key"] = buildTeleShopIdempotencyKey(order?.id || orderCode, effectiveAttempt);
         }
         const rawId = config.providerProductId ?? foundProduct?.id ?? config.providerProductCode ?? "";
         const categoryId = Number(String(rawId).trim());
@@ -384,7 +389,7 @@ export function buildProviderPurchaseRequest({ config = {}, order = {}, orderCod
 
     if (format === "teleshop") {
         if (!hasHeaderCaseInsensitive(headers, "idempotency-key")) {
-            headers["Idempotency-Key"] = buildTeleShopIdempotencyKey(order?.id || orderCode);
+            headers["Idempotency-Key"] = buildTeleShopIdempotencyKey(order?.id || orderCode, effectiveAttempt);
         }
         const productCode = String(
             config.providerProductCode || foundProduct?.code || config.providerProductId || "",
@@ -426,7 +431,7 @@ function formatDeliveryValue(value) {
         return lines.length ? lines.join("\n") : null;
     }
     if (typeof value === "object") {
-        const nestedKeys = ["content", "accounts", "items", "lines", "cdks", "cdk", "links", "link", "api_keys", "keys", "key", "account", "serial", "text", "data"];
+        const nestedKeys = ["content", "accounts", "delivered_items", "delivered_content", "items", "lines", "cdks", "cdk", "links", "link", "api_keys", "keys", "key", "account", "product_data", "credentials", "codes", "serial", "text", "data"];
         let sawNestedKey = false;
         for (const k of nestedKeys) {
             if (k in value) {
@@ -466,7 +471,7 @@ export function extractApiDeliveryContent(data) {
         throw err;
     }
 
-    const candidateKeys = ["content", "accounts", "items", "lines", "cdks", "cdk", "links", "link", "api_keys", "keys", "key", "account", "serial"];
+    const candidateKeys = ["content", "accounts", "delivered_items", "delivered_content", "items", "lines", "cdks", "cdk", "links", "link", "api_keys", "keys", "key", "account", "product_data", "credentials", "codes", "serial"];
     if (!data.error && typeof data.code !== "number") {
         candidateKeys.push("code");
     }
