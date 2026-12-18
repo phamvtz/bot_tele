@@ -31,7 +31,9 @@ import { parseApiCallConfig } from "./api-provider.js";
 import {
     fetchProviderBalance,
     fetchProviderOrderCost,
-    formatProviderAmount,
+    formatProviderBalanceDisplay,
+    formatProviderCostDisplay,
+    evaluateProviderBalanceCoverage,
     recoverWaitingBalanceOrdersOnce,
 } from "./api-provider-balance.js";
 
@@ -1447,12 +1449,12 @@ export function registerAdminCommands(bot) {
                         { parse_mode: "HTML" }
                     );
                 }
-                const sameUnit = !bal?.unit || !cost?.unit || bal.unit === cost.unit;
-                if (bal && cost && sameUnit && bal.balance < cost.totalCost) {
+                const coverage = evaluateProviderBalanceCoverage(bal, cost);
+                if (bal && cost && coverage.knownCost && !coverage.canCover) {
                     return ctx.reply(
                         `${iconOf("STATUS_WARNING")} Nguồn cho đơn <code>${escapeHtml(shortId)}</code> vẫn chưa đủ số dư.\n`
-                        + `• Hiện có: <b>${escapeHtml(formatProviderAmount(bal.balance, bal.unit, bal.creditPriceVnd))}</b>\n`
-                        + `• Cần tối thiểu: <b>${escapeHtml(formatProviderAmount(cost.totalCost, cost.unit, bal.creditPriceVnd))}</b>`,
+                        + `• Hiện có: <b>${escapeHtml(formatProviderBalanceDisplay(bal))}</b>\n`
+                        + `• Cần tối thiểu: <b>${escapeHtml(formatProviderCostDisplay(cost, bal.creditPriceVnd))}</b>`,
                         { parse_mode: "HTML" }
                     );
                 }

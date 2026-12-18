@@ -668,3 +668,212 @@ test("An toàn: bỏ qua đơn đang có API_CALL_WIP, gỡ cờ chờ nếu l�
         },
     );
 });
+
+test("Bunnies Shop ví kép (VND + USDT): thiếu VND nhưng đủ USDT -> tự fallback sang USDT ngay & tự cứu đơn đang chờ", async () => {
+    process.env.ADMIN_IDS = "999000111";
+    let balanceVnd = 80_000;
+    let balanceUsdt = 36_363_636_363_663;
+    const postRequests = [];
+
+    await withMockServer(
+        (req, res) => {
+            if (req.method === "GET" && req.url === "/api/v1/profile") {
+                res.writeHead(200, { "Content-Type": "application/json" });
+                res.end(JSON.stringify({
+                    success: true,
+                    data: {
+                        id: 39,
+                        username: "mortal_vic",
+                        balance: balanceVnd,
+                        balance_usdt: balanceUsdt,
+                    },
+                }));
+                return;
+            }
+            if (req.method === "GET" && req.url === "/api/v1/products") {
+                res.writeHead(200, { "Content-Type": "application/json" });
+                res.end(JSON.stringify({
+                    success: true,
+                    data: [
+                        {
+                            id: 2,
+                            name: "CHATGPT PLUS UPI 120K/4.8$",
+                            price: 120_000,
+                            price_vnd: 120_000,
+                            price_usdt: 4.8,
+                            available_stock: 47,
+                            available_currencies: ["VND", "USDT"],
+                        },
+                    ],
+                }));
+                return;
+            }
+            if (req.method === "POST" && req.url === "/api/v1/orders") {
+                let raw = "";
+                req.on("data", (c) => { raw += c; });
+                req.on("end", () => {
+                    const body = JSON.parse(raw || "{}");
+                    postRequests.push({
+                        idempotencyKey: req.headers["idempotency-key"],
+                        body,
+                    });
+                    if (body.currency === "VND") {
+                        res.writeHead(400, { "Content-Type": "application/json" });
+                        res.end(JSON.stringify({ success: false, error: "Insufficient balance" }));
+                        return;
+                    }
+                    if (body.currency === "USDT" && balanceUsdt >= 4.8 * (body.quantity || 1)) {
+                        balanceUsdt -= 4.8 * (body.quantity || 1);
+                        res.writeHead(200, { "Content-Type": "application/json" });
+                        res.end(JSON.stringify({
+                            success: true,
+                            data: {
+                                order_id: 9001 + postRequests.length,
+                                items: ["gptplus@example.com|pass123"],
+                            },
+                        }));
+                        return;
+                    }
+                    res.writeHead(400, { "Content-Type": "application/json" });
+                    res.end(JSON.stringify({ success: false, error: "Insufficient balance" }));
+                });
+                return;
+            }
+            res.writeHead(404);
+            res.end();
+        },
+        async (baseUrl) => {
+            const product = {
+                id: "prod-bunnies-gpt",
+                name: "CHATGPT PLUS UPI Full Warranty",
+                deliveryMode: "API_CALL",
+                price: 150_000,
+                payload: JSON.stringify({
+                    baseUrl,
+                    apiFormat: "bunnies",
+                    authMode: "bearer",
+                    apiKey: "sk_live_bunnies",
+                    listEndpoint: "/api/v1/products",
+                    purchaseEndpoint: "/api/v1/orders",
+                    providerProductId: "2",
+                }),
+            };
+
+            // 1) Đơn mới: VND thiếu (80k < 120k), tự động fallback sang USDT trong cùng lần giao, không báo lỗi admin
+            const dbNew = makeFakeDb({
+                products: [product],
+                orders: [
+                    {
+                        id: "6b24c9813e2489c57ac15d01",
+                        productId: product.id,
+                        userId: "user-1",
+                        odelegramId: "6422325178",
+                        chatId: "6422325178",
+                        quantity: 1,
+                        finalAmount: 150_000,
+                        paymentMethod: "vietqr",
+                        status: "PAID",
+                        deliveryRef: null,
+                        deliveryContent: null,
+                        createdAt: new Date(),
+                    },
+                ],
+            });
+            const tgNew = makeTelegram();
+            await deliverOrder({ prisma: dbNew.prisma, telegram: tgNew, order: dbNew.orders[0] });
+
+            assert.equal(dbNew.orders[0].status, "DELIVERED");
+            assert.equal(dbNew.orders[0].deliveryContent, "gptplus@example.com|pass123");
+            assert.equal(postRequests.length, 2);
+            assert.equal(postRequests[0].body.currency, "VND");
+            assert.equal(postRequests[0].idempotencyKey, "viesop:6b24c9813e2489c57ac15d01");
+            assert.equal(postRequests[1].body.currency, "USDT");
+            assert.equal(postRequests[1].idempotencyKey, "viesop:6b24c9813e2489c57ac15d01:r1");
+            assert.equal(
+                tgNew.sent.some((m) => m.chatId === "999000111" && m.text.includes("HẾT SỐ DƯ NGUỒN API")),
+                false,
+                "Không được báo hết số dư cho admin khi ví USDT đủ",
+            );
+
+            // 2) Đơn cũ đang bị treo PROVIDER_INSUFFICIENT_BALANCE (như đơn 7AC15D8E): poller nhận biết ví USDT đủ -> tự giao ngay
+            postRequests.length = 0;
+            const dbWaiting = makeFakeDb({
+                products: [product],
+                orders: [
+                    {
+                        id: "6b24c9813e2489c57ac15d8e",
+                        productId: product.id,
+                        userId: "user-1",
+                        odelegramId: "6422325178",
+                        chatId: "6422325178",
+                        quantity: 1,
+                        finalAmount: 150_000,
+                        paymentMethod: "vietqr",
+                        status: "PAID",
+                        deliveryRef: null,
+                        deliveryContent: null,
+                        apiCallAttempt: 1,
+                        deliveryWaitReason: PROVIDER_WAIT_BALANCE_REASON,
+                        providerBalanceAtFailure: 80_000,
+                        createdAt: new Date(),
+                    },
+                ],
+            });
+            const tgWaiting = makeTelegram();
+            const recovered = await recoverWaitingBalanceOrdersOnce({
+                prisma: dbWaiting.prisma,
+                telegram: tgWaiting,
+                deliver: deliverOrder,
+                retryState: new Map(),
+            });
+
+            assert.equal(recovered.delivered, 1);
+            assert.equal(dbWaiting.orders[0].status, "DELIVERED");
+            assert.equal(dbWaiting.orders[0].deliveryWaitReason, null);
+            assert.equal(postRequests.length, 2);
+            assert.equal(postRequests[0].idempotencyKey, "viesop:6b24c9813e2489c57ac15d8e:r1");
+            assert.equal(postRequests[0].body.currency, "VND");
+            assert.equal(postRequests[1].idempotencyKey, "viesop:6b24c9813e2489c57ac15d8e:r2");
+            assert.equal(postRequests[1].body.currency, "USDT");
+            const adminDoneMsg = tgWaiting.sent.find((m) => m.chatId === "999000111" && m.text.includes("ĐÃ TỰ ĐỘNG GIAO ĐƠN"));
+            assert.ok(adminDoneMsg?.text.includes("USDT"), "Thông báo admin phải kèm số dư ví USDT");
+
+            // 3) Khi cả 2 ví VND và USDT đều thiếu -> treo chờ nạp nguồn & hiển thị đủ cả 2 số dư
+            balanceVnd = 80_000;
+            balanceUsdt = 2;
+            postRequests.length = 0;
+            const dbBothLow = makeFakeDb({
+                products: [product],
+                orders: [
+                    {
+                        id: "6b24c9813e2489c57ac15d99",
+                        productId: product.id,
+                        userId: "user-1",
+                        odelegramId: "6422325178",
+                        chatId: "6422325178",
+                        quantity: 1,
+                        finalAmount: 150_000,
+                        paymentMethod: "vietqr",
+                        status: "PAID",
+                        deliveryRef: null,
+                        deliveryContent: null,
+                        createdAt: new Date(),
+                    },
+                ],
+            });
+            const tgLow = makeTelegram();
+            await assert.rejects(
+                () => deliverOrder({ prisma: dbBothLow.prisma, telegram: tgLow, order: dbBothLow.orders[0] }),
+                /Insufficient balance/,
+            );
+            assert.equal(postRequests.length, 2);
+            assert.equal(dbBothLow.orders[0].status, "PAID");
+            assert.equal(dbBothLow.orders[0].deliveryWaitReason, PROVIDER_WAIT_BALANCE_REASON);
+            assert.equal(dbBothLow.orders[0].apiCallAttempt, 2);
+            const lowAlert = tgLow.sent.find((m) => m.chatId === "999000111" && m.text.includes("HẾT SỐ DƯ NGUỒN API"));
+            assert.ok(lowAlert?.text.includes("80.000đ / 2 USDT"));
+            assert.ok(lowAlert?.text.includes("4.80 USDT"));
+            assert.ok(lowAlert?.text.includes("2.80 USDT"));
+        },
+    );
+});

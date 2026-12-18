@@ -43,7 +43,58 @@ export function formatProviderAmount(amount, unit = "VND", creditPriceVnd = null
     if (unit === "VND") {
         return `${Math.round(n).toLocaleString("vi-VN")}đ`;
     }
+    if (unit === "USDT" || unit === "USD") {
+        const formatted = Number.isInteger(n)
+            ? n.toLocaleString("en-US")
+            : n.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 4 });
+        return `${formatted} ${unit}`;
+    }
     return n.toLocaleString("vi-VN");
+}
+
+export function formatProviderBalanceDisplay(bal) {
+    if (!bal) return "Không rõ";
+    const primary = formatProviderAmount(bal.balance, bal.unit, bal.creditPriceVnd);
+    if (bal.unit !== "USDT" && Number(bal.balanceUsdt) > 0) {
+        return `${primary} / ${formatProviderAmount(bal.balanceUsdt, "USDT")}`;
+    }
+    return primary;
+}
+
+export function formatProviderCostDisplay(cost, creditPriceVnd = null) {
+    if (!cost) return "Không rõ";
+    const primary = formatProviderAmount(cost.totalCost, cost.unit, creditPriceVnd);
+    if (cost.unit !== "USDT" && Number(cost.totalCostUsdt) > 0) {
+        return `${primary} (hoặc ${formatProviderAmount(cost.totalCostUsdt, "USDT")})`;
+    }
+    return primary;
+}
+
+export function evaluateProviderBalanceCoverage(balInfo, costInfo) {
+    if (!balInfo || !costInfo) {
+        return { canCover: null, wallet: null, knownCost: false };
+    }
+    const samePrimaryUnit = !balInfo.unit || !costInfo.unit || balInfo.unit === costInfo.unit;
+    const usdtBal = balInfo.unit === "USDT"
+        ? Number(balInfo.balance)
+        : (Number(balInfo.balanceUsdt) > 0 ? Number(balInfo.balanceUsdt) : 0);
+    const hasUsdtPrice = costInfo.unit === "USDT"
+        ? Number(costInfo.totalCost) > 0
+        : Number(costInfo.totalCostUsdt) > 0;
+    const requiredUsdt = costInfo.unit === "USDT"
+        ? Number(costInfo.totalCost)
+        : Number(costInfo.totalCostUsdt);
+
+    if (samePrimaryUnit && Number.isFinite(balInfo.balance) && balInfo.balance >= costInfo.totalCost) {
+        return { canCover: true, wallet: balInfo.unit === "USDT" ? "usdt" : "primary", knownCost: true };
+    }
+    if (hasUsdtPrice && Number.isFinite(usdtBal) && usdtBal >= requiredUsdt) {
+        return { canCover: true, wallet: "usdt", knownCost: true };
+    }
+    if (samePrimaryUnit || hasUsdtPrice) {
+        return { canCover: false, wallet: null, knownCost: true };
+    }
+    return { canCover: null, wallet: null, knownCost: false };
 }
 
 function defaultHttpGetJson(urlStr, headers = {}, timeoutMs = DEFAULT_BALANCE_TIMEOUT_MS) {
@@ -142,6 +193,12 @@ export async function fetchProviderOrderCost(
             unitCost: unitInfo.unitCost,
             totalCost: unitInfo.unitCost * qty,
             unit: unitInfo.unit,
+            ...(Number(unitInfo.unitCostUsdt) > 0
+                ? {
+                    unitCostUsdt: unitInfo.unitCostUsdt,
+                    totalCostUsdt: Number((unitInfo.unitCostUsdt * qty).toFixed(6)),
+                }
+                : {}),
             foundProduct: matched,
         };
     } catch {
@@ -262,17 +319,25 @@ export async function notifyAdminProviderInsufficientBalance({
         text += `🪪 <b>Tài khoản nguồn:</b> <code>${escapeHtml(bal.accountLabel)}</code>\n`;
     }
     if (bal) {
-        text += `💰 <b>Số dư nguồn hiện tại:</b> <b>${escapeHtml(formatProviderAmount(bal.balance, bal.unit, bal.creditPriceVnd))}</b>\n`;
+        text += `💰 <b>Số dư nguồn hiện tại:</b> <b>${escapeHtml(formatProviderBalanceDisplay(bal))}</b>\n`;
     } else {
         text += `💰 <b>Số dư nguồn hiện tại:</b> <i>Không đọc được (nguồn không hỗ trợ API số dư)</i>\n`;
     }
     if (cost) {
-        text += `🧮 <b>Chi phí nguồn ước tính:</b> <b>${escapeHtml(formatProviderAmount(cost.totalCost, cost.unit, bal?.creditPriceVnd))}</b>\n`;
+        text += `🧮 <b>Chi phí nguồn ước tính:</b> <b>${escapeHtml(formatProviderCostDisplay(cost, bal?.creditPriceVnd))}</b>\n`;
         const sameUnit = !bal?.unit || !cost.unit || bal.unit === cost.unit;
         if (bal && sameUnit && cost.totalCost > bal.balance) {
             const shortfall = cost.totalCost - bal.balance;
             const unit = cost.unit || bal.unit;
-            text += `📉 <b>Cần nạp thêm tối thiểu:</b> <b>${escapeHtml(formatProviderAmount(shortfall, unit, bal.creditPriceVnd))}</b>\n`;
+            let shortfallText = formatProviderAmount(shortfall, unit, bal.creditPriceVnd);
+            if (Number(cost.totalCostUsdt) > 0) {
+                const usdtBal = Number(bal.balanceUsdt) > 0 ? Number(bal.balanceUsdt) : 0;
+                if (cost.totalCostUsdt > usdtBal) {
+                    const shortfallUsdt = Number((cost.totalCostUsdt - usdtBal).toFixed(4));
+                    shortfallText += ` (hoặc ${formatProviderAmount(shortfallUsdt, "USDT")})`;
+                }
+            }
+            text += `📉 <b>Cần nạp thêm tối thiểu:</b> <b>${escapeHtml(shortfallText)}</b>\n`;
         }
     }
     if (waitingCount > 1) {
@@ -334,7 +399,7 @@ export async function notifyAdminAutoDeliveredAfterTopup({
         + `${lines.join("\n")}\n`;
 
     if (remainingBalanceInfo) {
-        text += `\n💰 <b>Số dư nguồn còn lại:</b> <b>${escapeHtml(formatProviderAmount(remainingBalanceInfo.balance, remainingBalanceInfo.unit, remainingBalanceInfo.creditPriceVnd))}</b>`;
+        text += `\n💰 <b>Số dư nguồn còn lại:</b> <b>${escapeHtml(formatProviderBalanceDisplay(remainingBalanceInfo))}</b>`;
     }
     if (stillWaitingCount > 0) {
         text += `\n⏳ <b>Còn lại đang chờ nạp thêm:</b> <b>${stillWaitingCount} đơn</b>`;
@@ -440,11 +505,32 @@ export async function recoverWaitingBalanceOrdersOnce({
             const qty = Math.max(1, Math.floor(Number(quantity) || 1));
             if (productUnitCostCache.has(product.id)) {
                 const cached = productUnitCostCache.get(product.id);
-                return cached ? { unitCost: cached.unitCost, totalCost: cached.unitCost * qty, unit: cached.unit } : null;
+                return cached
+                    ? {
+                        unitCost: cached.unitCost,
+                        totalCost: cached.unitCost * qty,
+                        unit: cached.unit,
+                        ...(Number(cached.unitCostUsdt) > 0
+                            ? {
+                                unitCostUsdt: cached.unitCostUsdt,
+                                totalCostUsdt: Number((cached.unitCostUsdt * qty).toFixed(6)),
+                            }
+                            : {}),
+                    }
+                    : null;
             }
             const prodCfg = withEffectiveBalanceEndpoint(parseApiCallConfig(product), { balanceEndpoint: effectiveCfg.balanceEndpoint });
             const fetched = await fetchCost(prodCfg, qty).catch(() => null);
-            productUnitCostCache.set(product.id, fetched ? { unitCost: fetched.unitCost, unit: fetched.unit } : null);
+            productUnitCostCache.set(
+                product.id,
+                fetched
+                    ? {
+                        unitCost: fetched.unitCost,
+                        unit: fetched.unit,
+                        ...(Number(fetched.unitCostUsdt) > 0 ? { unitCostUsdt: fetched.unitCostUsdt } : {}),
+                    }
+                    : null,
+            );
             return fetched;
         };
 
@@ -457,26 +543,38 @@ export async function recoverWaitingBalanceOrdersOnce({
             }
 
             let remainingBalance = balInfo.balance;
+            let remainingBalanceUsdt = Number(balInfo.balanceUsdt) > 0 ? Number(balInfo.balanceUsdt) : 0;
             for (const { order, product } of items) {
                 const prev = retryState.get(order.id);
+                const usdtUnchanged = prev?.lastFailedBalanceUsdt == null
+                    ? remainingBalanceUsdt <= 0
+                    : remainingBalanceUsdt <= prev.lastFailedBalanceUsdt;
                 if (prev?.nextAttemptAt > now
-                    && (prev.lastFailedBalance == null || remainingBalance <= prev.lastFailedBalance)) {
+                    && (prev.lastFailedBalance == null || remainingBalance <= prev.lastFailedBalance)
+                    && usdtUnchanged) {
                     result.waiting += 1;
                     stillWaitingCount += 1;
                     continue;
                 }
 
                 const costInfo = await getOrderCost(product, order.quantity);
-                const sameUnit = !balInfo.unit || !costInfo?.unit || balInfo.unit === costInfo.unit;
-                if (costInfo && sameUnit) {
-                    if (remainingBalance < costInfo.totalCost) {
+                const simulatedBal = {
+                    ...balInfo,
+                    balance: remainingBalance,
+                    ...(remainingBalanceUsdt > 0 ? { balanceUsdt: remainingBalanceUsdt } : { balanceUsdt: 0 }),
+                };
+                const coverage = evaluateProviderBalanceCoverage(simulatedBal, costInfo);
+                if (coverage.knownCost) {
+                    if (!coverage.canCover) {
                         result.waiting += 1;
                         stillWaitingCount += 1;
                         continue;
                     }
                 } else {
                     const prevBal = order.providerBalanceAtFailure ?? prev?.lastFailedBalance ?? null;
-                    if (remainingBalance <= 0 || (prevBal !== null && remainingBalance <= prevBal)) {
+                    const primaryUnchanged = remainingBalance <= 0 || (prevBal !== null && remainingBalance <= prevBal);
+                    const hasUsdtTopup = remainingBalanceUsdt > (prev?.lastFailedBalanceUsdt ?? 0);
+                    if (primaryUnchanged && !hasUsdtTopup) {
                         result.waiting += 1;
                         stillWaitingCount += 1;
                         continue;
@@ -499,8 +597,16 @@ export async function recoverWaitingBalanceOrdersOnce({
                     } else {
                         result.delivered += 1;
                         deliveredItems.push({ order, product });
-                        if (costInfo && sameUnit) {
-                            remainingBalance = Math.max(0, remainingBalance - costInfo.totalCost);
+                        if (coverage.knownCost && costInfo) {
+                            if (coverage.wallet === "usdt") {
+                                const spentUsdt = costInfo.unit === "USDT" ? costInfo.totalCost : (costInfo.totalCostUsdt || 0);
+                                remainingBalanceUsdt = Math.max(0, Number((remainingBalanceUsdt - spentUsdt).toFixed(6)));
+                                if (balInfo.unit === "USDT") {
+                                    remainingBalance = remainingBalanceUsdt;
+                                }
+                            } else {
+                                remainingBalance = Math.max(0, remainingBalance - costInfo.totalCost);
+                            }
                         }
                     }
                 } catch (err) {
@@ -510,6 +616,7 @@ export async function recoverWaitingBalanceOrdersOnce({
                             attempt,
                             nextAttemptAt: now + FALLBACK_RETRY_BASE_MS,
                             lastFailedBalance: remainingBalance,
+                            lastFailedBalanceUsdt: remainingBalanceUsdt,
                         });
                         result.waiting += 1;
                         stillWaitingCount += 1;
@@ -524,7 +631,11 @@ export async function recoverWaitingBalanceOrdersOnce({
 
             if (deliveredItems.length > 0) {
                 const latestBal = await fetchBalance(effectiveCfg).catch(() => null)
-                    || { ...balInfo, balance: remainingBalance };
+                    || {
+                        ...balInfo,
+                        balance: remainingBalance,
+                        ...(remainingBalanceUsdt > 0 ? { balanceUsdt: remainingBalanceUsdt } : {}),
+                    };
                 await notifyAdminAutoDeliveredAfterTopup({
                     telegram,
                     providerLabel,

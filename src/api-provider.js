@@ -328,9 +328,57 @@ function hasHeaderCaseInsensitive(headers, name) {
 }
 
 /**
+ * Xác định thứ tự đơn vị tiền tệ cần thử khi gọi mua tại upstream provider.
+ * Với provider tách 2 ví độc lập (Bunnies Shop / Telehub: VND + USDT), khi ví ưu tiên
+ * báo thiếu số dư (HTTP 400 Insufficient balance), hệ thống tự động fallback sang ví còn lại.
+ */
+export function resolveProviderPurchaseCurrencies({ config = {}, foundProduct = null } = {}) {
+    const format = detectProviderApiFormat(config);
+    if (format !== "bunnies" && format !== "telehub") {
+        return [undefined];
+    }
+
+    const rawPref = String(config.currency || "VND").trim().toUpperCase();
+    const preferred = rawPref === "USDT" || rawPref === "USD" ? "USDT" : "VND";
+    if (config.strictCurrency === true) {
+        return [preferred];
+    }
+    const alternate = preferred === "VND" ? "USDT" : "VND";
+
+    if (Array.isArray(foundProduct?.available_currencies) && foundProduct.available_currencies.length > 0) {
+        const allowed = new Set(
+            foundProduct.available_currencies
+                .map((c) => String(c || "").trim().toUpperCase())
+                .map((c) => (c === "USD" ? "USDT" : c))
+                .filter((c) => c === "VND" || c === "USDT"),
+        );
+        const ordered = [preferred, alternate].filter((c) => allowed.has(c));
+        if (ordered.length > 0) return ordered;
+    }
+
+    if (foundProduct && typeof foundProduct === "object") {
+        const hasVnd = Number(foundProduct.price_vnd ?? foundProduct.price) > 0;
+        const hasUsdt = Number(foundProduct.price_usdt) > 0;
+        if (hasVnd || hasUsdt) {
+            const ordered = [preferred, alternate].filter((c) => (c === "USDT" ? hasUsdt : hasVnd));
+            if (ordered.length > 0) return ordered;
+        }
+    }
+
+    return [preferred, alternate];
+}
+
+/**
  * Tạo URL, headers và JSON body cho request mua hàng tại upstream provider.
  */
-export function buildProviderPurchaseRequest({ config = {}, order = {}, orderCode = "", foundProduct = null, attempt = null } = {}) {
+export function buildProviderPurchaseRequest({
+    config = {},
+    order = {},
+    orderCode = "",
+    foundProduct = null,
+    attempt = null,
+    currencyOverride = "",
+} = {}) {
     const baseUrl = String(config.baseUrl || "").replace(/\/$/, "");
     const purchaseEndpoint = String(config.purchaseEndpoint || "/orders");
     const url = appendProviderQueryAuth(`${baseUrl}${purchaseEndpoint}`, config);
@@ -348,7 +396,8 @@ export function buildProviderPurchaseRequest({ config = {}, order = {}, orderCod
         if (!Number.isSafeInteger(categoryId) || categoryId <= 0) {
             throw new Error("Thiếu category_id (ID sản phẩm số nguyên dương) để gọi Bunnies Shop API");
         }
-        const currency = String(config.currency || "VND").trim().toUpperCase() === "USDT" ? "USDT" : "VND";
+        const rawCurrency = String(currencyOverride || config.currency || "VND").trim().toUpperCase();
+        const currency = rawCurrency === "USDT" || rawCurrency === "USD" ? "USDT" : "VND";
         return {
             format,
             url,
@@ -363,7 +412,8 @@ export function buildProviderPurchaseRequest({ config = {}, order = {}, orderCod
         if (!Number.isInteger(productId) || productId <= 0) {
             throw new Error("Thiếu product_id hợp lệ để gọi Telehub API");
         }
-        const currency = String(config.currency || "vnd").trim().toLowerCase() === "usdt" ? "usdt" : "vnd";
+        const rawCurrency = String(currencyOverride || config.currency || "vnd").trim().toLowerCase();
+        const currency = rawCurrency === "usdt" || rawCurrency === "usd" ? "usdt" : "vnd";
         return {
             format,
             url,
@@ -613,22 +663,54 @@ export function extractProviderBalance(data, { apiFormat = "standard" } = {}) {
             break;
         }
     }
-    if (bal === null) return null;
+    const usdtCandidates = [
+        data.balance_usdt,
+        data.user?.balance_usdt,
+        data.data?.balance_usdt,
+        data.wallet?.balance_usdt,
+        data.account?.balance_usdt,
+    ];
+    let balanceUsdt = null;
+    for (const c of usdtCandidates) {
+        const num = toFiniteNumber(c);
+        if (num !== null) {
+            balanceUsdt = num;
+            break;
+        }
+    }
+
+    if (bal === null && balanceUsdt === null) return null;
+
+    const accountLabel = String(
+        data.user?.nap_name
+        || data.user?.telegram_username
+        || data.user?.display_name
+        || data.data?.username
+        || data.data?.full_name
+        || data.username
+        || "",
+    ).trim();
+    const topupUrl = String(data.topup_url || data.user?.topup_url || "").trim();
+
+    if (bal === null) {
+        return {
+            balance: balanceUsdt,
+            unit: "USDT",
+            ...(balanceUsdt > 0 ? { balanceUsdt } : {}),
+            acceptingOrders: true,
+            accountLabel,
+            topupUrl,
+            creditPriceVnd: null,
+        };
+    }
 
     return {
         balance: bal,
         unit: apiFormat === "teleshop" || apiFormat === "telehub" || apiFormat === "bunnies" ? "VND" : "",
+        ...(balanceUsdt !== null && balanceUsdt > 0 ? { balanceUsdt } : {}),
         acceptingOrders: true,
-        accountLabel: String(
-            data.user?.nap_name
-            || data.user?.telegram_username
-            || data.user?.display_name
-            || data.data?.username
-            || data.data?.full_name
-            || data.username
-            || "",
-        ).trim(),
-        topupUrl: String(data.topup_url || data.user?.topup_url || "").trim(),
+        accountLabel,
+        topupUrl,
         creditPriceVnd: null,
     };
 }
@@ -647,8 +729,19 @@ export function extractProviderUnitCost(foundProduct, { apiFormat = "standard" }
         return Number.isFinite(n) && n > 0 ? { unitCost: n, unit: "VND" } : null;
     }
     if (apiFormat === "telehub" || apiFormat === "bunnies") {
-        const n = Number(foundProduct.price_vnd ?? foundProduct.price);
-        return Number.isFinite(n) && n > 0 ? { unitCost: n, unit: "VND" } : null;
+        const vnd = Number(foundProduct.price_vnd ?? foundProduct.price);
+        const usdt = Number(foundProduct.price_usdt);
+        const hasVnd = Number.isFinite(vnd) && vnd > 0;
+        const hasUsdt = Number.isFinite(usdt) && usdt > 0;
+        if (!hasVnd && !hasUsdt) return null;
+        if (!hasVnd && hasUsdt) {
+            return { unitCost: usdt, unit: "USDT", unitCostUsdt: usdt };
+        }
+        return {
+            unitCost: vnd,
+            unit: "VND",
+            ...(hasUsdt ? { unitCostUsdt: usdt } : {}),
+        };
     }
     const n = Number(foundProduct.price ?? foundProduct.cost ?? foundProduct.unit_price);
     return Number.isFinite(n) && n > 0 ? { unitCost: n, unit: "" } : null;

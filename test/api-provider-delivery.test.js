@@ -8,6 +8,7 @@ import {
     buildTeleShopIdempotencyKey,
     findMatchingProviderProduct,
     evaluateProviderStock,
+    resolveProviderPurchaseCurrencies,
     buildProviderPurchaseRequest,
     extractApiDeliveryContent,
     isDefinitiveApiCallRejection,
@@ -560,4 +561,54 @@ test("Bunnies Shop Worker API v1 (bunnies): detect format, available_stock, cate
     assert.equal(bal?.balance, 360000);
     assert.equal(bal?.unit, "VND");
     assert.equal(bal?.accountLabel, "mortal_vic");
+
+    const dualBal = extractProviderBalance({
+        success: true,
+        data: { id: 39, username: "mortal_vic", balance: 80000, balance_usdt: 36363636363663 },
+    }, { apiFormat: "bunnies" });
+    assert.equal(dualBal?.balance, 80000);
+    assert.equal(dualBal?.balanceUsdt, 36363636363663);
+    assert.equal(dualBal?.unit, "VND");
+
+    const dualItem = {
+        id: 2,
+        name: "CHATGPT PLUS UPI",
+        price: 120000,
+        price_vnd: 120000,
+        price_usdt: 4.8,
+        available_currencies: ["VND", "USDT"],
+        available_stock: 47,
+    };
+    assert.deepEqual(
+        extractProviderUnitCost(dualItem, { apiFormat: "bunnies" }),
+        { unitCost: 120000, unit: "VND", unitCostUsdt: 4.8 },
+    );
+    assert.deepEqual(
+        resolveProviderPurchaseCurrencies({ config: cfg, foundProduct: dualItem }),
+        ["VND", "USDT"],
+    );
+    assert.deepEqual(
+        resolveProviderPurchaseCurrencies({
+            config: { ...cfg, currency: "USDT" },
+            foundProduct: dualItem,
+        }),
+        ["USDT", "VND"],
+    );
+    assert.deepEqual(
+        resolveProviderPurchaseCurrencies({
+            config: cfg,
+            foundProduct: { id: 9, price: 0, price_usdt: 5, available_currencies: ["USDT"] },
+        }),
+        ["USDT"],
+    );
+
+    const usdtReq = buildProviderPurchaseRequest({
+        config: cfg,
+        order: { id: "ord_bunnies_01", quantity: 1 },
+        foundProduct: dualItem,
+        attempt: 1,
+        currencyOverride: "USDT",
+    });
+    assert.equal(usdtReq.headers["Idempotency-Key"], "viesop:ord_bunnies_01:r1");
+    assert.deepEqual(usdtReq.body, { category_id: 2, quantity: 1, currency: "USDT" });
 });

@@ -14,6 +14,7 @@ import {
     extractProviderProductList,
     findMatchingProviderProduct,
     evaluateProviderStock,
+    resolveProviderPurchaseCurrencies,
     buildProviderPurchaseRequest,
     extractApiDeliveryContent,
     isDefinitiveApiCallRejection,
@@ -2149,15 +2150,23 @@ async function deliverApiCall({
                 }
             }
 
+            const currencyCandidates = resolveProviderPurchaseCurrencies({
+                config: normalizedCfg,
+                foundProduct,
+            });
+            let currencyIdx = 0;
+            let busyAttemptsForCurrency = 0;
             let content = null;
             for (let attempt = 0; ; attempt += 1) {
                 attemptsExecuted = attempt + 1;
+                const activeCurrency = currencyCandidates[currencyIdx];
                 const purchaseReq = buildProviderPurchaseRequest({
                     config,
                     order,
                     orderCode: orderId,
                     foundProduct,
                     attempt: baseApiCallAttempt + attempt,
+                    ...(activeCurrency ? { currencyOverride: activeCurrency } : {}),
                 });
                 const providerClaim = await prisma.order.updateMany({
                     where: { id: order.id, status: "DELIVERING", deliveryRef: { in: [null, ""] } },
@@ -2182,15 +2191,30 @@ async function deliverApiCall({
                     content = extractApiDeliveryContent(data);
                     break;
                 } catch (postErr) {
-                    if (isApiCallProviderBusyError(postErr) && attempt < retryDelays.length) {
+                    if (isApiCallProviderBusyError(postErr) && busyAttemptsForCurrency < retryDelays.length) {
                         await prisma.order.updateMany({
                             where: { id: order.id, deliveryRef: API_CALL_WIP_REF },
                             data: { deliveryRef: null },
                         }).catch(() => {});
+                        const delayMs = retryDelays[busyAttemptsForCurrency];
+                        busyAttemptsForCurrency += 1;
                         console.warn(
-                            `[deliverApiCall] provider busy for order ${order.id} (attempt ${attempt + 1}/${retryDelays.length + 1}), retrying in ${retryDelays[attempt]}ms: ${postErr.message}`,
+                            `[deliverApiCall] provider busy for order ${order.id} (attempt ${busyAttemptsForCurrency}/${retryDelays.length + 1}), retrying in ${delayMs}ms: ${postErr.message}`,
                         );
-                        await new Promise((r) => setTimeout(r, retryDelays[attempt]));
+                        await new Promise((r) => setTimeout(r, delayMs));
+                        continue;
+                    }
+                    if (isApiCallInsufficientBalanceError(postErr) && currencyIdx + 1 < currencyCandidates.length) {
+                        await prisma.order.updateMany({
+                            where: { id: order.id, deliveryRef: API_CALL_WIP_REF },
+                            data: { deliveryRef: null },
+                        }).catch(() => {});
+                        const nextCurrency = currencyCandidates[currencyIdx + 1];
+                        currencyIdx += 1;
+                        busyAttemptsForCurrency = 0;
+                        console.info(
+                            `[deliverApiCall] insufficient ${activeCurrency} balance for order ${order.id}, falling back to ${nextCurrency}`,
+                        );
                         continue;
                     }
                     throw postErr;
@@ -2251,7 +2275,18 @@ async function deliverApiCall({
                         : null;
                     const qty = Math.max(1, Math.floor(Number(order.quantity) || 1));
                     const costInfo = unitInfo
-                        ? { unitCost: unitInfo.unitCost, totalCost: unitInfo.unitCost * qty, unit: unitInfo.unit, foundProduct }
+                        ? {
+                            unitCost: unitInfo.unitCost,
+                            totalCost: unitInfo.unitCost * qty,
+                            unit: unitInfo.unit,
+                            ...(Number(unitInfo.unitCostUsdt) > 0
+                                ? {
+                                    unitCostUsdt: unitInfo.unitCostUsdt,
+                                    totalCostUsdt: Number((unitInfo.unitCostUsdt * qty).toFixed(6)),
+                                }
+                                : {}),
+                            foundProduct,
+                        }
                         : null;
                     const shouldAlertAdmins = !skipAdminLowBalanceAlert && getAdminIds().length > 0;
                     const balanceInfo = shouldAlertAdmins
