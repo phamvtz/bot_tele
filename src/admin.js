@@ -9,7 +9,9 @@ import { FREE_MIN_M, FREE_MAX_M, freeQuotaBandProbabilities, buildFreeQuotaTable
 import { createBackup, listBackups } from "./backup.js";
 import { logAction, Actions, getRecentLogs, formatLog } from "./audit.js";
 import { sendLog } from "./lib/logger.js";
-import { sendBroadcast, sendBroadcastPhoto, getBroadcastHistory } from "./broadcast.js";
+import { sendBroadcast, sendBroadcastPhoto, getBroadcastHistory, broadcastStockNotify } from "./broadcast.js";
+import { invalidateStockCache, autoEnableOnStock, resetLowStockUserNotified } from "./inventory.js";
+import { notifyProductsPutOnSale } from "./api-provider-restock.js";
 import { exportOrdersCSV, exportRevenueCSV, exportUsersCSV, exportProductsCSV } from "./export.js";
 import { getVipLevels, setVipLevel, getVipEmoji } from "./vip.js";
 import { adminAddBalance, adminDeductBalance, getBalance, getTransactionHistory } from "./wallet.js";
@@ -463,6 +465,11 @@ export function registerAdminCommands(bot) {
         await ctx.answerCbQuery("Đã cập nhật!");
 
         const updated = await prisma.product.findUnique({ where: { id: productId } });
+        if (updated?.isActive && updated.unlisted !== true) {
+            notifyProductsPutOnSale({ prisma, bot, products: [updated] }).catch((e) => {
+                console.error("[admin:toggle] auto restock notify error:", e.message);
+            });
+        }
         await ctx.editMessageText(
             `${iconOf("STATUS_SUCCESS")} Đã ${updated.isActive ? "BẬT" : "TẮT"}: ${updated.name}`,
             Markup.inlineKeyboard([[Markup.button.callback(`${iconOf("NAV_BACK")} Quay lại`, "ADMIN:PRODUCTS")]])
@@ -478,8 +485,13 @@ export function registerAdminCommands(bot) {
 
         // Hàng cũ chưa có field unlisted → undefined, coi như đang công khai.
         const next = !(product.unlisted === true);
-        await prisma.product.update({ where: { id: productId }, data: { unlisted: next } });
+        const updated = await prisma.product.update({ where: { id: productId }, data: { unlisted: next } });
         invalidateCategoryCache();
+        if (next === false && updated?.isActive !== false) {
+            notifyProductsPutOnSale({ prisma, bot, products: [updated] }).catch((e) => {
+                console.error("[admin:unlist] auto restock notify error:", e.message);
+            });
+        }
         await ctx.answerCbQuery(next ? "Đã ẩn — chỉ bán qua link" : "Đã hiện công khai");
 
         const link = next ? await getProductDeepLink(ctx.telegram, productId).catch(() => null) : null;
@@ -877,6 +889,23 @@ export function registerAdminCommands(bot) {
         adminSessions.delete(ctx.from.id);
 
         const total = await prisma.stockItem.count({ where: { productId, isSold: false } });
+        if (uploaded > 0) {
+            invalidateStockCache(productId);
+            await autoEnableOnStock(productId);
+            resetLowStockUserNotified(productId, total).catch(() => {});
+            const prod = await prisma.product.findUnique({ where: { id: productId } }).catch(() => null);
+            if (prod && prod.isActive !== false && prod.unlisted !== true) {
+                broadcastStockNotify(
+                    bot,
+                    prod.name,
+                    productId,
+                    uploaded,
+                    total,
+                    prod.imageFileId || prod.imageUrl || null,
+                    Number(prod.price) > 0 ? { price: Number(prod.price), currency: prod.currency || "VND" } : undefined,
+                ).catch((e) => console.error("[admin:stock_file_done] broadcastStockNotify error:", e.message));
+            }
+        }
         await ctx.editMessageText(
             `${iconOf("STATUS_SUCCESS")} *Hoàn tất nạp stock*\n\n` +
             `Đã thêm: ${uploaded} sản phẩm trong session\n` +
@@ -2135,7 +2164,22 @@ export function registerAdminCommands(bot) {
                     data: lines.map((content) => ({ productId: session.productId, content, isSold: false })),
                 });
 
+                invalidateStockCache(session.productId);
+                await autoEnableOnStock(session.productId);
                 const total = await prisma.stockItem.count({ where: { productId: session.productId, isSold: false } });
+                resetLowStockUserNotified(session.productId, total).catch(() => {});
+                const prod = await prisma.product.findUnique({ where: { id: session.productId } }).catch(() => null);
+                if (prod && prod.isActive !== false && prod.unlisted !== true) {
+                    broadcastStockNotify(
+                        bot,
+                        prod.name,
+                        session.productId,
+                        lines.length,
+                        total,
+                        prod.imageFileId || prod.imageUrl || null,
+                        Number(prod.price) > 0 ? { price: Number(prod.price), currency: prod.currency || "VND" } : undefined,
+                    ).catch((e) => console.error("[admin:add_stock_doc] broadcastStockNotify error:", e.message));
+                }
                 adminSessions.delete(ctx.from.id);
 
                 await ctx.reply(`${iconOf("STATUS_SUCCESS")} Đã đọc file và thêm ${lines.length} stock Items!\nTổng còn: ${total}`);
@@ -2644,7 +2688,22 @@ export function registerAdminCommands(bot) {
                     data: lines.map((content) => ({ productId: session.productId, content, isSold: false })),
                 });
 
+                invalidateStockCache(session.productId);
+                await autoEnableOnStock(session.productId);
                 const total = await prisma.stockItem.count({ where: { productId: session.productId, isSold: false } });
+                resetLowStockUserNotified(session.productId, total).catch(() => {});
+                const prod = await prisma.product.findUnique({ where: { id: session.productId } }).catch(() => null);
+                if (prod && prod.isActive !== false && prod.unlisted !== true) {
+                    broadcastStockNotify(
+                        bot,
+                        prod.name,
+                        session.productId,
+                        lines.length,
+                        total,
+                        prod.imageFileId || prod.imageUrl || null,
+                        Number(prod.price) > 0 ? { price: Number(prod.price), currency: prod.currency || "VND" } : undefined,
+                    ).catch((e) => console.error("[admin:add_stock_text] broadcastStockNotify error:", e.message));
+                }
                 adminSessions.delete(ctx.from.id);
 
                 console.log(`[ADMIN] Stock added successfully. Total: ${total}`);
@@ -2936,11 +2995,16 @@ export function registerAdminCommands(bot) {
 
         // Change payload flow
         if (session.action === "CHANGE_PAYLOAD") {
-            await prisma.product.update({
+            const updated = await prisma.product.update({
                 where: { id: session.productId },
                 data: { payload: text },
             });
             invalidateCategoryCache();
+            if (updated?.isActive !== false && updated?.unlisted !== true) {
+                notifyProductsPutOnSale({ prisma, bot, products: [updated] }).catch((e) => {
+                    console.error("[admin:change_payload] auto restock notify error:", e.message);
+                });
+            }
 
             await logAction(ctx.from.id, Actions.CHANGE_PAYLOAD, session.productName);
             adminSessions.delete(ctx.from.id);

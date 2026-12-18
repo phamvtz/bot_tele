@@ -43,7 +43,7 @@ export default function ApiConnections() {
   // Import dạng ẩn: sản phẩm không hiện trong danh mục/web shop, chỉ bán qua
   // link t.me/<bot>?start=product_<id>. Copy link ở trang Sản phẩm.
   const [importUnlisted, setImportUnlisted] = useState(false);
-  const [importNotifyRestock, setImportNotifyRestock] = useState(false);
+  const [importNotifyRestock, setImportNotifyRestock] = useState(true);
   const [userPrices, setUserPrices] = useState({}); // { origId: number } — user's selling price
   const [userNames, setUserNames] = useState({}); // { origId: string } — user's display name
   const [stockField, setStockField] = useState("");

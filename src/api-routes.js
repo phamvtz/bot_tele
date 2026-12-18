@@ -35,6 +35,7 @@ import {
     invalidateApiStockNotifyConfig,
     getApiStockRestockStatus,
     notifyImportedApiProducts,
+    notifyProductsPutOnSale,
 } from "./api-provider-restock.js";
 import { adminRouter as sellerKeyRouter } from "./seller-api.js";
 import { invalidateShopConfig, getSepayApiKeySync } from "./shop-config.js";
@@ -99,6 +100,13 @@ import { buildUserDetailedLogs } from "./user-log.js";
 
 let _bot = null;
 export function setBotInstance(b) { _bot = b; }
+
+function triggerAutoSaleRestock(products) {
+    if (!_bot || !Array.isArray(products) || products.length === 0) return;
+    notifyProductsPutOnSale({ prisma, bot: _bot, products }).catch((e) => {
+        console.error("[auto-restock] notifyProductsPutOnSale error:", e.message);
+    });
+}
 const ADMIN_IDS = (process.env.ADMIN_IDS || "").split(",").map((id) => id.trim()).filter(Boolean);
 
 // Map collection name → prisma model key (for read-only DB viewer)
@@ -395,6 +403,9 @@ router.put("/products/:id/toggle-active", async (req, res) => {
         const updated = await prisma.product.update({ where: { id: req.params.id }, data: { isActive: !p.isActive } });
         invalidateCategoryCache();
         logAction("web-admin", "TOGGLE_PRODUCT", req.params.id, { isActive: updated.isActive });
+        if (updated.isActive && updated.unlisted !== true) {
+            triggerAutoSaleRestock([updated]);
+        }
         res.json({ isActive: updated.isActive });
     } catch (e) { res.status(500).json({ error: e.message }); }
 });
@@ -408,6 +419,9 @@ router.put("/products/:id/toggle-unlisted", async (req, res) => {
         const updated = await prisma.product.update({ where: { id: req.params.id }, data: { unlisted: next } });
         invalidateCategoryCache();
         logAction("web-admin", "TOGGLE_UNLISTED", req.params.id, { unlisted: updated.unlisted });
+        if (updated.unlisted === false && updated.isActive !== false) {
+            triggerAutoSaleRestock([updated]);
+        }
         res.json({ unlisted: updated.unlisted });
     } catch (e) { res.status(500).json({ error: e.message }); }
 });
@@ -457,12 +471,16 @@ router.post("/products", async (req, res) => {
         invalidateCategoryCache();
         invalidateEmojiCache();
         logAction("web-admin", "CREATE_PRODUCT", product.id, { name: product.name, price: product.price });
+        if (product.isActive && product.unlisted !== true) {
+            triggerAutoSaleRestock([product]);
+        }
         res.json({ ...product, translations: savedTranslations });
     } catch (e) { res.status(/Custom Emoji ID/.test(e.message) ? 400 : 500).json({ error: e.message }); }
 });
 
 router.put("/products/:id", async (req, res) => {
     try {
+        const prev = await prisma.product.findUnique({ where: { id: req.params.id } });
         const { name, description, price, costPrice, currency, deliveryMode, payload, note, categoryId, minQty, maxQty, unlisted, translations } = req.body;
         const toNum = (v) => (v !== undefined && v !== null && v !== "") ? Number(v) : null;
         const iconFields = parseIconFields(req.body, "📦");
@@ -474,6 +492,17 @@ router.put("/products/:id", async (req, res) => {
         invalidateEmojiCache();
         invalidateApiCallStockCache();
         logAction("web-admin", "UPDATE_PRODUCT", req.params.id, { name: product.name });
+        const wasPublic = Boolean(prev?.isActive && prev?.unlisted !== true);
+        const isNowPublic = Boolean(product.isActive && product.unlisted !== true);
+        const payloadJustAttached = isNowPublic && (
+            (product.deliveryMode === "API_CALL" && String(prev?.payload || "") !== String(product.payload || ""))
+            || ((product.deliveryMode === "TEXT" || product.deliveryMode === "FILE")
+                && !String(prev?.payload || "").trim()
+                && Boolean(String(product.payload || "").trim()))
+        );
+        if ((!wasPublic && isNowPublic) || payloadJustAttached) {
+            triggerAutoSaleRestock([product]);
+        }
         res.json({ ...product, translations: savedTranslations });
     } catch (e) { res.status(/Custom Emoji ID/.test(e.message) ? 400 : 500).json({ error: e.message }); }
 });
@@ -683,6 +712,9 @@ router.post("/products/bulk-create", async (req, res) => {
             deliveryMode: safeMode,
             categoryId: categoryId || null,
         });
+        if (!asUnlisted && created.length > 0) {
+            triggerAutoSaleRestock(created);
+        }
         res.json({ ok: true, created: created.length, translated });
     } catch (e) {
         res.status(/Custom Emoji ID/.test(e.message) ? 400 : 500).json({ error: e.message });
@@ -704,12 +736,21 @@ router.post("/products/bulk", async (req, res) => {
         }
 
         if (action === "activate") {
+            const newlyIds = (await prisma.product.findMany({
+                where: { id: { in: ids }, OR: [{ isActive: false }, { unlisted: true }] },
+                select: { id: true },
+            }).catch(() => [])).map((x) => x.id);
             const r = await prisma.product.updateMany({
                 where: { id: { in: ids } },
                 data: { isActive: true, unlisted: false },
             });
             invalidateCategoryCache();
             logAction("web-admin", "BULK_PRODUCTS", "activate", { count: ids.length, affected: r.count });
+            if (newlyIds.length > 0 && _bot) {
+                prisma.product.findMany({ where: { id: { in: newlyIds } } })
+                    .then((rows) => triggerAutoSaleRestock(rows))
+                    .catch(() => {});
+            }
             return res.json({ ok: true, affected: r.count });
         }
 
@@ -734,12 +775,21 @@ router.post("/products/bulk", async (req, res) => {
         }
 
         if (action === "set_public") {
+            const newlyIds = (await prisma.product.findMany({
+                where: { id: { in: ids }, isActive: true, unlisted: true },
+                select: { id: true },
+            }).catch(() => [])).map((x) => x.id);
             const r = await prisma.product.updateMany({
                 where: { id: { in: ids } },
                 data: { unlisted: false },
             });
             invalidateCategoryCache();
             logAction("web-admin", "BULK_PRODUCTS", "set_public", { count: ids.length, affected: r.count });
+            if (newlyIds.length > 0 && _bot) {
+                prisma.product.findMany({ where: { id: { in: newlyIds } } })
+                    .then((rows) => triggerAutoSaleRestock(rows))
+                    .catch(() => {});
+            }
             return res.json({ ok: true, affected: r.count });
         }
 
@@ -1371,6 +1421,7 @@ router.post("/categories", async (req, res) => {
 
 router.put("/categories/:id", async (req, res) => {
     try {
+        const prevCat = await prisma.category.findUnique({ where: { id: req.params.id }, select: { isActive: true } });
         const { name, description, icon, isActive, order, translations } = req.body || {};
         const data = {};
         if (name !== undefined) data.name = String(name).trim();
@@ -1390,6 +1441,11 @@ router.put("/categories/:id", async (req, res) => {
             : ((await getCategoryTranslations().catch(() => ({})))[cat.id] || {});
         invalidateCategoryCache();
         logAction("web-admin", "UPDATE_CATEGORY", req.params.id, { name: cat.name, isActive: cat.isActive });
+        if (prevCat && prevCat.isActive === false && cat.isActive === true && _bot) {
+            prisma.product.findMany({ where: { categoryId: cat.id, isActive: true, unlisted: { not: true } } })
+                .then((rows) => triggerAutoSaleRestock(rows))
+                .catch(() => {});
+        }
         res.json({ ...cat, translations: savedTranslations });
     } catch (e) { res.status(/Custom Emoji ID/.test(e.message) ? 400 : 500).json({ error: e.message }); }
 });
@@ -1546,9 +1602,18 @@ router.post("/categories/bulk", async (req, res) => {
         }
 
         if (action === "activate") {
+            const newlyCatIds = (await prisma.category.findMany({
+                where: { id: { in: ids }, isActive: false },
+                select: { id: true },
+            }).catch(() => [])).map((c) => c.id);
             const r = await prisma.category.updateMany({ where: { id: { in: ids } }, data: { isActive: true } });
             invalidateCategoryCache();
             logAction("web-admin", "BULK_CATEGORIES", "activate", { count: ids.length, affected: r.count });
+            if (newlyCatIds.length > 0 && _bot) {
+                prisma.product.findMany({ where: { categoryId: { in: newlyCatIds }, isActive: true, unlisted: { not: true } } })
+                    .then((rows) => triggerAutoSaleRestock(rows))
+                    .catch(() => {});
+            }
             return res.json({ ok: true, affected: r.count });
         }
 
@@ -1560,9 +1625,18 @@ router.post("/categories/bulk", async (req, res) => {
         }
 
         if (action === "activate_products") {
+            const newlyProdIds = (await prisma.product.findMany({
+                where: { categoryId: { in: ids }, isActive: false, unlisted: { not: true } },
+                select: { id: true },
+            }).catch(() => [])).map((p) => p.id);
             const r = await prisma.product.updateMany({ where: { categoryId: { in: ids } }, data: { isActive: true } });
             invalidateCategoryCache();
             logAction("web-admin", "BULK_CATEGORIES", "activate_products", { categories: ids.length, affectedProducts: r.count });
+            if (newlyProdIds.length > 0 && _bot) {
+                prisma.product.findMany({ where: { id: { in: newlyProdIds } } })
+                    .then((rows) => triggerAutoSaleRestock(rows))
+                    .catch(() => {});
+            }
             return res.json({ ok: true, affected: r.count });
         }
 
@@ -4255,12 +4329,13 @@ router.post("/api-providers/:id/import", async (req, res) => {
         const providers = await getProviders(prisma);
         const provider = providers.find((p) => p.id === req.params.id);
         if (!provider) return res.status(404).json({ error: "Provider not found" });
-        const { products, idField = "", stockField = "", unlisted = false, notifyRestock = false } = req.body;
+        const { products, idField = "", stockField = "", unlisted = false, notifyRestock = true } = req.body;
         if (!Array.isArray(products) || !products.length) return res.json({ created: 0, notified: 0 });
         // unlisted=true: import cả lô dạng ẩn — không hiện trong danh mục/web shop,
         // chỉ bán qua link t.me/<bot>?start=product_<id>.
         const asUnlisted = unlisted === true || unlisted === "true";
-        const shouldNotifyRestock = (notifyRestock === true || notifyRestock === "true") && !asUnlisted;
+        // Mặc định TỰ ĐỘNG báo nhập kho khi đưa mã lên bot bán (trừ khi admin chủ động tắt notifyRestock=false hoặc nhập dạng ẩn unlisted).
+        const shouldNotifyRestock = notifyRestock !== false && notifyRestock !== "false" && !asUnlisted;
         const resolvedFormat = detectProviderApiFormat(provider);
         const created = [];
         for (let i = 0; i < products.length; i++) {
@@ -4288,11 +4363,12 @@ router.post("/api-providers/:id/import", async (req, res) => {
         logAction("web-admin", "IMPORT_PRODUCTS", req.params.id, { count: created.length, unlisted: asUnlisted, notifyRestock: shouldNotifyRestock });
         invalidateCategoryCache();
         let notified = 0;
-        if (shouldNotifyRestock && created.length && _bot) {
+        if (!asUnlisted && created.length && _bot) {
             const notifyRes = await notifyImportedApiProducts({
                 prisma,
                 bot: _bot,
                 products: created,
+                sendNotifications: shouldNotifyRestock,
             }).catch((e) => {
                 console.error("[import-products] notifyImportedApiProducts error:", e.message);
                 return { notified: [] };

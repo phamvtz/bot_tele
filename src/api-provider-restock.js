@@ -640,6 +640,7 @@ export async function notifyImportedApiProducts({
     notifyAdmins = notifyAdminsApiRestock,
     enqueueBroadcast = null,
     awaitBroadcasts = false,
+    sendNotifications = true,
     now = () => Date.now(),
     env = process.env,
 } = {}) {
@@ -678,7 +679,7 @@ export async function notifyImportedApiProducts({
         nextSnapshot[product.id] = { stock: currentStock, updatedAt: ts };
         snapshotChanged = true;
 
-        if (currentStock > 0 && currentStock >= cfg.minIncrease) {
+        if (sendNotifications && cfg.enabled && currentStock > 0 && currentStock >= cfg.minIncrease) {
             toNotify.push({
                 product,
                 previousStock: 0,
@@ -753,6 +754,136 @@ export async function notifyImportedApiProducts({
     }
 
     return { checked: eligible.length, notified: toNotify };
+}
+
+/**
+ * Tự động kiểm tra tồn kho và bắn thông báo nhập kho khi bất kỳ sản phẩm nào
+ * (API_CALL, STOCK_LINES, TEXT, FILE) vừa được đưa lên mở bán công khai trên Bot.
+ */
+export async function notifyProductsPutOnSale({
+    prisma,
+    bot,
+    products = [],
+    fetchStockCounts,
+    getHiddenCategories = () => getHiddenCategoryIds().catch(() => new Set()),
+    broadcastNotify = broadcastStockNotify,
+    notifyAdmins = notifyAdminsApiRestock,
+    enqueueBroadcast = null,
+    awaitBroadcasts = false,
+    sendNotifications = true,
+    now = () => Date.now(),
+    env = process.env,
+} = {}) {
+    const publicProducts = (products || []).filter(
+        (p) => p?.id && p.isActive !== false && p.unlisted !== true,
+    );
+    if (!publicProducts.length) return { checked: 0, notified: [] };
+
+    const hiddenCategoryIds = await getHiddenCategories();
+    const eligible = filterProductsByVisibleCategories(publicProducts, hiddenCategoryIds);
+    if (!eligible.length) return { checked: 0, notified: [] };
+
+    const apiProducts = eligible.filter((p) => p.deliveryMode === "API_CALL");
+    const nonApiProducts = eligible.filter((p) => p.deliveryMode !== "API_CALL");
+
+    const notified = [];
+
+    if (apiProducts.length > 0) {
+        const apiRes = await notifyImportedApiProducts({
+            prisma,
+            bot,
+            products: apiProducts,
+            ...(fetchStockCounts ? { fetchStockCounts } : {}),
+            getHiddenCategories: async () => hiddenCategoryIds,
+            broadcastNotify,
+            notifyAdmins,
+            enqueueBroadcast,
+            awaitBroadcasts,
+            sendNotifications,
+            now,
+            env,
+        });
+        if (Array.isArray(apiRes?.notified)) {
+            notified.push(...apiRes.notified);
+        }
+    }
+
+    if (sendNotifications && nonApiProducts.length > 0) {
+        const cfg = await getApiStockNotifyConfig({ prisma, env, now });
+        if (cfg.enabled) {
+            const nonApiToNotify = [];
+            for (const product of nonApiProducts) {
+                if (product.deliveryMode === "STOCK_LINES") {
+                    const count = prisma?.stockItem?.count
+                        ? await prisma.stockItem.count({ where: { productId: product.id, isSold: false } }).catch(() => 0)
+                        : 0;
+                    if (count > 0) {
+                        nonApiToNotify.push({
+                            product,
+                            addedCount: count,
+                            currentStock: count,
+                            unitLabel: "sản phẩm",
+                            showPlus: true,
+                        });
+                    }
+                } else if (product.deliveryMode === "TEXT" || product.deliveryMode === "FILE") {
+                    const rawPayload = String(product.payload ?? "").trim();
+                    if (rawPayload.length > 0 && rawPayload !== "Default payload") {
+                        nonApiToNotify.push({
+                            product,
+                            addedCount: 1,
+                            currentStock: "Còn hàng",
+                            unitLabel: "gói",
+                            showPlus: true,
+                        });
+                    }
+                }
+            }
+
+            if (nonApiToNotify.length > 0 && bot) {
+                const effectiveEnqueue = enqueueBroadcast || _activeWatcher?.enqueueBroadcast || null;
+                let fallbackChain = Promise.resolve();
+                const ts = now();
+
+                for (const item of nonApiToNotify) {
+                    if (_activeWatcher?.dispatchState?.lastDispatchedAt) {
+                        _activeWatcher.dispatchState.lastDispatchedAt.set(item.product.id, ts);
+                    }
+                    console.log(`[auto-restock] Báo lên kệ sản phẩm: "${item.product.name}" (+${item.addedCount}, tồn ${item.currentStock})`);
+                    const runCustomerBroadcast = (targetItem = item) => broadcastNotify(
+                        bot,
+                        targetItem.product.name,
+                        targetItem.product.id,
+                        targetItem.addedCount,
+                        targetItem.currentStock,
+                        targetItem.product.imageFileId || targetItem.product.imageUrl || null,
+                        {
+                            unitLabel: targetItem.unitLabel ?? "",
+                            showPlus: targetItem.showPlus !== false,
+                            ...(Number(targetItem.product.price) > 0
+                                ? { price: Number(targetItem.product.price), currency: targetItem.product.currency || "VND" }
+                                : {}),
+                        },
+                    ).catch((e) => console.error("[auto-restock] broadcastStockNotify error:", e.message));
+
+                    if (typeof effectiveEnqueue === "function") {
+                        if (effectiveEnqueue.length >= 2) {
+                            effectiveEnqueue(item, runCustomerBroadcast);
+                        } else {
+                            effectiveEnqueue(() => runCustomerBroadcast(item));
+                        }
+                    } else if (awaitBroadcasts) {
+                        await runCustomerBroadcast(item);
+                    } else {
+                        fallbackChain = fallbackChain.then(() => runCustomerBroadcast(item)).catch(() => {});
+                    }
+                }
+            }
+            notified.push(...nonApiToNotify);
+        }
+    }
+
+    return { checked: eligible.length, notified };
 }
 
 export function startApiStockRestockWatcher({

@@ -92,6 +92,7 @@ const {
     invalidateApiStockNotifyConfig,
     notifyAdminsApiRestock,
     notifyImportedApiProducts,
+    notifyProductsPutOnSale,
     pollApiStockRestockOnce,
 } = await import("../src/api-provider-restock.js");
 const { broadcastStockNotify, broadcastLowStockNotify } = await import("../src/broadcast.js");
@@ -989,5 +990,135 @@ test("broadcastStockNotify hiển thị dòng giá đa ngôn ngữ khi price > 0
         assert.doesNotMatch(sent[0].text, /Giá:/);
     } finally {
         mockUsers.splice(0, mockUsers.length, ...backupUsers);
+    }
+});
+
+test("notifyProductsPutOnSale tự động báo nhập kho cho cả API_CALL, STOCK_LINES và TEXT khi đưa lên bot bán", async () => {
+    mockSettings.clear();
+    invalidateApiStockNotifyConfig();
+
+    const adminSent = [];
+    const customerSent = [];
+    const bot = {
+        botInfo: { username: "ShopBot" },
+        telegram: {
+            async sendMessage(chatId, text) {
+                adminSent.push({ chatId, text });
+                return {};
+            },
+        },
+    };
+    const broadcastMock = async (_bot, productName, productId, addedCount, currentStock, _img, opts) => {
+        customerSent.push({ productName, productId, addedCount, currentStock, opts });
+        return { sentCount: 2, failCount: 0, total: 2 };
+    };
+
+    const customPrisma = {
+        ...prismaStub,
+        stockItem: {
+            async count({ where }) {
+                return where?.productId === "p-stock-ready" ? 7 : 0;
+            },
+        },
+    };
+
+    const productsToList = [
+        {
+            id: "p-api-ready",
+            name: "Bunnies ChatGPT Plus",
+            price: 150000,
+            currency: "VND",
+            deliveryMode: "API_CALL",
+            categoryId: "cat-visible",
+            isActive: true,
+            unlisted: false,
+            payload: JSON.stringify({
+                baseUrl: "https://telegram-shop-bot.bunnies-shop-bot.workers.dev",
+                listEndpoint: "/api/v1/products",
+                providerProductId: "2",
+                stockField: "available_stock",
+            }),
+        },
+        {
+            id: "p-api-zero",
+            name: "Bunnies Empty Now",
+            price: 45000,
+            currency: "VND",
+            deliveryMode: "API_CALL",
+            categoryId: "cat-visible",
+            isActive: true,
+            unlisted: false,
+            payload: JSON.stringify({
+                baseUrl: "https://telegram-shop-bot.bunnies-shop-bot.workers.dev",
+                listEndpoint: "/api/v1/products",
+                providerProductId: "3",
+                stockField: "available_stock",
+            }),
+        },
+        {
+            id: "p-stock-ready",
+            name: "Gemini Ultra Slot",
+            price: 550000,
+            currency: "VND",
+            deliveryMode: "STOCK_LINES",
+            categoryId: "cat-visible",
+            isActive: true,
+            unlisted: false,
+        },
+        {
+            id: "p-stock-empty",
+            name: "Empty Stock Product",
+            price: 100000,
+            currency: "VND",
+            deliveryMode: "STOCK_LINES",
+            categoryId: "cat-visible",
+            isActive: true,
+            unlisted: false,
+        },
+        {
+            id: "p-text-ready",
+            name: "Hướng dẫn TUT VIP",
+            price: 99000,
+            currency: "VND",
+            deliveryMode: "TEXT",
+            payload: "Link tài liệu VIP: https://example.com/tut",
+            categoryId: "cat-visible",
+            isActive: true,
+            unlisted: false,
+        },
+    ];
+
+    const prevAdminIds = process.env.ADMIN_IDS;
+    process.env.ADMIN_IDS = "9001";
+    try {
+        const res = await notifyProductsPutOnSale({
+            prisma: customPrisma,
+            bot,
+            products: productsToList,
+            getHiddenCategories: async () => new Set(["cat-hidden"]),
+            fetchStockCounts: async () => new Map([["p-api-ready", 5], ["p-api-zero", 0]]),
+            broadcastNotify: broadcastMock,
+            awaitBroadcasts: true,
+        });
+
+        assert.equal(res.checked, 5);
+        assert.equal(res.notified.length, 3);
+        assert.deepEqual(
+            customerSent.map((c) => c.productId),
+            ["p-api-ready", "p-stock-ready", "p-text-ready"],
+        );
+        assert.equal(customerSent[0].addedCount, 5);
+        assert.equal(customerSent[0].opts.price, 150000);
+        assert.equal(customerSent[1].addedCount, 7);
+        assert.equal(customerSent[1].opts.price, 550000);
+        assert.equal(customerSent[2].currentStock, "Còn hàng");
+
+        // p-api-zero cũng phải được ghi sẵn baseline = 0 vào snapshot để khi nguồn lên hàng (0 -> 4) là báo ngay!
+        const snap = JSON.parse(mockSettings.get(RESTOCK_SNAPSHOT_SETTING_KEY));
+        assert.equal(snap["p-api-ready"].stock, 5);
+        assert.equal(snap["p-api-zero"].stock, 0);
+    } finally {
+        if (prevAdminIds === undefined) delete process.env.ADMIN_IDS;
+        else process.env.ADMIN_IDS = prevAdminIds;
     }
 });
