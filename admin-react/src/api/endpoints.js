@@ -40,6 +40,8 @@ export const api = {
   // Users / Customers
   users: (params) => client.get("/users", { params }).then((r) => r.data),
   userOrders: (id, params) => client.get(`/users/${id}/orders`, { params }).then((r) => r.data),
+  userLogs: (id, params) => client.get(`/users/${encodeURIComponent(id)}/logs`, { params }).then((r) => r.data),
+  clearUserBotLogs: (id) => client.delete(`/users/${encodeURIComponent(id)}/bot-logs`).then((r) => r.data),
   adjustWallet: (id, data) => client.put(`/users/${id}/wallet`, data).then((r) => r.data),
   blockUser: (id) => client.put(`/users/${id}/block`).then((r) => r.data),
   unblockUser: (id) => client.put(`/users/${id}/unblock`).then((r) => r.data),

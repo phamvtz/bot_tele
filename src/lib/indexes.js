@@ -29,6 +29,7 @@ const COLLECTION_TO_MODEL = {
     paymentEvents: "paymentEvent",
     flashSales: "flashSale",
     flashSaleResponses: "flashSaleResponse",
+    userLogs: "userLog",
 };
 
 const INDEXES = [
@@ -135,6 +136,11 @@ const INDEXES = [
     { collection: "flashSaleResponses", spec: { flashSaleId: 1, telegramId: 1 }, options: { unique: true } },
     // Đường giá: MỖI lần render màn sản phẩm hỏi "khách này còn ưu đãi sống nào không"
     { collection: "flashSaleResponses", spec: { telegramId: 1, kind: 1, expiresAt: 1 } },
+
+    // userLogs — nhật ký thao tác bot của từng user (tự xoá sau 30 ngày để giữ DB gọn nhẹ)
+    { collection: "userLogs", spec: { telegramId: 1, createdAt: -1 } },
+    { collection: "userLogs", spec: { action: 1, createdAt: -1 } },
+    { collection: "userLogs", spec: { createdAt: 1 }, options: { expireAfterSeconds: 30 * 24 * 3600 } },
 ];
 
 export async function ensureIndexes() {

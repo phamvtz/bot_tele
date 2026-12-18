@@ -12,6 +12,7 @@ import { reconcileBankTransactions } from "./bank-reconcile.js";
 import { autoEnableOnStock, invalidateStockCache, resetLowStockUserNotified } from "./inventory.js";
 import { sendBroadcast, sendVipBroadcast, getBroadcastHistory, broadcastStockNotify } from "./broadcast.js";
 import { exportOrdersCSV, exportRevenueCSV, exportUsersCSV } from "./export.js";
+import { buildOrderIdSearchClauses, normalizeOrderCodeQuery, normalizeUsernameQuery } from "./order-code.js";
 import { fetchBankHistory, getBankHistoryConfig } from "./bank-history.js";
 import { logAction } from "./audit.js";
 import { getRevenueByDay } from "./stats.js";
@@ -94,6 +95,7 @@ import {
 } from "./order-details.js";
 import { deliverInviteGrantsMessages } from "./referral-scheduler.js";
 import { parseVipLevelUpdate, updateVipLevelByIdOrLevel, invalidateVipLevelsCache } from "./vip.js";
+import { buildUserDetailedLogs } from "./user-log.js";
 
 let _bot = null;
 export function setBotInstance(b) { _bot = b; }
@@ -109,6 +111,7 @@ const COLLECTION_TO_MODEL = {
     referrals: "referral", referralEvents: "referralEvent", redeemRequests: "redeemRequest",
     vipLevels: "vipLevel", settings: "setting",
     scheduledBroadcasts: "scheduledBroadcast",
+    userLogs: "userLog",
 };
 
 function httpGetJson(urlStr, headers = {}) {
@@ -1906,31 +1909,63 @@ router.get("/orders", async (req, res) => {
         if (req.query.search) {
             const s = req.query.search.trim();
             const sLower = s.toLowerCase();
-            // Find matching users by name/username, then include their telegramIds
-            const [matchedUsers, matchedProducts, gptCfg] = await Promise.all([
-                prisma.user.findMany({
-                    where: { OR: [{ firstName: { contains: s, mode: "insensitive" } }, { username: { contains: s, mode: "insensitive" } }] },
-                    select: { telegramId: true }, take: 100,
-                }),
+            const userTerm = normalizeUsernameQuery(s);
+            const codeTerm = normalizeOrderCodeQuery(s);
+            const orderIdClauses = buildOrderIdSearchClauses(s, "id");
+            const shouldLookupKeys = sLower.startsWith("sk-") || s.length >= 10;
+            // Find matching users by name/username, products by name/code, and issued keys
+            const [matchedUsers, matchedProducts, gptCfg, matchedKeys] = await Promise.all([
+                userTerm
+                    ? prisma.user.findMany({
+                        where: {
+                            OR: [
+                                { firstName: { contains: userTerm, mode: "insensitive" } },
+                                { lastName: { contains: userTerm, mode: "insensitive" } },
+                                { username: { contains: userTerm, mode: "insensitive" } },
+                            ],
+                        },
+                        select: { telegramId: true }, take: 100,
+                    })
+                    : [],
                 prisma.product.findMany({
-                    where: { name: { contains: s, mode: "insensitive" } },
+                    where: {
+                        OR: [
+                            { name: { contains: s, mode: "insensitive" } },
+                            { code: { contains: s, mode: "insensitive" } },
+                        ],
+                    },
                     select: { id: true }, take: 50,
                 }),
                 getGpt2apiConfig().catch(() => null),
+                shouldLookupKeys
+                    ? prisma.issuedApiKey.findMany({
+                        where: {
+                            OR: [
+                                { key: { contains: s, mode: "insensitive" } },
+                                { externalId: { contains: s, mode: "insensitive" } },
+                            ],
+                        },
+                        select: { orderId: true }, take: 50,
+                    }).catch(() => [])
+                    : [],
             ]);
             const matchedTids = matchedUsers.map((u) => u.telegramId);
             const matchedPids = matchedProducts.map((p) => p.id);
+            const matchedKeyOrderIds = matchedKeys.map((k) => k.orderId).filter(Boolean);
             const matchedProfileIds = (gptCfg?.profiles || [])
                 .filter((p) => String(p.profileName || "").toLowerCase().includes(sLower)
                     || (Array.isArray(p.models) && p.models.some((m) => String(m).toLowerCase().includes(sLower))))
                 .map((p) => Number(p.profileId))
                 .filter((id) => Number.isFinite(id) && id > 0);
-            const orClauses = [{ odelegramId: { contains: s } }];
-            if (/^[a-f0-9]{24}$/i.test(s.replace(/^#/, ""))) {
-                orClauses.push({ id: s.replace(/^#/, "") });
-            }
+            const orClauses = [
+                { odelegramId: { contains: userTerm || s } },
+                { paymentRef: { contains: s, mode: "insensitive" } },
+                ...(codeTerm && codeTerm !== s ? [{ paymentRef: { contains: codeTerm, mode: "insensitive" } }] : []),
+                ...orderIdClauses,
+            ];
             if (matchedTids.length) orClauses.push({ odelegramId: { in: matchedTids } });
             if (matchedPids.length) orClauses.push({ productId: { in: matchedPids } });
+            if (matchedKeyOrderIds.length) orClauses.push({ id: { in: matchedKeyOrderIds } });
             if (matchedProfileIds.length) orClauses.push({ apikeyProfile: { in: matchedProfileIds } });
             andClauses.push({ OR: orClauses });
         }
@@ -2278,9 +2313,18 @@ router.get("/users", async (req, res) => {
     try {
         const page = Math.max(1, Number(req.query.page) || 1);
         const limit = Math.min(100, Number(req.query.limit) || 20);
-        const search = req.query.search || "";
+        const search = (req.query.search || "").trim();
+        const userTerm = normalizeUsernameQuery(search);
         const sort = req.query.sort || "newest";
-        const where = search ? { OR: [{ telegramId: { contains: search } }, { firstName: { contains: search, mode: "insensitive" } }, { username: { contains: search, mode: "insensitive" } }] } : {};
+        const where = search
+            ? {
+                OR: [
+                    { telegramId: { contains: userTerm || search } },
+                    { firstName: { contains: userTerm || search, mode: "insensitive" } },
+                    { username: { contains: userTerm || search, mode: "insensitive" } },
+                ],
+            }
+            : {};
         if (req.query.vipLevel !== undefined && req.query.vipLevel !== "") where.vipLevel = Number(req.query.vipLevel);
         if (req.query.blocked === "true") where.isBlocked = true;
         else if (req.query.blocked === "false") where.isBlocked = false;
@@ -2393,6 +2437,48 @@ router.get("/users/:id/orders", async (req, res) => {
     } catch (e) { res.status(500).json({ error: e.message }); }
 });
 
+router.get("/users/:id/logs", async (req, res) => {
+    try {
+        const result = await buildUserDetailedLogs(prisma, req.params.id, {
+            category: req.query.category || "all",
+            level: req.query.level || "all",
+            search: req.query.search || "",
+            startDate: req.query.startDate || "",
+            endDate: req.query.endDate || "",
+            page: req.query.page || 1,
+            limit: req.query.limit || 50,
+            includePm2: req.query.includePm2 !== "false",
+        });
+        if (!result) return res.status(404).json({ error: "Không tìm thấy người dùng" });
+        res.json({
+            ...result,
+            user: {
+                ...result.user,
+                orderNotificationMode: getOrderNotificationMode(result.user.notifyMutedUntil),
+            },
+        });
+    } catch (e) {
+        res.status(500).json({ error: e.message });
+    }
+});
+
+router.delete("/users/:id/bot-logs", async (req, res) => {
+    try {
+        let user = await prisma.user.findUnique({ where: { id: req.params.id }, select: { id: true, telegramId: true } });
+        if (!user) {
+            user = await prisma.user.findUnique({ where: { telegramId: String(req.params.id) }, select: { id: true, telegramId: true } });
+        }
+        if (!user) return res.status(404).json({ error: "Không tìm thấy người dùng" });
+        const deleted = prisma.userLog?.deleteMany
+            ? await prisma.userLog.deleteMany({ where: { telegramId: String(user.telegramId) } })
+            : { count: 0 };
+        logAction("web-admin", "CLEAR_USER_BOT_LOGS", user.id, { telegramId: user.telegramId, deleted: deleted?.count ?? 0 });
+        res.json({ ok: true, deleted: deleted?.count ?? 0 });
+    } catch (e) {
+        res.status(500).json({ error: e.message });
+    }
+});
+
 // ─── Transactions ─────────────────────────────────────────────────────────────
 router.get("/transactions", async (req, res) => {
     try {
@@ -2403,13 +2489,37 @@ router.get("/transactions", async (req, res) => {
         const where = {};
         if (type) where.type = { in: type.split(",") };
         if (search) {
-            // Find wallets by owner telegramId, then filter transactions by walletId
+            const s = search.trim();
+            const userTerm = normalizeUsernameQuery(s);
+            const codeTerm = normalizeOrderCodeQuery(s);
+            const matchedUsers = userTerm
+                ? await prisma.user.findMany({
+                    where: {
+                        OR: [
+                            { firstName: { contains: userTerm, mode: "insensitive" } },
+                            { username: { contains: userTerm, mode: "insensitive" } },
+                        ],
+                    },
+                    select: { telegramId: true }, take: 100,
+                }).catch(() => [])
+                : [];
+            const matchedTids = matchedUsers.map((u) => String(u.telegramId)).filter(Boolean);
+            const walletOr = [{ odelegramId: { contains: userTerm || s } }];
+            if (matchedTids.length) walletOr.push({ odelegramId: { in: matchedTids } });
             const matchedWallets = await prisma.wallet.findMany({
-                where: { odelegramId: { contains: search } },
-                select: { id: true }, take: 100,
+                where: { OR: walletOr },
+                select: { id: true }, take: 150,
             });
             const walletIds = matchedWallets.map((w) => w.id);
-            const orClauses = [{ description: { contains: search, mode: "insensitive" } }];
+            const orClauses = [
+                { description: { contains: s, mode: "insensitive" } },
+                { paymentRef: { contains: s, mode: "insensitive" } },
+                ...(codeTerm && codeTerm !== s ? [
+                    { description: { contains: codeTerm, mode: "insensitive" } },
+                    { paymentRef: { contains: codeTerm, mode: "insensitive" } },
+                ] : []),
+                ...buildOrderIdSearchClauses(s, "orderId"),
+            ];
             if (walletIds.length) orClauses.push({ walletId: { in: walletIds } });
             where.OR = orClauses;
         }
@@ -2986,13 +3096,14 @@ router.get("/issued-keys", async (req, res) => {
         // tra bảng User trước rồi mới lọc theo id. Không có bước này thì gõ tên
         // khách vào ô tìm kiếm luôn ra rỗng.
         let telegramIds = [];
-        if (q && !/^\d+$/.test(q)) {
+        const userTerm = normalizeUsernameQuery(q);
+        if (userTerm && !/^\d+$/.test(userTerm)) {
             const matched = await prisma.user.findMany({
                 where: {
                     OR: [
-                        { username: { contains: q, mode: "insensitive" } },
-                        { firstName: { contains: q, mode: "insensitive" } },
-                        { lastName: { contains: q, mode: "insensitive" } },
+                        { username: { contains: userTerm, mode: "insensitive" } },
+                        { firstName: { contains: userTerm, mode: "insensitive" } },
+                        { lastName: { contains: userTerm, mode: "insensitive" } },
                     ],
                 },
                 select: { telegramId: true },
@@ -3343,38 +3454,44 @@ router.get("/key-orders", async (req, res) => {
         }
 
         if (q) {
-            if (/^\d{5,}$/.test(q)) {
-                where.odelegramId = q;
-            } else if (/^[a-f0-9]{24}$/i.test(q)) {
-                where.id = q;
+            const userTerm = normalizeUsernameQuery(q);
+            const codeTerm = normalizeOrderCodeQuery(q);
+            const orderIdClauses = buildOrderIdSearchClauses(q, "id");
+            if (/^[a-f0-9]{24}$/i.test(codeTerm)) {
+                where.id = codeTerm.toLowerCase();
             } else {
-                const matchedUsers = await prisma.user.findMany({
-                    where: {
-                        OR: [
-                            { username: { contains: q, mode: "insensitive" } },
-                            { firstName: { contains: q, mode: "insensitive" } },
-                        ],
-                    },
-                    select: { telegramId: true },
-                    take: 100,
-                }).catch(() => []);
+                const [matchedUsers, matchedKeys] = await Promise.all([
+                    userTerm && !/^\d+$/.test(userTerm)
+                        ? prisma.user.findMany({
+                            where: {
+                                OR: [
+                                    { username: { contains: userTerm, mode: "insensitive" } },
+                                    { firstName: { contains: userTerm, mode: "insensitive" } },
+                                ],
+                            },
+                            select: { telegramId: true },
+                            take: 100,
+                        }).catch(() => [])
+                        : [],
+                    prisma.issuedApiKey.findMany({
+                        where: {
+                            OR: [
+                                { key: { contains: q, mode: "insensitive" } },
+                                { externalId: { contains: q, mode: "insensitive" } },
+                            ],
+                        },
+                        select: { orderId: true },
+                        take: 50,
+                    }).catch(() => []),
+                ]);
                 const matchedTgIds = matchedUsers.map((u) => String(u.telegramId));
-
-                const matchedKeys = await prisma.issuedApiKey.findMany({
-                    where: {
-                        OR: [
-                            { key: { contains: q, mode: "insensitive" } },
-                            { externalId: { contains: q, mode: "insensitive" } },
-                        ],
-                    },
-                    select: { orderId: true },
-                    take: 50,
-                }).catch(() => []);
                 const matchedOrderIds = matchedKeys.map((k) => k.orderId).filter(Boolean);
 
                 const orConditions = [
-                    { odelegramId: { contains: q, mode: "insensitive" } },
-                    { id: { contains: q, mode: "insensitive" } },
+                    { odelegramId: { contains: userTerm || q, mode: "insensitive" } },
+                    { paymentRef: { contains: q, mode: "insensitive" } },
+                    ...(codeTerm && codeTerm !== q ? [{ paymentRef: { contains: codeTerm, mode: "insensitive" } }] : []),
+                    ...orderIdClauses,
                 ];
                 if (matchedTgIds.length) {
                     orConditions.push({ odelegramId: { in: matchedTgIds } });
@@ -5142,7 +5259,7 @@ router.get("/sepay/debug", async (req, res) => {
 });
 
 // ─── Database viewer (read-only) ────────────────────────────────────────────────
-const DB_ALLOWED = ["users", "products", "orders", "stockItems", "wallets", "walletTransactions", "coupons", "giftCodes", "giftCodeRedemptions", "issuedApiKeys", "categories", "complaints", "auditLogs", "referrals", "referralEvents", "redeemRequests", "vipLevels", "settings", "scheduledBroadcasts"];
+const DB_ALLOWED = ["users", "products", "orders", "stockItems", "wallets", "walletTransactions", "coupons", "giftCodes", "giftCodeRedemptions", "issuedApiKeys", "categories", "complaints", "auditLogs", "userLogs", "referrals", "referralEvents", "redeemRequests", "vipLevels", "settings", "scheduledBroadcasts"];
 
 router.get("/db/collections", async (req, res) => {
     try {

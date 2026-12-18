@@ -29,6 +29,7 @@ const MODEL_COLLECTIONS = {
     scheduledBroadcast: "scheduledBroadcasts",
     flashSale: "flashSales",
     flashSaleResponse: "flashSaleResponses",
+    userLog: "userLogs",
 };
 
 const DEFAULTS = {
@@ -106,6 +107,10 @@ const DEFAULTS = {
         purchased: false, purchasedAt: null, discountAmount: 0,
         discountCurrency: "VND", lastOrderId: null,
     },
+    userLog: {
+        category: "BOT", action: "BOT_UPDATE", level: "INFO",
+        payload: null, durationMs: 0, meta: null,
+    },
 };
 
 const UPDATED_AT_MODELS = new Set(["user", "product", "order", "setting", "wallet", "redeemRequest"]);
@@ -145,16 +150,19 @@ async function connect() {
 }
 
 function isObjectIdLike(value) {
-    return typeof value === "string" && ObjectId.isValid(value) && String(new ObjectId(value)) === value;
+    return typeof value === "string" && /^[a-f0-9]{24}$/i.test(value) && ObjectId.isValid(value);
 }
 
 function toDocId(value) {
-    return isObjectIdLike(value) ? new ObjectId(value) : value;
+    return isObjectIdLike(value) ? new ObjectId(value.toLowerCase()) : value;
 }
 
 function maybeIdQuery(field, value) {
     if (field === "id") return { _id: toDocId(value) };
-    if (REF_ID_FIELDS.has(field) && isObjectIdLike(value)) return { [field]: { $in: [value, new ObjectId(value)] } };
+    if (REF_ID_FIELDS.has(field) && isObjectIdLike(value)) {
+        const lower = value.toLowerCase();
+        return { [field]: { $in: [lower, value, new ObjectId(lower)] } };
+    }
     return { [field]: value };
 }
 
@@ -182,10 +190,13 @@ function mapWhere(where = {}) {
             const exprClauses = [];
             const addStringMatch = (patternStr, defaultInsensitive = false) => {
                 const flags = (value.mode === "insensitive" || defaultInsensitive) ? "i" : "";
-                if (field === "_id") {
+                if (field === "_id" || REF_ID_FIELDS.has(field)) {
+                    const inputExpr = field === "_id"
+                        ? { $toString: "$_id" }
+                        : { $toString: { $ifNull: [`$${field}`, ""] } };
                     exprClauses.push({
                         $regexMatch: {
-                            input: { $toString: "$_id" },
+                            input: inputExpr,
                             regex: patternStr,
                             ...(flags ? { options: flags } : {}),
                         },
@@ -898,5 +909,5 @@ prisma.$transaction = async (operations) => {
 };
 prisma.$withMongoTransaction = withMongoTransaction;
 
-export { prisma, withMongoTransaction };
+export { prisma, withMongoTransaction, mapWhere };
 export default prisma;

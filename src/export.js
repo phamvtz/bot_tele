@@ -1,6 +1,7 @@
 import { prisma } from "./db.js";
 import fs from "fs/promises";
 import path from "path";
+import { buildOrderIdSearchClauses, normalizeOrderCodeQuery, normalizeUsernameQuery } from "./order-code.js";
 
 /**
  * Export Module
@@ -65,21 +66,33 @@ export async function exportOrdersCSV(optionsOrStart = null, endDate = null) {
         if (end) where.createdAt.lte = end;
     }
     if (search) {
-        // Cùng logic với GET /orders: khớp telegramId, tên/username khách, tên SP.
+        const userTerm = normalizeUsernameQuery(search);
+        const codeTerm = normalizeOrderCodeQuery(search);
+        // Cùng logic với GET /orders: khớp mã đơn (#8 ký tự / SHOP / ORD / 24 hex), telegramId, tên/@username khách, tên/mã SP.
         const [matchedUsers, matchedProducts] = await Promise.all([
-            prisma.user.findMany({
-                where: { OR: [
-                    { firstName: { contains: search, mode: "insensitive" } },
-                    { username: { contains: search, mode: "insensitive" } },
-                ] },
-                select: { telegramId: true }, take: 100,
-            }),
+            userTerm
+                ? prisma.user.findMany({
+                    where: { OR: [
+                        { firstName: { contains: userTerm, mode: "insensitive" } },
+                        { username: { contains: userTerm, mode: "insensitive" } },
+                    ] },
+                    select: { telegramId: true }, take: 100,
+                })
+                : [],
             prisma.product.findMany({
-                where: { name: { contains: search, mode: "insensitive" } },
+                where: { OR: [
+                    { name: { contains: search, mode: "insensitive" } },
+                    { code: { contains: search, mode: "insensitive" } },
+                ] },
                 select: { id: true }, take: 50,
             }),
         ]);
-        const orClauses = [{ odelegramId: { contains: search } }];
+        const orClauses = [
+            { odelegramId: { contains: userTerm || search } },
+            { paymentRef: { contains: search, mode: "insensitive" } },
+            ...(codeTerm && codeTerm !== search ? [{ paymentRef: { contains: codeTerm, mode: "insensitive" } }] : []),
+            ...buildOrderIdSearchClauses(search, "id"),
+        ];
         const tids = matchedUsers.map((u) => u.telegramId);
         const pids = matchedProducts.map((p) => p.id);
         if (tids.length) orClauses.push({ odelegramId: { in: tids } });

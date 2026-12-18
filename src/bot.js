@@ -114,6 +114,7 @@ import {
     processCryptoPayInvoicePaid,
 } from "./payment/cryptopay.js";
 import { sendLog } from "./lib/logger.js";
+import { classifyTelegramInteraction, recordUserLog } from "./user-log.js";
 // Cờ "đang tạo key" có TTL — chống khoá khách vĩnh viễn khi process chết giữa lúc
 // giao hàng mà cờ đã kịp persist xuống Mongo. Xem giải thích dài trong module.
 import {
@@ -613,21 +614,49 @@ export function createBot({ paymentProvider }) {
     );
     bot.use(async (ctx, next) => {
         const uid = ctx.from?.id ? String(ctx.from.id) : "";
-        if (!uid || _adminIdSet.has(uid)) return next();
-        let cached = userCache.get(`user:${uid}`);
-        if (!cached && prisma.user?.findUnique) {
-            cached = await prisma.user.findUnique({ where: { telegramId: uid } }).catch(() => null);
-            if (cached) userCache.set(`user:${uid}`, cached);
-        }
-        if (cached?.isBanned === true) {
-            if (ctx.callbackQuery) {
-                await ctx.answerCbQuery("⛔ Tài khoản của bạn đã bị khóa bởi quản trị viên.", { show_alert: true }).catch(() => {});
-            } else if (ctx.message) {
-                await ctx.reply("⛔ Tài khoản của bạn đã bị khóa bởi quản trị viên.").catch(() => {});
+        if (!uid) return next();
+        if (!_adminIdSet.has(uid)) {
+            let cached = userCache.get(`user:${uid}`);
+            if (!cached && prisma.user?.findUnique) {
+                cached = await prisma.user.findUnique({ where: { telegramId: uid } }).catch(() => null);
+                if (cached) userCache.set(`user:${uid}`, cached);
             }
-            return;
+            if (cached?.isBanned === true) {
+                const blockedInfo = classifyTelegramInteraction(ctx);
+                recordUserLog({
+                    telegramId: uid,
+                    category: "BOT",
+                    action: "BLOCKED_ATTEMPT",
+                    level: "WARN",
+                    summary: `Tài khoản đang bị khóa cố thao tác: ${blockedInfo.summary}`,
+                    payload: blockedInfo.payload,
+                });
+                if (ctx.callbackQuery) {
+                    await ctx.answerCbQuery("⛔ Tài khoản của bạn đã bị khóa bởi quản trị viên.", { show_alert: true }).catch(() => {});
+                } else if (ctx.message) {
+                    await ctx.reply("⛔ Tài khoản của bạn đã bị khóa bởi quản trị viên.").catch(() => {});
+                }
+                return;
+            }
         }
-        return next();
+        const logT0 = Date.now();
+        const interaction = classifyTelegramInteraction(ctx);
+        try {
+            return await next();
+        } finally {
+            if (!ctx.from?.is_bot) {
+                const elapsed = Date.now() - logT0;
+                recordUserLog({
+                    telegramId: uid,
+                    category: "BOT",
+                    action: interaction.action,
+                    level: elapsed >= 3500 ? "WARN" : "INFO",
+                    summary: interaction.summary,
+                    payload: interaction.payload,
+                    durationMs: elapsed,
+                });
+            }
+        }
     });
 
     // Helper to get user language
@@ -1573,6 +1602,18 @@ export function createBot({ paymentProvider }) {
     bot.catch((err, ctx) => {
         console.error(`Bot error for ${ctx.updateType}:`, err);
         sendLog("ERROR", `⚠️ Bot caught error: ${err.message}\nUser: ${ctx.from?.id || "unknown"}`);
+        if (ctx.from?.id) {
+            const info = classifyTelegramInteraction(ctx);
+            recordUserLog({
+                telegramId: String(ctx.from.id),
+                category: "BOT",
+                action: "BOT_ERROR",
+                level: "ERROR",
+                summary: `Lỗi xử lý Bot: ${err.message}`,
+                payload: info.payload,
+                meta: { updateType: ctx.updateType || null, triggerAction: info.action },
+            });
+        }
         ctx.reply(userUi(getLang(ctx)).genericError).catch(() => { });
     });
 

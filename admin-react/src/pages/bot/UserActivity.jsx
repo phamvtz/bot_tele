@@ -1,9 +1,10 @@
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { Activity, RefreshCw, ShoppingCart, Wallet, ArrowDownLeft, ArrowUpRight, RotateCcw, Search, Clock } from "lucide-react";
+import { Activity, RefreshCw, ShoppingCart, Wallet, ArrowDownLeft, ArrowUpRight, RotateCcw, Search, Clock, ScrollText } from "lucide-react";
 import { api } from "../../api/endpoints";
 import Pagination from "../../components/Pagination";
 import EmptyState from "../../components/EmptyState";
+import UserLogsModal from "../../components/UserLogsModal";
 import { formatCurrency, formatDate } from "../../utils/format";
 
 // ── Config ─────────────────────────────────────────────────────────────────────
@@ -98,6 +99,7 @@ export default function UserActivity() {
   const [pageSize, setPageSize] = useState(30);
   const [search, setSearch] = useState("");
   const [searchInput, setSearchInput] = useState("");
+  const [logsTarget, setLogsTarget] = useState(null);
 
   const queryParams = {
     type: mainTab,
@@ -249,11 +251,16 @@ export default function UserActivity() {
             <div className="divide-y divide-slate-800/50">
               {activities.map((a) => (
                 <div key={a.id} className="flex items-center gap-3 px-3 py-3 hover:bg-slate-800/25 transition-colors">
-                  {/* Avatar */}
-                  <Avatar user={a.user} telegramId={a.telegramId} />
-
-                  {/* User info */}
-                  <UserInfo user={a.user} telegramId={a.telegramId} />
+                  {/* Avatar + User info (click to view full user logs) */}
+                  <button
+                    type="button"
+                    onClick={() => a.telegramId && setLogsTarget({ telegramId: a.telegramId, user: a.user })}
+                    title="Xem chi tiết Logs 360° của người dùng này"
+                    className="flex items-center gap-3 text-left hover:opacity-90 transition-opacity cursor-pointer"
+                  >
+                    <Avatar user={a.user} telegramId={a.telegramId} />
+                    <UserInfo user={a.user} telegramId={a.telegramId} />
+                  </button>
 
                   {/* Action details */}
                   <div className="flex-1 min-w-0 ml-1">
@@ -293,10 +300,22 @@ export default function UserActivity() {
                     )}
                   </div>
 
-                  {/* Time */}
-                  <div className="flex-shrink-0 text-[11px] font-mono text-slate-500 whitespace-nowrap flex items-center gap-1 ml-2">
-                    <Clock size={10} />
-                    {formatDate(a.createdAt)}
+                  {/* Time + Quick Logs button */}
+                  <div className="flex-shrink-0 text-[11px] font-mono text-slate-500 whitespace-nowrap flex items-center gap-2 ml-2">
+                    <span className="flex items-center gap-1">
+                      <Clock size={10} />
+                      {formatDate(a.createdAt)}
+                    </span>
+                    {a.telegramId && (
+                      <button
+                        type="button"
+                        onClick={() => setLogsTarget({ telegramId: a.telegramId, user: a.user })}
+                        title="Xem chi tiết Logs của user này"
+                        className="p-1 rounded text-cyan-400 hover:bg-cyan-950/40 border border-transparent hover:border-cyan-800/40 transition-colors cursor-pointer"
+                      >
+                        <ScrollText size={12} />
+                      </button>
+                    )}
                   </div>
                 </div>
               ))}
@@ -314,6 +333,14 @@ export default function UserActivity() {
           </div>
         )}
       </div>
+
+      {logsTarget && (
+        <UserLogsModal
+          userIdentifier={logsTarget.telegramId}
+          initialUser={logsTarget.user ? { ...logsTarget.user, telegramId: logsTarget.telegramId } : { telegramId: logsTarget.telegramId }}
+          onClose={() => setLogsTarget(null)}
+        />
+      )}
     </div>
   );
 }

@@ -1,12 +1,13 @@
 import { useState } from "react";
 import { createPortal } from "react-dom";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
-import { Eye, PlusCircle, MinusCircle, Ban, Users, X, DownloadCloud, ShieldOff, ShoppingCart, CheckSquare, Square, Bell, BellOff, Clock3, Star } from "lucide-react";
+import { Eye, PlusCircle, MinusCircle, Ban, Users, X, DownloadCloud, ShieldOff, ShoppingCart, CheckSquare, Square, Bell, BellOff, Clock3, Star, ScrollText } from "lucide-react";
 import { api } from "../api/endpoints";
 import SearchBar from "../components/SearchBar";
 import Pagination from "../components/Pagination";
 import Badge from "../components/Badge";
 import EmptyState from "../components/EmptyState";
+import UserLogsModal from "../components/UserLogsModal";
 import { formatCurrency, formatDate } from "../utils/format";
 import { useDebouncedValue } from "../utils/useDebouncedValue";
 
@@ -69,6 +70,7 @@ export default function Customers() {
   const [blockedFilter, setBlockedFilter] = useState("");
   const [detailUser, setDetailUser] = useState(null);
   const [detailTab, setDetailTab] = useState("info");
+  const [logsUser, setLogsUser] = useState(null);
   const [walletModal, setWalletModal] = useState(null);
   const [walletAmount, setWalletAmount] = useState("");
   const [walletNote, setWalletNote] = useState("");
@@ -386,6 +388,14 @@ export default function Customers() {
                         <td className="px-3.5 py-3 text-right">
                           <div className="flex items-center justify-end gap-1.5">
                             <button
+                              onClick={() => setLogsUser(u)}
+                              title="Xem chi tiết Logs & lịch sử hoạt động của user"
+                              className="inline-flex items-center gap-1 px-2 py-1 text-[10px] font-mono font-semibold text-cyan-300 bg-cyan-950/35 hover:bg-cyan-900/50 rounded border border-cyan-800/40 transition-all cursor-pointer"
+                            >
+                              <ScrollText size={11} />
+                              <span>Logs</span>
+                            </button>
+                            <button
                               onClick={() => { setDetailUser(u); setDetailTab("info"); }}
                               title="Chi tiết hồ sơ"
                               className="p-1 text-slate-400 hover:text-indigo-400 hover:bg-slate-800/60 rounded border border-transparent hover:border-slate-700 transition-all cursor-pointer"
@@ -499,6 +509,17 @@ export default function Customers() {
                     {label}
                   </button>
                 ))}
+                <button
+                  onClick={() => {
+                    const target = detailUser;
+                    setDetailUser(null);
+                    setLogsUser(target);
+                  }}
+                  className="flex-1 inline-flex items-center justify-center gap-1 text-[11px] font-mono py-1 rounded text-cyan-300 hover:bg-cyan-950/40 transition-all cursor-pointer"
+                >
+                  <ScrollText size={11} />
+                  <span>LOGS 360°</span>
+                </button>
               </div>
             </div>
 
@@ -757,6 +778,15 @@ export default function Customers() {
           </div>
         </div>,
         document.body
+      )}
+
+      {/* ── User Detailed 360° Logs Modal ──────────────────── */}
+      {logsUser && (
+        <UserLogsModal
+          userIdentifier={logsUser.id || logsUser.telegramId}
+          initialUser={logsUser}
+          onClose={() => setLogsUser(null)}
+        />
       )}
     </div>
   );

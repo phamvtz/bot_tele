@@ -8,6 +8,7 @@
  */
 
 import prisma from "./lib/prisma.js";
+import { buildOrderIdSearchClauses, normalizeUsernameQuery } from "./order-code.js";
 import { isDuplicateKeyError } from "./lib/duplicate-key.js";
 
 export const KeySource = {
@@ -88,13 +89,10 @@ function buildAdminWhere({ source = "", q = "", telegramIds = [] } = {}) {
     if (source) where.source = source;
     const term = String(q || "").trim();
     if (term) {
+        const userTerm = normalizeUsernameQuery(term);
         where.OR = [
-            { telegramId: term },
-            { orderId: term },
-            // Admin nhìn thấy MÃ ĐƠN (8 ký tự cuối, viết hoa) chứ không phải id
-            // đầy đủ — gõ đúng cái mình thấy trên bảng mà không ra gì thì bảng
-            // coi như không tìm được.
-            { orderId: { contains: term, mode: "insensitive" } },
+            { telegramId: userTerm || term },
+            ...buildOrderIdSearchClauses(term, "orderId"),
             { giftCodeId: term },
             { key: { contains: term, mode: "insensitive" } },
             { externalId: { contains: term, mode: "insensitive" } },

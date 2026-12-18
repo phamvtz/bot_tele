@@ -409,6 +409,24 @@ model AuditLog {
   @@schema("bot")
 }
 
+// User Activity & Bot Interaction Log (TTL 30 days in MongoDB)
+model UserLog {
+  id         String   @id @default(cuid())
+  telegramId String
+  category   String   @default("BOT")
+  action     String   @default("BOT_UPDATE")
+  level      String   @default("INFO")
+  summary    String
+  payload    String?
+  durationMs Int      @default(0)
+  meta       Json?
+  createdAt  DateTime @default(now())
+
+  @@index([telegramId, createdAt])
+  @@index([action, createdAt])
+  @@schema("bot")
+}
+
 // VIP Level configuration
 model VipLevel {
   id              String  @id @default(cuid())
