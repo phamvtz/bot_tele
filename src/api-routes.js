@@ -2034,6 +2034,7 @@ router.get("/orders", async (req, res) => {
             const orClauses = [
                 { odelegramId: { contains: userTerm || s } },
                 { paymentRef: { contains: s, mode: "insensitive" } },
+                { deliveryContent: { contains: s, mode: "insensitive" } },
                 ...(codeTerm && codeTerm !== s ? [{ paymentRef: { contains: codeTerm, mode: "insensitive" } }] : []),
                 ...orderIdClauses,
             ];
@@ -2593,6 +2594,7 @@ router.get("/transactions", async (req, res) => {
                     { paymentRef: { contains: codeTerm, mode: "insensitive" } },
                 ] : []),
                 ...buildOrderIdSearchClauses(s, "orderId"),
+                ...buildOrderIdSearchClauses(s, "id"),
             ];
             if (walletIds.length) orClauses.push({ walletId: { in: walletIds } });
             where.OR = orClauses;
@@ -4887,7 +4889,31 @@ router.get("/user-activity", async (req, res) => {
         if (type === "order") {
             const where = {};
             if (req.query.status) where.status = req.query.status;
-            if (search) where.odelegramId = { contains: search };
+            if (search) {
+                const userTerm = normalizeUsernameQuery(search);
+                const codeTerm = normalizeOrderCodeQuery(search);
+                const matchedUsers = userTerm
+                    ? await prisma.user.findMany({
+                        where: {
+                            OR: [
+                                { firstName: { contains: userTerm, mode: "insensitive" } },
+                                { username: { contains: userTerm, mode: "insensitive" } },
+                            ],
+                        },
+                        select: { telegramId: true },
+                        take: 100,
+                    }).catch(() => [])
+                    : [];
+                const tids = matchedUsers.map((u) => String(u.telegramId)).filter(Boolean);
+                const orClauses = [
+                    { odelegramId: { contains: userTerm || search } },
+                    { paymentRef: { contains: search, mode: "insensitive" } },
+                    ...(codeTerm && codeTerm !== search ? [{ paymentRef: { contains: codeTerm, mode: "insensitive" } }] : []),
+                    ...buildOrderIdSearchClauses(search, "id"),
+                ];
+                if (tids.length) orClauses.push({ odelegramId: { in: tids } });
+                where.OR = orClauses;
+            }
 
             const [orders, total] = await Promise.all([
                 prisma.order.findMany({ where, skip: (page - 1) * limit, take: limit, orderBy: { createdAt: "desc" }, include: { product: { select: { name: true } } } }),
@@ -4914,11 +4940,37 @@ router.get("/user-activity", async (req, res) => {
             const where = {};
             if (req.query.txType) where.type = { in: req.query.txType.split(",") };
             if (search) {
+                const userTerm = normalizeUsernameQuery(search);
+                const codeTerm = normalizeOrderCodeQuery(search);
+                const matchedUsers = userTerm
+                    ? await prisma.user.findMany({
+                        where: {
+                            OR: [
+                                { firstName: { contains: userTerm, mode: "insensitive" } },
+                                { username: { contains: userTerm, mode: "insensitive" } },
+                            ],
+                        },
+                        select: { telegramId: true },
+                        take: 100,
+                    }).catch(() => [])
+                    : [];
+                const tids = matchedUsers.map((u) => String(u.telegramId)).filter(Boolean);
+                const walletOr = [{ odelegramId: { contains: userTerm || search } }];
+                if (tids.length) walletOr.push({ odelegramId: { in: tids } });
                 const matchedWallets = await prisma.wallet.findMany({
-                    where: { odelegramId: { contains: search } }, select: { id: true }, take: 100,
+                    where: { OR: walletOr }, select: { id: true }, take: 100,
                 });
-                if (!matchedWallets.length) return res.json({ activities: [], total: 0 });
-                where.walletId = { in: matchedWallets.map((w) => w.id) };
+                const orClauses = [
+                    { description: { contains: search, mode: "insensitive" } },
+                    { paymentRef: { contains: search, mode: "insensitive" } },
+                    ...(codeTerm && codeTerm !== search ? [{ paymentRef: { contains: codeTerm, mode: "insensitive" } }] : []),
+                    ...buildOrderIdSearchClauses(search, "orderId"),
+                    ...buildOrderIdSearchClauses(search, "id"),
+                ];
+                if (matchedWallets.length) {
+                    orClauses.push({ walletId: { in: matchedWallets.map((w) => w.id) } });
+                }
+                where.OR = orClauses;
             }
 
             const [txns, total] = await Promise.all([
@@ -5082,6 +5134,17 @@ router.get("/reseller-orders", async (req, res) => {
         const limit = Math.min(100, Number(req.query.limit) || 30);
         const where = { source: "api" };
         if (req.query.status) where.status = req.query.status;
+        if (req.query.search && String(req.query.search).trim()) {
+            const s = String(req.query.search).trim();
+            const userTerm = normalizeUsernameQuery(s);
+            const codeTerm = normalizeOrderCodeQuery(s);
+            where.OR = [
+                { odelegramId: { contains: userTerm || s } },
+                { paymentRef: { contains: s, mode: "insensitive" } },
+                ...(codeTerm && codeTerm !== s ? [{ paymentRef: { contains: codeTerm, mode: "insensitive" } }] : []),
+                ...buildOrderIdSearchClauses(s, "id"),
+            ];
+        }
 
         const [orders, total] = await Promise.all([
             prisma.order.findMany({ where, skip: (page - 1) * limit, take: limit, orderBy: { createdAt: "desc" }, include: { product: { select: { name: true } } } }),

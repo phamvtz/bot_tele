@@ -6,6 +6,7 @@ import Pagination from "../../components/Pagination";
 import EmptyState from "../../components/EmptyState";
 import UserLogsModal from "../../components/UserLogsModal";
 import { formatCurrency, formatDate } from "../../utils/format";
+import { useDebouncedValue } from "../../utils/useDebouncedValue";
 
 // ── Config ─────────────────────────────────────────────────────────────────────
 const ORDER_STATUS = {
@@ -97,8 +98,8 @@ export default function UserActivity() {
   const [subFilter, setSubFilter] = useState("");
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(30);
-  const [search, setSearch] = useState("");
   const [searchInput, setSearchInput] = useState("");
+  const search = useDebouncedValue(searchInput.trim(), 300);
   const [logsTarget, setLogsTarget] = useState(null);
 
   const queryParams = {
@@ -128,7 +129,6 @@ export default function UserActivity() {
 
   function doSearch(e) {
     e.preventDefault();
-    setSearch(searchInput.trim());
     setPage(1);
   }
 
@@ -199,9 +199,9 @@ export default function UserActivity() {
               <Search size={12} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-500" />
               <input
                 value={searchInput}
-                onChange={(e) => setSearchInput(e.target.value)}
-                placeholder="Telegram ID..."
-                className="dev-input pl-7 pr-3 py-1 text-xs font-mono w-40"
+                onChange={(e) => { setSearchInput(e.target.value); setPage(1); }}
+                placeholder="Mã đơn, Telegram ID, @user..."
+                className="dev-input pl-7 pr-3 py-1 text-xs font-mono w-48"
               />
             </div>
             <button
@@ -210,10 +210,10 @@ export default function UserActivity() {
             >
               TÌM
             </button>
-            {search && (
+            {searchInput && (
               <button
                 type="button"
-                onClick={() => { setSearch(""); setSearchInput(""); setPage(1); }}
+                onClick={() => { setSearchInput(""); setPage(1); }}
                 className="text-[11px] font-mono text-slate-500 hover:text-rose-400 transition-colors cursor-pointer"
               >
                 ✕ XÓA

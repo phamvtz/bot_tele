@@ -1,11 +1,12 @@
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { Building2, RefreshCw } from "lucide-react";
+import { Building2, RefreshCw, Search } from "lucide-react";
 import { api } from "../api/endpoints";
 import EmptyState from "../components/EmptyState";
 import Pagination from "../components/Pagination";
 import Badge from "../components/Badge";
 import { formatCurrency, formatDate } from "../utils/format";
+import { useDebouncedValue } from "../utils/useDebouncedValue";
 
 const FILTERS = [
   ["TẤT CẢ", ""],
@@ -17,12 +18,19 @@ const FILTERS = [
 
 export default function ResellerOrders() {
   const [status, setStatus] = useState("");
+  const [searchInput, setSearchInput] = useState("");
+  const debouncedSearch = useDebouncedValue(searchInput.trim(), 300);
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(20);
 
   const { data, isLoading, refetch, isFetching } = useQuery({
-    queryKey: ["reseller-orders", status, page, pageSize],
-    queryFn: () => api.resellerOrders({ status, page, limit: pageSize }),
+    queryKey: ["reseller-orders", status, debouncedSearch, page, pageSize],
+    queryFn: () => api.resellerOrders({
+      status,
+      page,
+      limit: pageSize,
+      ...(debouncedSearch ? { search: debouncedSearch } : {}),
+    }),
   });
 
   const orders = data?.orders || [];
@@ -61,21 +69,32 @@ export default function ResellerOrders() {
 
       {/* Main Bento Card */}
       <div className="bento-card p-4 space-y-4">
-        {/* Filters */}
-        <div className="flex items-center gap-1.5 flex-wrap">
-          {FILTERS.map(([label, val]) => (
-            <button
-              key={val}
-              onClick={() => { setStatus(val); setPage(1); }}
-              className={`text-[11px] font-mono px-2.5 py-1 rounded-md border transition-all cursor-pointer ${
-                status === val
-                  ? "bg-indigo-500/15 text-indigo-300 border-indigo-500/30"
-                  : "bg-slate-900/60 text-slate-400 border-slate-800 hover:text-slate-200 hover:bg-slate-800"
-              }`}
-            >
-              {label}
-            </button>
-          ))}
+        {/* Filters + Search */}
+        <div className="flex items-center justify-between gap-2 flex-wrap">
+          <div className="flex items-center gap-1.5 flex-wrap">
+            {FILTERS.map(([label, val]) => (
+              <button
+                key={val}
+                onClick={() => { setStatus(val); setPage(1); }}
+                className={`text-[11px] font-mono px-2.5 py-1 rounded-md border transition-all cursor-pointer ${
+                  status === val
+                    ? "bg-indigo-500/15 text-indigo-300 border-indigo-500/30"
+                    : "bg-slate-900/60 text-slate-400 border-slate-800 hover:text-slate-200 hover:bg-slate-800"
+                }`}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+          <div className="relative">
+            <Search size={12} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-500" />
+            <input
+              value={searchInput}
+              onChange={(e) => { setSearchInput(e.target.value); setPage(1); }}
+              placeholder="Tìm mã đơn, Telegram ID..."
+              className="dev-input pl-7 pr-3 py-1 text-xs font-mono w-52"
+            />
+          </div>
         </div>
 
         {/* Content Table */}

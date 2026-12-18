@@ -19,6 +19,12 @@ export function normalizeOrderCodeQuery(raw) {
     if (!withoutHash) return "";
     const wrapped = withoutHash.match(/^(?:SHOP|ORD|ORDER|DH)[-_]?([a-z0-9-]{4,36})(?:_(?:DELIVERY|PARTIAL))?(?:\.txt)?$/i);
     if (wrapped) return wrapped[1];
+    if (/\s/.test(withoutHash)) {
+        const embeddedPrefixed = unquoted.match(/(?:#|(?:SHOP|ORD|ORDER|DH)[-_]?)([a-f0-9]{8,24})\b/i);
+        if (embeddedPrefixed) return embeddedPrefixed[1];
+        const embeddedHex = withoutHash.match(/\b([a-f0-9]{24}|[a-f0-9]{8})\b/i);
+        if (embeddedHex) return embeddedHex[1];
+    }
     return withoutHash;
 }
 

@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { createPortal } from "react-dom";
+import { useSearchParams } from "react-router-dom";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { ShoppingCart, X, Eye, DownloadCloud, Search, ChevronUp, ChevronDown, KeyRound, Copy, Check } from "lucide-react";
 import { api } from "../api/endpoints";
@@ -8,6 +9,7 @@ import Pagination from "../components/Pagination";
 import Badge from "../components/Badge";
 import EmptyState from "../components/EmptyState";
 import { formatCurrency, formatDate, formatOrderCode, fmtTokens } from "../utils/format";
+import { useDebouncedValue } from "../utils/useDebouncedValue";
 
 const SERVER_FAMILY_STYLE = {
   Claude: "bg-amber-500/15 text-amber-300 border-amber-500/30",
@@ -68,8 +70,11 @@ export default function Orders() {
     queryFn: () => api.order(detailId),
     enabled: !!detailId,
   });
-  const [search, setSearch] = useState("");
-  const [searchInput, setSearchInput] = useState("");
+  const [searchParams] = useSearchParams();
+  const initialQuerySearch = (searchParams.get("search") || "").trim();
+  const [searchInput, setSearchInput] = useState(initialQuerySearch);
+  const debouncedSearchInput = useDebouncedValue(searchInput.trim(), 300);
+  const search = debouncedSearchInput;
   const [profileId, setProfileId] = useState("");
   const [copiedKey, setCopiedKey] = useState(false);
   const [sortCol, setSortCol] = useState("createdAt");
@@ -160,7 +165,6 @@ export default function Orders() {
 
   function doSearch(e) {
     e.preventDefault();
-    setSearch(searchInput.trim());
     setPage(1);
   }
 
@@ -261,9 +265,9 @@ export default function Orders() {
               <Search size={12} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-500" />
               <input
                 value={searchInput}
-                onChange={(e) => setSearchInput(e.target.value)}
-                placeholder="Tìm mã đơn, tên, user..."
-                className="dev-input pl-7 pr-3 py-1 text-xs w-52 font-mono"
+                onChange={(e) => { setSearchInput(e.target.value); setPage(1); }}
+                placeholder="Tìm mã đơn (#8 ký tự), CDK, tên, user..."
+                className="dev-input pl-7 pr-3 py-1 text-xs w-60 font-mono"
               />
             </div>
             <button
@@ -272,10 +276,10 @@ export default function Orders() {
             >
               TÌM
             </button>
-              {search && (
+              {searchInput && (
                 <button
                   type="button"
-                  onClick={() => { setSearch(""); setSearchInput(""); setPage(1); }}
+                  onClick={() => { setSearchInput(""); setPage(1); }}
                   className="text-xs text-slate-500 hover:text-slate-300 font-mono ml-1"
                 >
                   ✕
@@ -290,7 +294,20 @@ export default function Orders() {
             ĐANG TẢI DỮ LIỆU ĐƠN HÀNG...
           </div>
         ) : orders.length === 0 ? (
-          <EmptyState icon={ShoppingCart} message="Chưa có đơn hàng nào khớp với điều kiện lọc" />
+          <div className="space-y-3 py-6">
+            <EmptyState icon={ShoppingCart} message="Chưa có đơn hàng nào khớp với điều kiện lọc" />
+            {search && (tab || profileId || startDate || endDate) && (
+              <div className="text-center">
+                <button
+                  type="button"
+                  onClick={() => { setTab(""); setProfileId(""); setStartDate(""); setEndDate(""); setPage(1); }}
+                  className="px-3 py-1.5 rounded-lg bg-indigo-500/15 hover:bg-indigo-500/25 text-indigo-300 border border-indigo-500/30 text-xs font-mono transition-colors cursor-pointer"
+                >
+                  ↻ Bỏ bộ lọc trạng thái / ngày để tìm "{search}" trên toàn bộ đơn hàng
+                </button>
+              </div>
+            )}
+          </div>
         ) : (
           <>
             <div className="overflow-x-auto rounded-lg border border-slate-800/80">

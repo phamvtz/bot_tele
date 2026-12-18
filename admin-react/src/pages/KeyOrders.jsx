@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { useNavigate } from "react-router-dom";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { ShoppingCart, DollarSign, Wallet, CheckCircle2, Search, RefreshCw, Eye, Copy, Check, AlertTriangle, KeyRound, DownloadCloud, RotateCcw, X } from "lucide-react";
 import { api } from "../api/endpoints";
@@ -9,6 +10,7 @@ import EmptyState from "../components/EmptyState";
 import StatsCard from "../components/StatsCard";
 import Modal from "../components/Modal";
 import { formatCurrency, formatDate, fmtTokens } from "../utils/format";
+import { useDebouncedValue } from "../utils/useDebouncedValue";
 
 const STATUS_TABS = [
   { value: "", label: "Tất cả" },
@@ -30,8 +32,9 @@ export default function KeyOrders() {
   const [profileId, setProfileId] = useState("");
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(20);
+  const navigate = useNavigate();
   const [searchInput, setSearchInput] = useState("");
-  const [search, setSearch] = useState("");
+  const search = useDebouncedValue(searchInput.trim(), 300);
   const [startDate, setStartDate] = useState("");
   const [endDate, setEndDate] = useState("");
   const [detailOrder, setDetailOrder] = useState(null);
@@ -80,7 +83,6 @@ export default function KeyOrders() {
 
   function applySearch(e) {
     e?.preventDefault();
-    setSearch(searchInput.trim());
     setPage(1);
   }
 
@@ -244,10 +246,10 @@ export default function KeyOrders() {
             >
               Tìm
             </button>
-            {search && (
+            {searchInput && (
               <button
                 type="button"
-                onClick={() => { setSearchInput(""); setSearch(""); setPage(1); }}
+                onClick={() => { setSearchInput(""); setPage(1); }}
                 className="p-2 text-gray-400 hover:text-white glass rounded-lg"
                 title="Xoá tìm kiếm"
               >
@@ -327,11 +329,33 @@ export default function KeyOrders() {
             Đang tải danh sách đơn hàng key...
           </div>
         ) : orders.length === 0 ? (
-          <EmptyState
-            title="Không tìm thấy đơn hàng key nào"
-            description={search || tab || kind ? "Thử thay đổi bộ lọc hoặc từ khoá tìm kiếm." : "Chưa có đơn hàng key nào trong hệ thống."}
-            icon={ShoppingCart}
-          />
+          <div className="py-6 space-y-3">
+            <EmptyState
+              title="Không tìm thấy đơn hàng key nào"
+              description={search || tab || kind ? "Trang này chỉ liệt kê đơn mua / gia hạn API Key (sk-*)." : "Chưa có đơn hàng key nào trong hệ thống."}
+              icon={ShoppingCart}
+            />
+            {search && (
+              <div className="flex items-center justify-center gap-2 flex-wrap pb-4">
+                {(tab || kind || profileId || startDate || endDate) && (
+                  <button
+                    type="button"
+                    onClick={() => { setTab(""); setKind(""); setProfileId(""); setStartDate(""); setEndDate(""); setPage(1); }}
+                    className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 text-xs font-mono transition-colors cursor-pointer"
+                  >
+                    ↻ Xóa bộ lọc trang này
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => navigate(`/orders?search=${encodeURIComponent(search)}`)}
+                  className="px-3 py-1.5 rounded-lg bg-indigo-500/20 hover:bg-indigo-500/30 text-indigo-300 border border-indigo-500/40 text-xs font-mono transition-colors cursor-pointer"
+                >
+                  🔎 Tìm "{search}" bên trang Đơn hàng thường (Sản phẩm / CDK) →
+                </button>
+              </div>
+            )}
+          </div>
         ) : (
           <div className="overflow-x-auto">
             <table className="w-full text-left border-collapse text-xs">
