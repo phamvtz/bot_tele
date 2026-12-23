@@ -675,16 +675,23 @@ export async function buildUserDetailedLogs(prismaClient, userIdentifier, option
                 : tx.status === "SUCCESS"
                     ? "SUCCESS"
                     : "INFO";
+        const isApplied = tx.status === "SUCCESS";
+        const amountLabel = isApplied
+            ? `${signedAmt >= 0 ? "+" : ""}${formatVnd(signedAmt)}`
+            : `${formatVnd(Math.abs(signedAmt))} — chưa cộng`;
+        const balanceSummary = (tx.balanceBefore != null && tx.balanceAfter != null)
+            ? (isApplied
+                ? `Số dư: ${formatVnd(tx.balanceBefore)} → ${formatVnd(tx.balanceAfter)}`
+                : `Số dư giữ nguyên: ${formatVnd(tx.balanceBefore)} (dự kiến: ${formatVnd(tx.balanceAfter)} — chưa cộng)`)
+            : null;
         allEvents.push({
             id: `wallet:${tx.id}`,
             category: "wallet",
             eventType: `WALLET_${tx.type}`,
             level,
-            title: `${WALLET_TX_LABELS[tx.type] || `Giao dịch ví (${tx.type})`} (${signedAmt >= 0 ? "+" : ""}${formatVnd(signedAmt)})`,
+            title: `${WALLET_TX_LABELS[tx.type] || `Giao dịch ví (${tx.type})`} (${amountLabel})`,
             summary: [
-                tx.balanceBefore != null && tx.balanceAfter != null
-                    ? `Số dư: ${formatVnd(tx.balanceBefore)} → ${formatVnd(tx.balanceAfter)}`
-                    : null,
+                balanceSummary,
                 tx.status ? `Trạng thái: ${tx.status}` : null,
                 tx.paymentRef ? `Ref: ${tx.paymentRef}` : null,
                 tx.description ? truncateClean(tx.description, 100) : null,
@@ -697,6 +704,7 @@ export async function buildUserDetailedLogs(prismaClient, userIdentifier, option
                 type: tx.type,
                 status: tx.status,
                 amount: signedAmt,
+                balanceApplied: isApplied,
                 balanceBefore: tx.balanceBefore,
                 balanceAfter: tx.balanceAfter,
                 description: tx.description,

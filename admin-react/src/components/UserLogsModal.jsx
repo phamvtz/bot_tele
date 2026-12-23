@@ -633,18 +633,23 @@ export default function UserLogsModal({ userIdentifier, initialUser = null, onCl
                           )}
                         </div>
 
-                        {ev.amount != null && Number(ev.amount) !== 0 && (
-                          <div className="flex-shrink-0 text-right font-mono">
-                            <span className={`text-xs font-bold ${
-                              ev.category === "wallet"
-                                ? Number(ev.amount) >= 0 ? "text-emerald-400" : "text-rose-400"
-                                : "text-slate-100"
-                            }`}>
-                              {ev.category === "wallet" && Number(ev.amount) > 0 ? "+" : ""}
-                              {formatCurrency(ev.amount)}
-                            </span>
-                          </div>
-                        )}
+                        {ev.amount != null && Number(ev.amount) !== 0 && (() => {
+                          const unappliedWallet = ev.category === "wallet" && ev.details?.status && ev.details.status !== "SUCCESS";
+                          return (
+                            <div className="flex-shrink-0 text-right font-mono">
+                              <span className={`text-xs font-bold ${
+                                unappliedWallet
+                                  ? "text-slate-500 line-through"
+                                  : ev.category === "wallet"
+                                    ? Number(ev.amount) >= 0 ? "text-emerald-400" : "text-rose-400"
+                                    : "text-slate-100"
+                              }`}>
+                                {!unappliedWallet && ev.category === "wallet" && Number(ev.amount) > 0 ? "+" : ""}
+                                {formatCurrency(ev.amount)}
+                              </span>
+                            </div>
+                          );
+                        })()}
                       </div>
                     </div>
                   </div>

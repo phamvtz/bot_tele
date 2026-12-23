@@ -295,6 +295,7 @@ test("man thanh toan Binance Pay khong noi 'quet QR' va goi Pay ID dung ten", as
 
         assert.match(text, /Binance Pay ID/);
         assert.match(text, /Pay → Chuyển tiền/);
+        assert.match(text, new RegExp(`<code>${checkout.amountToken.toFixed(6).replace(".", "\\.")}<\\/code> <b>USDT<\\/b>`));
         // Huong dan chung se bao khach di tim vi/mang khong ton tai.
         assert.ok(!text.includes("Quét QR bên dưới"));
         assert.ok(!text.includes("chọn đúng mạng hiển thị"));

@@ -758,7 +758,7 @@ export function formatCryptoPaymentMessage(checkout, { lang = "vi" } = {}) {
     return `💵 <b>${l.payTitle} ${escapeHtml(checkout.networkLabel)}</b>\n`
         + `─────────────────────\n`
         + productLine
-        + `💵 ${l.sendExact}: <b>${checkout.amountToken.toFixed(6)} USDT</b>\n`
+        + `💵 ${l.sendExact}: <code>${checkout.amountToken.toFixed(6)}</code> <b>USDT</b>\n`
         + `💱 ${cryptoRateLabel(lang)}: <b>1 USDT = ${Number(checkout.usdVndRate).toLocaleString("vi-VN")}đ</b>\n`
         + `🌐 ${l.network}: <b>${escapeHtml(checkout.chainName)} (${checkout.networkLabel})</b>\n`
         + `📥 ${guide.addressLabel}: <code>${escapeHtml(checkout.address)}</code>\n\n`
@@ -779,7 +779,7 @@ export function formatCryptoDepositMessage(checkout, { lang = "vi" } = {}) {
         + `💵 ${l.depositAmount}: <b>${depositUsd} USDT</b>\n`
         + `💱 ${cryptoRateLabel(lang)}: <b>1 USDT = ${Number(checkout.usdVndRate).toLocaleString("vi-VN")}đ</b>\n`
         + `💰 ${l.walletCredit}: <b>${Number(checkout.amountVnd).toLocaleString("vi-VN")}đ</b>\n`
-        + `✅ ${l.sendExact}: <b>${checkout.amountToken.toFixed(6)} USDT</b>\n`
+        + `✅ ${l.sendExact}: <code>${checkout.amountToken.toFixed(6)}</code> <b>USDT</b>\n`
         + `🌐 ${l.network}: <b>${escapeHtml(checkout.chainName)} (${checkout.networkLabel})</b>\n`
         + `📥 ${guide.addressLabel}: <code>${escapeHtml(checkout.address)}</code>\n\n`
         + `📌 <b>${l.howTo}</b>\n`

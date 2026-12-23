@@ -233,3 +233,42 @@ test("buildUserDetailedLogs aggregates 360° timeline across all 9 sources, filt
     assert.equal(searchRes.total, 1);
     assert.equal(searchRes.events[0].category, "giftcode");
 });
+
+test("buildUserDetailedLogs clearly marks EXPIRED deposits as unapplied instead of showing credited balance transition", async () => {
+    const mockPrisma = {
+        user: {
+            findUnique: async () => ({
+                id: "u1",
+                telegramId: "8995505965",
+                username: "ndidikenneth",
+                firstName: "Ndidi",
+                createdAt: new Date("2026-09-27T01:41:24Z"),
+            }),
+        },
+        wallet: {
+            findUnique: async () => ({ id: "w1", odelegramId: "8995505965", balance: 6823 }),
+        },
+        walletTransaction: {
+            findMany: async () => ([
+                {
+                    id: "tx_exp_1",
+                    walletId: "w1",
+                    type: "DEPOSIT",
+                    status: "EXPIRED",
+                    amount: 312492,
+                    balanceBefore: 6823,
+                    balanceAfter: 319315,
+                    description: "Nạp 12.000000 USDT BEP20 (~312.492đ)",
+                    createdAt: new Date("2026-12-23T09:23:47Z"),
+                },
+            ]),
+        },
+    };
+
+    const res = await buildUserDetailedLogs(mockPrisma, "8995505965", { category: "wallet", includePm2: false });
+    assert.equal(res.total, 1);
+    assert.equal(res.events[0].details.balanceApplied, false);
+    assert.match(res.events[0].title, /chưa cộng/);
+    assert.match(res.events[0].summary, /Số dư giữ nguyên: 6\.823đ/);
+    assert.doesNotMatch(res.events[0].summary, /6\.823đ → 319\.315đ/);
+});
