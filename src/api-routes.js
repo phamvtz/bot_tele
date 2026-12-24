@@ -1295,7 +1295,7 @@ router.post("/products/bulk", async (req, res) => {
                     customHeaders: prov.customHeaders || "",
                 });
 
-                const upstreamCost = Number(up.price_vnd ?? up.price ?? up.Price ?? up.cost ?? up.amount ?? 0);
+                const upstreamCost = Number(up.price_vnd ?? up.priceCtvVnd ?? up.priceBotVnd ?? up.price ?? up.Price ?? up.cost ?? up.amount ?? 0);
                 const data = { payload: nextPayload };
 
                 if (syncName) {

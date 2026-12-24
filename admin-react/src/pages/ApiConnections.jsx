@@ -17,7 +17,7 @@ function pick(obj, candidates) {
 }
 function guessId(p)    { return String(pick(p, ["id","ID","productId","service_id","code","product","slug"]) || ""); }
 function guessName(p)  { return String(pick(p, ["name","title","Name","product_name","service_name","label","description"]) || ""); }
-function guessPrice(p) { return Number(pick(p, ["price_vnd","price","Price","cost","amount","original_price","sell_price"]) || 0); }
+function guessPrice(p) { return Number(pick(p, ["price_vnd","priceCtvVnd","priceBotVnd","price","Price","cost","amount","original_price","sell_price"]) || 0); }
 function guessStock(p) { const v = pick(p, ["available_quantity","available_stock","stock","quantity","available","qty","inStock","in_stock"]); return v !== "" ? v : undefined; }
 function guessDesc(p)  { return String(pick(p, ["description","desc","detail","content","note","info","remark","product_description","short_description"]) || ""); }
 
@@ -214,9 +214,18 @@ export default function ApiConnections() {
 
   function handleFormatChange(e) {
     const nextFmt = e.target.value;
-    const isDefaultList = (v) => !v || v === "/products" || v === "/api/v1/products" || v === "/api/v1/shop/products" || v === "/api/v1/telehub/products";
-    const isDefaultBuy = (v) => !v || v === "/orders" || v === "/api/v1/orders" || v === "/api/v1/shop/buy" || v === "/api/v1/telehub/buy";
+    const isDefaultList = (v) => !v || v === "/products" || v === "/api/v1/products" || v === "/api/v1/shop/products" || v === "/api/v1/telehub/products" || v === "/v1/buyer/products";
+    const isDefaultBuy = (v) => !v || v === "/orders" || v === "/api/v1/orders" || v === "/api/v1/shop/buy" || v === "/api/v1/telehub/buy" || v === "/v1/buyer/orders";
     setForm((prev) => {
+      if (nextFmt === "tfymmo") {
+        return {
+          ...prev,
+          apiFormat: nextFmt,
+          authMode: "x-api-key",
+          listEndpoint: isDefaultList(prev.listEndpoint) ? "/v1/buyer/products" : prev.listEndpoint,
+          purchaseEndpoint: isDefaultBuy(prev.purchaseEndpoint) ? "/v1/buyer/orders" : prev.purchaseEndpoint,
+        };
+      }
       if (nextFmt === "bunnies") {
         return {
           ...prev,
@@ -669,7 +678,11 @@ export default function ApiConnections() {
               <option value="mrdev">Gemini Shop / mrdev API v1 (/api/v1/shop/products & /api/v1/shop/buy)</option>
               <option value="telehub">QwanHai / Telehub API v1 (/api/v1/telehub/products & /api/v1/telehub/buy)</option>
               <option value="bunnies">Bunnies Shop Worker API v1 (/api/v1/products & /api/v1/orders — category_id)</option>
+              <option value="tfymmo">TFYMMO Buyer API v1 (/v1/buyer/products & /v1/buyer/orders)</option>
             </select>
+            {form.apiFormat === "tfymmo" && (
+              <p className="text-[11px] text-cyan-400 mt-1">Tự gửi header <code>X-Api-Key</code>, body <code>{"{ productId, qty, requestId, currency }"}</code>, đọc ví <code>/v1/buyer/wallet</code> và trích <code>order.deliveredKey</code>.</p>
+            )}
             {form.apiFormat === "bunnies" && (
               <p className="text-[11px] text-cyan-400 mt-1">Tự gửi <code>Authorization: Bearer</code> + <code>Idempotency-Key</code>, body <code>{"{ category_id, quantity, currency }"}</code> và đọc tồn kho <code>available_stock</code>.</p>
             )}

@@ -612,3 +612,92 @@ test("Bunnies Shop Worker API v1 (bunnies): detect format, available_stock, cate
     assert.equal(usdtReq.headers["Idempotency-Key"], "viesop:ord_bunnies_01:r1");
     assert.deepEqual(usdtReq.body, { category_id: 2, quantity: 1, currency: "USDT" });
 });
+
+test("tfymmo Buyer API v1: parse config, stock, wallet, purchase request, delivery key, and nested 409 error codes", () => {
+    const cfg = parseApiCallConfig({
+        baseUrl: "https://api.tfymmo.com",
+        listEndpoint: "/v1/buyer/products",
+        purchaseEndpoint: "/v1/buyer/orders",
+        apiKey: "mktv_test_key_123",
+        authMode: "x-api-key",
+        providerProductId: "hke-18",
+        currency: "VND",
+    });
+    assert.equal(cfg.apiFormat, "tfymmo");
+    assert.equal(cfg.idField, "id");
+    assert.equal(cfg.stockField, "stock");
+    assert.equal(cfg.balanceEndpoint, "/v1/buyer/wallet");
+
+    const item = {
+        id: "hke-18",
+        name: "Gmail Việt có 2FA ngâm 2-6 tháng",
+        priceBotVnd: "25000",
+        priceCtvVnd: "",
+        priceUsdtCents: "92",
+        stock: 26,
+        visible: true,
+    };
+    assert.equal(extractProviderStockCount(item, { stockField: cfg.stockField }), 26);
+    assert.equal(extractProviderStockCount({ ...item, visible: false }, { stockField: cfg.stockField }), 0);
+    assert.deepEqual(
+        extractProviderUnitCost(item, { apiFormat: "tfymmo" }),
+        { unitCost: 25000, unit: "VND", unitCostUsdt: 0.92 },
+    );
+    assert.deepEqual(
+        extractProviderUnitCost({ ...item, priceCtvVnd: "22000" }, { apiFormat: "tfymmo" }),
+        { unitCost: 22000, unit: "VND", unitCostUsdt: 0.92 },
+    );
+
+    const bal = extractProviderBalance({ shop: "hoangke07", vndMinor: "150000", usdtMicro: "2500000" }, { apiFormat: "tfymmo" });
+    assert.equal(bal?.balance, 150000);
+    assert.equal(bal?.balanceUsdt, 2.5);
+    assert.equal(bal?.unit, "VND");
+    assert.equal(bal?.accountLabel, "hoangke07");
+
+    assert.deepEqual(resolveProviderPurchaseCurrencies({ config: cfg, foundProduct: item }), ["VND", "USDT"]);
+
+    const buyReq = buildProviderPurchaseRequest({
+        config: cfg,
+        order: { id: "6b2bc0001bed7e566ce59999", quantity: 2 },
+        foundProduct: item,
+        attempt: 0,
+        currencyOverride: "VND",
+    });
+    assert.equal(buyReq.url, "https://api.tfymmo.com/v1/buyer/orders");
+    assert.equal(buyReq.headers["X-Api-Key"], "mktv_test_key_123");
+    assert.deepEqual(buyReq.body, {
+        productId: "hke-18",
+        qty: 2,
+        requestId: "viesop:6b2bc0001bed7e566ce59999",
+        currency: "VND",
+        allowPreorder: false,
+    });
+
+    const delivered = extractApiDeliveryContent({
+        order: { maDon: "ORD86PXHTY2", fulfillStatus: "delivered", deliveredKey: "acc1@gmail.com|pw|2fa" },
+        wallet: { vndMinor: "100000", usdtMicro: "0" },
+    });
+    assert.equal(delivered, "acc1@gmail.com|pw|2fa");
+
+    assert.throws(
+        () => extractApiDeliveryContent({ order: { maDon: "ORD1", fulfillStatus: "awaiting_info", deliveredKey: "" } }),
+        /not delivered yet/,
+    );
+
+    const shortErr = new Error("HTTP 409");
+    shortErr.httpStatus = 409;
+    shortErr.responseJson = { error: { code: "insufficient_vnd", message: "Not enough in the wallet you named." } };
+    assert.equal(isDefinitiveApiCallRejection(shortErr), true);
+    assert.equal(isApiCallInsufficientBalanceError(shortErr), true);
+
+    const oosErr = new Error("HTTP 409");
+    oosErr.httpStatus = 409;
+    oosErr.responseJson = { error: { code: "out_of_stock", message: "That product is out of stock." } };
+    assert.equal(isDefinitiveApiCallRejection(oosErr), true);
+    assert.equal(isApiCallInsufficientBalanceError(oosErr), false);
+
+    const dupErr = new Error("HTTP 409");
+    dupErr.httpStatus = 409;
+    dupErr.responseJson = { error: { code: "idempotency_conflict", message: "Different body" } };
+    assert.equal(isDefinitiveApiCallRejection(dupErr), false);
+});

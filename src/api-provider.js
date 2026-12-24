@@ -10,6 +10,8 @@ const INSUFFICIENT_BALANCE_ERROR_CODES = new Set([
     "INSUFFICIENT_DONATE_CREDITS",
     "INSUFFICIENT_CREDITS",
     "INSUFFICIENT_FUNDS",
+    "INSUFFICIENT_VND",
+    "INSUFFICIENT_USDT",
     "LOW_BALANCE",
     "NOT_ENOUGH_BALANCE",
     "NOT_ENOUGH_CREDITS",
@@ -29,6 +31,10 @@ const SAFE_409_ERROR_CODES = new Set([
     "OUT_OF_STOCK",
     "INSUFFICIENT_STOCK",
     "PRODUCT_NOT_FOUND",
+    "UNKNOWN_PRODUCT",
+    "UNPRICED",
+    "PREORDER_LIMIT",
+    "BLOCKED",
     "PRODUCT_INACTIVE",
     "PRODUCT_DISABLED",
     "INVALID_QUANTITY",
@@ -118,6 +124,10 @@ export function detectProviderApiFormat({ apiFormat = "", purchaseEndpoint = "",
     if (explicit === "bunnies") return "bunnies";
     if (/bunnies-shop-bot\.workers\.dev/i.test(base)) return "bunnies";
 
+    if (explicit === "tfymmo") return "tfymmo";
+    if (/api\.tfymmo\.com/i.test(base) || /\/v1\/buyer\/orders\b/i.test(purchase)) return "tfymmo";
+    if (/\/v1\/buyer\/products\b/i.test(list) && /\/orders\b/i.test(purchase)) return "tfymmo";
+
     if (explicit === "telehub") return "telehub";
     if (/\/api\/v1\/telehub\/buy\b/i.test(purchase)) return "telehub";
     if (/\/api\/v1\/telehub\/products\b/i.test(list) && /\/buy\b/i.test(purchase)) return "telehub";
@@ -195,7 +205,7 @@ export function parseApiCallConfig(productOrConfig) {
     const idField = explicitIdField || (
         apiFormat === "mrdev"
             ? "product"
-            : apiFormat === "telehub" || apiFormat === "bunnies"
+            : apiFormat === "telehub" || apiFormat === "bunnies" || apiFormat === "tfymmo"
                 ? "id"
                 : ""
     );
@@ -203,7 +213,7 @@ export function parseApiCallConfig(productOrConfig) {
     const stockField = explicitStockField || (
         apiFormat === "bunnies"
             ? "available_stock"
-            : apiFormat === "teleshop" || apiFormat === "telehub"
+            : apiFormat === "teleshop" || apiFormat === "telehub" || apiFormat === "tfymmo"
                 ? "stock"
                 : apiFormat === "mrdev"
                     ? "available_quantity"
@@ -213,13 +223,15 @@ export function parseApiCallConfig(productOrConfig) {
     const balanceEndpoint = explicitBalanceEndpoint || (
         apiFormat === "bunnies"
             ? "/api/v1/profile"
-            : apiFormat === "teleshop"
-                ? "/api/v1/balance"
-                : apiFormat === "mrdev"
-                    ? "/api/v1/me"
-                    : apiFormat === "telehub"
-                        ? "/api/v1/telehub/user"
-                        : ""
+            : apiFormat === "tfymmo"
+                ? "/v1/buyer/wallet"
+                : apiFormat === "teleshop"
+                    ? "/api/v1/balance"
+                    : apiFormat === "mrdev"
+                        ? "/api/v1/me"
+                        : apiFormat === "telehub"
+                            ? "/api/v1/telehub/user"
+                            : ""
     );
 
     return {
@@ -258,6 +270,7 @@ function parseStockValue(sv) {
 export function extractProviderStockCount(found, { stockField = "" } = {}) {
     if (!found || typeof found !== "object") return null;
     if (found.active === 0 || found.active === false) return 0;
+    if (found.visible === false || found.visible === 0) return 0;
     if (found.in_stock === false || found.in_stock === 0) return 0;
 
     const key = String(stockField || "").trim();
@@ -278,7 +291,7 @@ export function extractProviderStockCount(found, { stockField = "" } = {}) {
  */
 export function evaluateProviderStock(found, { quantity = 1, stockField = "" } = {}) {
     if (!found || typeof found !== "object") return { outOfStock: false };
-    if (found.active === 0 || found.active === false) {
+    if (found.active === 0 || found.active === false || found.visible === false || found.visible === 0) {
         return { outOfStock: true, reason: "inactive" };
     }
     if (found.in_stock === false || found.in_stock === 0) {
@@ -334,7 +347,7 @@ function hasHeaderCaseInsensitive(headers, name) {
  */
 export function resolveProviderPurchaseCurrencies({ config = {}, foundProduct = null } = {}) {
     const format = detectProviderApiFormat(config);
-    if (format !== "bunnies" && format !== "telehub") {
+    if (format !== "bunnies" && format !== "telehub" && format !== "tfymmo") {
         return [undefined];
     }
 
@@ -344,6 +357,15 @@ export function resolveProviderPurchaseCurrencies({ config = {}, foundProduct = 
         return [preferred];
     }
     const alternate = preferred === "VND" ? "USDT" : "VND";
+
+    if (format === "tfymmo" && foundProduct && typeof foundProduct === "object") {
+        const hasVnd = Number(foundProduct.priceCtvVnd || foundProduct.priceBotVnd || foundProduct.price_vnd || foundProduct.price) > 0;
+        const hasUsdt = Number(foundProduct.priceUsdtCents || foundProduct.price_usdt) > 0;
+        if (hasVnd || hasUsdt) {
+            const ordered = [preferred, alternate].filter((c) => (c === "USDT" ? hasUsdt : hasVnd));
+            if (ordered.length > 0) return ordered;
+        }
+    }
 
     if (Array.isArray(foundProduct?.available_currencies) && foundProduct.available_currencies.length > 0) {
         const allowed = new Set(
@@ -386,6 +408,30 @@ export function buildProviderPurchaseRequest({
     const format = detectProviderApiFormat(config);
     const quantity = Math.max(1, Math.floor(Number(order?.quantity) || 1));
     const effectiveAttempt = attempt !== null && attempt !== undefined ? attempt : (order?.apiCallAttempt ?? 0);
+
+    if (format === "tfymmo") {
+        const productId = String(
+            config.providerProductId || foundProduct?.id || config.providerProductCode || "",
+        ).trim();
+        if (!productId) {
+            throw new Error("Thiếu productId để gọi tfymmo Buyer API");
+        }
+        const rawCurrency = String(currencyOverride || config.currency || "VND").trim().toUpperCase();
+        const currency = rawCurrency === "USDT" || rawCurrency === "USD" ? "USDT" : "VND";
+        const requestId = buildTeleShopIdempotencyKey(order?.id || orderCode, effectiveAttempt).slice(0, 80);
+        return {
+            format,
+            url,
+            headers,
+            body: {
+                productId,
+                qty: quantity,
+                requestId,
+                currency,
+                allowPreorder: false,
+            },
+        };
+    }
 
     if (format === "bunnies") {
         if (!hasHeaderCaseInsensitive(headers, "idempotency-key")) {
@@ -497,6 +543,22 @@ function formatDeliveryValue(value) {
     return str.trim() ? str : null;
 }
 
+function extractProviderErrorCode(json) {
+    if (!json || typeof json !== "object") return "";
+    if (json.error && typeof json.error === "object") {
+        return String(json.error.code || "").trim().toUpperCase();
+    }
+    return String(json.error || json.code || "").trim().toUpperCase();
+}
+
+function extractProviderErrorMessage(json) {
+    if (!json || typeof json !== "object") return "";
+    if (json.error && typeof json.error === "object") {
+        return String(json.error.message || json.error.code || "").trim();
+    }
+    return String(json.message || json.error || "").trim();
+}
+
 /**
  * Trích nội dung bàn giao sạch từ JSON response của provider (tự tách mảng bằng `\n` và chặn response lỗi).
  */
@@ -515,13 +577,27 @@ export function extractApiDeliveryContent(data) {
         || data.ok === false
         || FAILURE_STATUSES.has(statusLower);
     if (isExplicitFailure) {
-        const err = new Error(String(data.message || data.error || "Provider rejected purchase"));
+        const err = new Error(extractProviderErrorMessage(data) || "Provider rejected purchase");
         err.providerRejected = true;
         err.responseJson = data;
         throw err;
     }
 
-    const candidateKeys = ["content", "accounts", "delivered_items", "delivered_content", "items", "lines", "cdks", "cdk", "links", "link", "api_keys", "keys", "key", "account", "product_data", "credentials", "codes", "serial"];
+    // tfymmo Buyer API response: { order: { maDon, fulfillStatus, deliveredKey }, wallet: { ... } }
+    if (data.order && typeof data.order === "object" && ("deliveredKey" in data.order || "fulfillStatus" in data.order)) {
+        const fulfill = String(data.order.fulfillStatus || "").trim().toLowerCase();
+        const keyText = typeof data.order.deliveredKey === "string" ? data.order.deliveredKey.trim() : "";
+        if (fulfill === "refunded" || fulfill === "cancelled" || fulfill === "canceled" || fulfill === "failed") {
+            const err = new Error(`Provider order ${data.order.maDon || ""} ended with status: ${fulfill}`.trim());
+            err.providerRejected = true;
+            err.responseJson = data;
+            throw err;
+        }
+        if (keyText) return keyText;
+        throw new Error(`Provider order ${data.order.maDon || ""} not delivered yet (${fulfill || "empty_key"})`.trim());
+    }
+
+    const candidateKeys = ["content", "accounts", "deliveredKey", "delivered_key", "delivered_items", "delivered_content", "items", "lines", "cdks", "cdk", "links", "link", "api_keys", "keys", "key", "account", "product_data", "credentials", "codes", "serial"];
     if (!data.error && typeof data.code !== "number") {
         candidateKeys.push("code");
     }
@@ -536,7 +612,7 @@ export function extractApiDeliveryContent(data) {
     }
 
     if (data.error || sawDeliveryKey) {
-        const err = new Error(String(data.message || data.error || "Provider returned empty delivery content"));
+        const err = new Error(extractProviderErrorMessage(data) || "Provider returned empty delivery content");
         if (data.error) {
             err.providerRejected = true;
             err.responseJson = data;
@@ -560,7 +636,7 @@ export function isDefinitiveApiCallRejection(error) {
     if (!error || typeof error !== "object") return false;
     const status = Number(error.httpStatus);
     const json = error.responseJson && typeof error.responseJson === "object" ? error.responseJson : null;
-    const rawCode = String(json?.error || json?.code || "").trim().toUpperCase();
+    const rawCode = extractProviderErrorCode(json);
 
     if (AMBIGUOUS_ERROR_CODES.has(rawCode)) return false;
     if (error.providerRejected === true) return true;
@@ -569,7 +645,9 @@ export function isDefinitiveApiCallRejection(error) {
     if (status === 409 && json) {
         const statusLower = String(json.status || "").toLowerCase();
         const explicitFailure = json.success === false || json.ok === false || FAILURE_STATUSES.has(statusLower);
-        if (explicitFailure && (SAFE_409_ERROR_CODES.has(rawCode) || PROVIDER_BUSY_MSG_RE.test(String(json.message || "")))) {
+        const nestedObjError = Boolean(json.error && typeof json.error === "object" && rawCode);
+        const msg = extractProviderErrorMessage(json);
+        if ((explicitFailure || nestedObjError) && (SAFE_409_ERROR_CODES.has(rawCode) || PROVIDER_BUSY_MSG_RE.test(msg))) {
             return true;
         }
     }
@@ -585,10 +663,10 @@ export function isApiCallInsufficientBalanceError(error) {
     if (Number(error.httpStatus) === 402) return true;
 
     const json = error.responseJson && typeof error.responseJson === "object" ? error.responseJson : null;
-    const rawCode = String(json?.error || json?.code || "").trim().toUpperCase();
+    const rawCode = extractProviderErrorCode(json);
     if (INSUFFICIENT_BALANCE_ERROR_CODES.has(rawCode)) return true;
 
-    const combined = [json?.error, json?.message, error.message, error.responseText]
+    const combined = [rawCode, extractProviderErrorMessage(json), error.message, error.responseText]
         .filter(Boolean)
         .join(" ");
     return INSUFFICIENT_BALANCE_MSG_RE.test(combined);
@@ -604,10 +682,10 @@ export function isApiCallProviderBusyError(error) {
     if (Number(error.httpStatus) === 429) return true;
 
     const json = error.responseJson && typeof error.responseJson === "object" ? error.responseJson : null;
-    const rawCode = String(json?.error || json?.code || "").trim().toUpperCase();
+    const rawCode = extractProviderErrorCode(json);
     if (PROVIDER_BUSY_ERROR_CODES.has(rawCode)) return true;
 
-    const combined = [json?.message, error.message, error.responseText]
+    const combined = [extractProviderErrorMessage(json), error.message, error.responseText]
         .filter(Boolean)
         .join(" ");
     return PROVIDER_BUSY_MSG_RE.test(combined);
@@ -625,6 +703,22 @@ function toFiniteNumber(value) {
 export function extractProviderBalance(data, { apiFormat = "standard" } = {}) {
     if (!data || typeof data !== "object" || data.ok === false || data.success === false) {
         return null;
+    }
+
+    if (apiFormat === "tfymmo" || "vndMinor" in data || "usdtMicro" in data) {
+        const vnd = toFiniteNumber(data.vndMinor);
+        const usdtMicro = toFiniteNumber(data.usdtMicro);
+        const balanceUsdt = usdtMicro !== null ? Number((usdtMicro / 1_000_000).toFixed(6)) : null;
+        if (vnd === null && balanceUsdt === null) return null;
+        return {
+            balance: vnd ?? balanceUsdt,
+            unit: vnd !== null ? "VND" : "USDT",
+            ...(balanceUsdt !== null && balanceUsdt > 0 ? { balanceUsdt } : {}),
+            acceptingOrders: true,
+            accountLabel: String(data.shop || "").trim(),
+            topupUrl: "",
+            creditPriceVnd: null,
+        };
     }
 
     if (apiFormat === "mrdev" || "usable_credits" in data || "donate_credits" in data) {
@@ -727,6 +821,24 @@ export function extractProviderUnitCost(foundProduct, { apiFormat = "standard" }
     if (apiFormat === "teleshop") {
         const n = Number(foundProduct.custom_price ?? foundProduct.price);
         return Number.isFinite(n) && n > 0 ? { unitCost: n, unit: "VND" } : null;
+    }
+    if (apiFormat === "tfymmo") {
+        const ctv = toFiniteNumber(foundProduct.priceCtvVnd);
+        const bot = toFiniteNumber(foundProduct.priceBotVnd);
+        const vnd = (ctv !== null && ctv > 0) ? ctv : bot;
+        const cents = toFiniteNumber(foundProduct.priceUsdtCents);
+        const usdt = cents !== null && cents > 0 ? Number((cents / 100).toFixed(6)) : null;
+        const hasVnd = vnd !== null && vnd > 0;
+        const hasUsdt = usdt !== null && usdt > 0;
+        if (!hasVnd && !hasUsdt) return null;
+        if (!hasVnd && hasUsdt) {
+            return { unitCost: usdt, unit: "USDT", unitCostUsdt: usdt };
+        }
+        return {
+            unitCost: vnd,
+            unit: "VND",
+            ...(hasUsdt ? { unitCostUsdt: usdt } : {}),
+        };
     }
     if (apiFormat === "telehub" || apiFormat === "bunnies") {
         const vnd = Number(foundProduct.price_vnd ?? foundProduct.price);
