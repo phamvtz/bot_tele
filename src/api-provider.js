@@ -43,7 +43,7 @@ const SAFE_409_ERROR_CODES = new Set([
     "UNAUTHORIZED",
     "FORBIDDEN",
 ]);
-const INSUFFICIENT_BALANCE_MSG_RE = /insufficient[_\s-]?(balance|funds|donate[_\s-]?credits?|credits?)|not[_\s-]?enough[_\s-]?(balance|funds|credits?)|low[_\s-]?balance|balance[_\s-]?insufficient|số\s*dư\s*không\s*đủ|không\s*đủ\s*(số\s*dư|tiền|credit)|so\s*du\s*khong\s*du|khong\s*du\s*(so\s*du|tien|credit)/i;
+const INSUFFICIENT_BALANCE_MSG_RE = /insufficient[_\s-]?(wallet[_\s-]?)?(balance|funds|donate[_\s-]?credits?|credits?)|not[_\s-]?enough[_\s-]?(wallet[_\s-]?)?(balance|funds|credits?)|(wallet[_\s-]?)?balance\s+is\s+not\s+enough|low[_\s-]?balance|balance[_\s-]?insufficient|số\s*dư(\s*ví)?\s*không\s*đủ|không\s*đủ\s*(số\s*dư|tiền(\s*trong\s*ví)?|credit)|so\s*du(\s*vi)?\s*khong\s*du|khong\s*du\s*(so\s*du|tien(\s*trong\s*vi)?|credit)|ví\s*không\s*đủ|vi\s*khong\s*du/i;
 const PROVIDER_BUSY_MSG_RE = /hang\s+vua\s+duoc\s+mua|hàng\s+vừa\s+được\s+mua|stock\s+was\s+just\s+purchased|purchased\s+by\s+another\s+buyer/i;
 const AMBIGUOUS_ERROR_CODES = new Set([
     "DUPLICATE_ORDER",

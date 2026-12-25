@@ -1,10 +1,12 @@
-import { parseApiCallConfig } from "./api-provider.js";
-import { getApiCallStockCounts } from "./api-provider-stock.js";
+import { parseApiCallConfig, extractProviderUnitCost } from "./api-provider.js";
+import { getApiCallStockCounts, getApiCallCatalogSnapshot } from "./api-provider-stock.js";
 import { broadcastStockNotify, broadcastLowStockNotify } from "./broadcast.js";
 import { filterProductsByVisibleCategories } from "./catalog-visibility.js";
-import { getHiddenCategoryIds } from "./category.js";
+import { getHiddenCategoryIds, invalidateCategoryCache } from "./category.js";
 import { escapeHtml, renderTelegramEmoji } from "./bot-ui/format.js";
 import { DEFAULT_ICONS, getMenuIconIds, getMenuIcons, iconOf } from "./menu-config.js";
+import { getUsdVndRate } from "./payment/crypto.js";
+import { sendLog } from "./lib/logger.js";
 
 export const RESTOCK_SNAPSHOT_SETTING_KEY = "api_stock_restock_snapshot";
 export const DEFAULT_API_STOCK_NOTIFY_INTERVAL_SEC = 30;
@@ -48,6 +50,8 @@ export async function getApiStockNotifyConfig({ prisma, env = process.env, now =
         "API_STOCK_NOTIFY_COOLDOWN_SEC",
         "LOW_STOCK_USER_NOTIFY_ENABLED",
         "LOW_STOCK_USER_NOTIFY_THRESHOLD",
+        "API_PRICE_DRIFT_WARN_ENABLED",
+        "API_AUTO_DISABLE_ON_LOSS",
     ];
     const dbMap = {};
     if (prisma?.setting?.findMany) {
@@ -88,9 +92,118 @@ export async function getApiStockNotifyConfig({ prisma, env = process.env, now =
         DEFAULT_LOW_STOCK_USER_THRESHOLD,
     );
 
-    _configCache = { enabled, minIncrease, intervalSec, cooldownSec, lowStockEnabled, lowStockThreshold };
+    const rawPriceDrift = dbMap.API_PRICE_DRIFT_WARN_ENABLED ?? env.API_PRICE_DRIFT_WARN_ENABLED ?? "true";
+    const priceDriftEnabled = String(rawPriceDrift).trim().toLowerCase() !== "false";
+    const rawAutoDisableLoss = dbMap.API_AUTO_DISABLE_ON_LOSS ?? env.API_AUTO_DISABLE_ON_LOSS ?? "false";
+    const autoDisableOnLoss = String(rawAutoDisableLoss).trim().toLowerCase() === "true";
+
+    _configCache = {
+        enabled,
+        minIncrease,
+        intervalSec,
+        cooldownSec,
+        lowStockEnabled,
+        lowStockThreshold,
+        priceDriftEnabled,
+        autoDisableOnLoss,
+    };
     _configCacheAt = ts;
     return _configCache;
+}
+
+const PRICE_DRIFT_COOLDOWN_MS = 6 * 60 * 60 * 1000;
+const _priceDriftAlertState = new Map();
+
+/**
+ * Tận dụng dữ liệu catalog đã kéo sẵn trong vòng poll tồn kho (0 thêm request HTTP)
+ * để phát hiện nguồn tăng giá vượt giá bán (nguy cơ bán lỗ) hoặc tăng >10% so với giá vốn.
+ */
+export async function checkUpstreamPriceDrift({
+    prisma,
+    bot = null,
+    products = [],
+    itemById = new Map(),
+    cfg = {},
+    priceAlertState = _priceDriftAlertState,
+    now = () => Date.now(),
+    usdVndRate = undefined,
+    env = process.env,
+} = {}) {
+    const out = { checked: 0, lossAlerts: 0, spikeAlerts: 0, autoDisabled: 0 };
+    if (!cfg.priceDriftEnabled || !itemById || itemById.size === 0) return out;
+
+    const ts = now();
+    const rate = Number(usdVndRate) > 0 ? Number(usdVndRate) : (getUsdVndRate() || 26000);
+    const adminIds = getAdminIds(env);
+
+    for (const product of products) {
+        const upItem = itemById.get(product.id);
+        if (!upItem) continue;
+        const parsedCfg = parseApiCallConfig(product);
+        const unitInfo = extractProviderUnitCost(upItem, { apiFormat: parsedCfg?.apiFormat || "standard" });
+        if (!unitInfo || !Number.isFinite(unitInfo.unitCost) || unitInfo.unitCost <= 0) continue;
+
+        let upstreamVnd = null;
+        const u = String(unitInfo.unit || "VND").toUpperCase();
+        if (u === "VND" || u === "") upstreamVnd = Math.round(unitInfo.unitCost);
+        else if (u === "USDT" || u === "USD") upstreamVnd = Math.round(unitInfo.unitCost * rate);
+        else continue; // credits không quy đổi trực tiếp sang VND ở đây
+
+        const sellCurrency = String(product.currency || "VND").toUpperCase();
+        const sellVnd = sellCurrency === "USD" || sellCurrency === "USDT"
+            ? Math.round(Number(product.price || 0) * rate)
+            : Math.round(Number(product.price || 0));
+        if (sellVnd <= 0) continue;
+
+        out.checked += 1;
+        const storedCostVnd = Number(product.costPrice) > 0 ? Math.round(Number(product.costPrice)) : 0;
+        const isLoss = upstreamVnd >= sellVnd;
+        const isSpike = !isLoss && storedCostVnd > 0 && upstreamVnd >= Math.round(storedCostVnd * 1.10);
+        if (!isLoss && !isSpike) continue;
+
+        const alertKey = `${product.id}:${isLoss ? "loss" : "spike"}:${upstreamVnd}`;
+        const prevAt = priceAlertState.get(alertKey) || 0;
+        if (prevAt > 0 && ts - prevAt < PRICE_DRIFT_COOLDOWN_MS) continue;
+        priceAlertState.set(alertKey, ts);
+
+        let disabledNow = false;
+        if (isLoss && cfg.autoDisableOnLoss && prisma?.product?.update) {
+            try {
+                await prisma.product.update({ where: { id: product.id }, data: { isActive: false } });
+                invalidateCategoryCache();
+                disabledNow = true;
+                out.autoDisabled += 1;
+            } catch {}
+        }
+
+        if (isLoss) out.lossAlerts += 1;
+        else out.spikeAlerts += 1;
+
+        const diffText = isLoss
+            ? `⚠️ <b>Lỗ ước tính:</b> <b>-${(upstreamVnd - sellVnd).toLocaleString("vi-VN")}đ/đơn</b>`
+            : `📈 <b>Giá gốc tăng:</b> ${storedCostVnd.toLocaleString("vi-VN")}đ → <b>${upstreamVnd.toLocaleString("vi-VN")}đ</b> (+${Math.round(((upstreamVnd - storedCostVnd) / storedCostVnd) * 100)}%)`;
+
+        const text = (
+            `${isLoss ? "🚨 <b>CẢNH BÁO BÁN LỖ SẢN PHẨM API</b>" : "📈 <b>GIÁ GỐC NGUỒN API VỪA TĂNG</b>"}\n` +
+            `━━━━━━━━━━━━━━━━\n` +
+            `📦 <b>Sản phẩm:</b> <b>${escapeHtml(product.name)}</b>\n` +
+            `💵 <b>Giá bán hiện tại:</b> <b>${sellVnd.toLocaleString("vi-VN")}đ</b>\n` +
+            `🏷️ <b>Giá gốc mới từ nguồn:</b> <b>${upstreamVnd.toLocaleString("vi-VN")}đ</b>\n` +
+            `${diffText}\n` +
+            (disabledNow ? `\n🛑 <i>Đã tự động TẮT mở bán sản phẩm này để chống lỗ.</i>` : `\n💡 <i>Vào Admin → Sản phẩm → Đồng bộ API / cập nhật lại giá bán.</i>`)
+        );
+
+        if (bot?.telegram && adminIds.length) {
+            await Promise.allSettled(
+                adminIds.map((id) =>
+                    bot.telegram.sendMessage(id, text, { parse_mode: "HTML", disable_web_page_preview: true }),
+                ),
+            );
+        }
+        sendLog("WARN", `${isLoss ? "🚨 Bán lỗ API" : "📈 Giá nguồn tăng"}: ${product.name} (bán ${sellVnd}đ, nguồn ${upstreamVnd}đ${disabledNow ? ", đã tự ẩn" : ""})`);
+    }
+
+    return out;
 }
 
 export function parseStockSnapshot(raw) {
@@ -305,7 +418,8 @@ async function resolveBotUsername(bot) {
 export async function pollApiStockRestockOnce({
     prisma,
     bot,
-    fetchStockCounts = (prods) => getApiCallStockCounts(prods, { fresh: true, timeoutMs: 10_000, logErrors: true }),
+    fetchStockCounts = null,
+    fetchCatalogSnapshot = (prods) => getApiCallCatalogSnapshot(prods, { fresh: true, timeoutMs: 10_000, logErrors: true }),
     getHiddenCategories = () => getHiddenCategoryIds().catch(() => new Set()),
     broadcastNotify = broadcastStockNotify,
     broadcastLowStock = broadcastLowStockNotify,
@@ -314,6 +428,7 @@ export async function pollApiStockRestockOnce({
     now = () => Date.now(),
     snapshotState = null,
     dispatchState = null,
+    priceAlertState = _priceDriftAlertState,
     env = process.env,
 } = {}) {
     if (!prisma?.product?.findMany) return { checked: 0, restocked: [], lowStock: [] };
@@ -330,6 +445,7 @@ export async function pollApiStockRestockOnce({
                 id: true,
                 name: true,
                 price: true,
+                costPrice: true,
                 currency: true,
                 categoryId: true,
                 deliveryMode: true,
@@ -366,7 +482,27 @@ export async function pollApiStockRestockOnce({
         }
     }
 
-    const stockById = await fetchStockCounts(products);
+    let stockById;
+    let itemById = new Map();
+    if (typeof fetchStockCounts === "function") {
+        stockById = await fetchStockCounts(products);
+    } else {
+        const snap = await fetchCatalogSnapshot(products);
+        stockById = snap?.stockById || new Map();
+        itemById = snap?.itemById || new Map();
+    }
+    if (itemById.size > 0 && cfg.priceDriftEnabled) {
+        await checkUpstreamPriceDrift({
+            prisma,
+            bot,
+            products,
+            itemById,
+            cfg,
+            priceAlertState,
+            now,
+            env,
+        }).catch((e) => console.error("[api-restock] price drift check error:", e.message));
+    }
     const ts = now();
     const cooldownMs = Math.max(0, Number(cfg.cooldownSec) || 0) * 1000;
     const { nextSnapshot, restocked, lowStock, changed } = evaluateApiStockSnapshots({

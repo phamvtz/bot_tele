@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { request as httpsReq, Agent as HttpsAgent } from "node:https";
 import { request as httpReq, Agent as HttpAgent } from "node:http";
+import { createGunzip, createInflate, createBrotliDecompress } from "node:zlib";
 import {
     parseApiCallConfig,
     appendProviderQueryAuth,
@@ -13,7 +14,8 @@ import {
 const POSITIVE_TTL_MS = 15_000;
 const STALE_TTL_MS = 5 * 60_000;
 const NEGATIVE_TTL_MS = 5_000;
-const REQUEST_TIMEOUT_MS = 4_500;
+const REQUEST_TIMEOUT_MS = 8_000;
+const DEFAULT_RATE_LIMIT_BACKOFF_MS = 60_000;
 
 const _httpsAgent = new HttpsAgent({ keepAlive: true, maxSockets: 16, keepAliveMsecs: 15000 });
 const _httpAgent = new HttpAgent({ keepAlive: true, maxSockets: 16, keepAliveMsecs: 15000 });
@@ -21,12 +23,21 @@ const _httpAgent = new HttpAgent({ keepAlive: true, maxSockets: 16, keepAliveMse
 // Cache danh sách sản phẩm theo endpoint provider + thông tin xác thực để mở catalog
 // hay bấm sản phẩm liên tục chỉ tốn 1 GET mỗi 15s và chia sẻ chung in-flight request.
 const _providerCatalogCache = new Map();
+const _providerBackoffUntil = new Map();
 const _inFlight = new Map();
 
 function buildEndpointCacheKey(cfg) {
     return createHash("sha256")
         .update([cfg.baseUrl, cfg.listEndpoint, cfg.authMode, cfg.customHeaders, cfg.apiKey].join("\0"))
         .digest("hex");
+}
+
+function decodeResponseStream(res) {
+    const enc = String(res.headers?.["content-encoding"] || "").trim().toLowerCase();
+    if (enc === "gzip" || enc === "x-gzip") return res.pipe(createGunzip());
+    if (enc === "br") return res.pipe(createBrotliDecompress());
+    if (enc === "deflate") return res.pipe(createInflate());
+    return res;
 }
 
 function defaultHttpGetJson(urlStr, headers = {}, timeoutMs = REQUEST_TIMEOUT_MS) {
@@ -39,15 +50,26 @@ function defaultHttpGetJson(urlStr, headers = {}, timeoutMs = REQUEST_TIMEOUT_MS
                 port: url.port || (url.protocol === "https:" ? 443 : 80),
                 path: url.pathname + url.search,
                 method: "GET",
+                family: 4,
                 agent: url.protocol === "https:" ? _httpsAgent : _httpAgent,
-                headers: { Accept: "application/json", ...headers },
+                headers: { Accept: "application/json", "Accept-Encoding": "gzip, deflate, br", ...headers },
             },
             (res) => {
-                let data = "";
-                res.on("data", (c) => { data += c; });
-                res.on("end", () => {
+                const stream = decodeResponseStream(res);
+                const chunks = [];
+                stream.on("data", (c) => { chunks.push(Buffer.isBuffer(c) ? c : Buffer.from(c)); });
+                stream.on("error", (err) => reject(err));
+                stream.on("end", () => {
+                    const data = Buffer.concat(chunks).toString("utf8");
                     if (res.statusCode >= 400) {
-                        return reject(new Error(`HTTP ${res.statusCode}`));
+                        const err = new Error(`HTTP ${res.statusCode}`);
+                        err.httpStatus = res.statusCode;
+                        const retryAfterRaw = res.headers?.["retry-after"];
+                        const retryAfterSec = retryAfterRaw ? Number(retryAfterRaw) : null;
+                        if (Number.isFinite(retryAfterSec) && retryAfterSec > 0) {
+                            err.retryAfterSec = retryAfterSec;
+                        }
+                        return reject(err);
                     }
                     try {
                         resolve(JSON.parse(data));
@@ -81,6 +103,13 @@ async function fetchProviderCatalog(cfg, {
     const cached = _providerCatalogCache.get(key);
     const tsNow = now();
 
+    // Tôn trọng thời gian backoff khi provider vừa trả HTTP 429 (tránh bị khóa IP/key
+    // và giữ nguyên cache tồn kho gần nhất thay vì báo nhầm hết hàng).
+    const backoffUntil = _providerBackoffUntil.get(key) || 0;
+    if (backoffUntil > tsNow) {
+        return cached?.products ?? null;
+    }
+
     const refresh = () => {
         if (_inFlight.has(key)) return _inFlight.get(key);
         const promise = (async () => {
@@ -89,6 +118,7 @@ async function fetchProviderCatalog(cfg, {
                 const headers = buildProviderHeaders({ ...cfg, includeJsonContentType: false });
                 const json = await fetchJson(url, headers, timeoutMs);
                 const products = extractProviderProductList(json);
+                _providerBackoffUntil.delete(key);
                 _providerCatalogCache.set(key, {
                     products,
                     ts: now(),
@@ -96,6 +126,18 @@ async function fetchProviderCatalog(cfg, {
                 });
                 return products;
             } catch (err) {
+                const isRateLimited = Number(err?.httpStatus) === 429 || /\bHTTP\s*429\b/i.test(String(err?.message || ""));
+                if (isRateLimited) {
+                    const retryMs = Math.max(
+                        DEFAULT_RATE_LIMIT_BACKOFF_MS,
+                        (Number(err?.retryAfterSec) || 60) * 1000,
+                    );
+                    _providerBackoffUntil.set(key, now() + retryMs);
+                    if (logErrors) {
+                        console.warn(`[api-stock] HTTP 429 rate-limited (${cfg.baseUrl}${cfg.listEndpoint}), backing off ${Math.round(retryMs / 1000)}s`);
+                    }
+                    return _providerCatalogCache.get(key)?.products ?? null;
+                }
                 if (logErrors) {
                     console.warn(`[api-stock] fetch failed (${cfg.baseUrl}${cfg.listEndpoint}): ${err?.message || err}`);
                 }
@@ -132,25 +174,29 @@ async function fetchProviderCatalog(cfg, {
     return refresh();
 }
 
-function resolveCountFromCatalog(catalog, cfg) {
-    if (!Array.isArray(catalog) || !cfg) return null;
-    if (catalog.length === 0) return null;
+function resolveMatchFromCatalog(catalog, cfg) {
+    if (!Array.isArray(catalog) || !cfg) return { stock: null, item: null };
+    if (catalog.length === 0) return { stock: null, item: null };
     const found = findMatchingProviderProduct(catalog, {
         providerProductId: cfg.providerProductId,
         providerProductCode: cfg.providerProductCode,
         idField: cfg.idField,
     });
-    if (!found) return 0;
-    return extractProviderStockCount(found, { stockField: cfg.stockField });
+    if (!found) return { stock: 0, item: null };
+    return {
+        stock: extractProviderStockCount(found, { stockField: cfg.stockField }),
+        item: found,
+    };
 }
 
 /**
- * Lấy tồn kho live cho nhiều sản phẩm `API_CALL` cùng lúc, gom request theo provider endpoint.
- * Trả về Map<productId, number | null> (null = provider không báo tồn kho hoặc lỗi tạm thời).
+ * Lấy đồng thời tồn kho live và bản ghi gốc từ catalog cho nhiều sản phẩm `API_CALL`
+ * trong cùng 1 lượt gom request theo provider endpoint (0 thêm request HTTP cho watcher).
  */
-export async function getApiCallStockCounts(products = [], opts = {}) {
-    const result = new Map();
-    if (!Array.isArray(products) || !products.length) return result;
+export async function getApiCallCatalogSnapshot(products = [], opts = {}) {
+    const stockById = new Map();
+    const itemById = new Map();
+    if (!Array.isArray(products) || !products.length) return { stockById, itemById };
 
     const tracked = [];
     const uniqueCfgs = new Map();
@@ -159,7 +205,7 @@ export async function getApiCallStockCounts(products = [], opts = {}) {
         if (!product || product.deliveryMode !== "API_CALL") continue;
         const cfg = parseApiCallConfig(product);
         if (!cfg || !cfg.baseUrl || !cfg.listEndpoint || (!cfg.providerProductId && !cfg.providerProductCode)) {
-            result.set(product.id, null);
+            stockById.set(product.id, null);
             continue;
         }
         const key = buildEndpointCacheKey(cfg);
@@ -167,7 +213,7 @@ export async function getApiCallStockCounts(products = [], opts = {}) {
         tracked.push({ product, cfg, key });
     }
 
-    if (!tracked.length) return result;
+    if (!tracked.length) return { stockById, itemById };
 
     const catalogsByKey = new Map();
     await Promise.all(
@@ -179,9 +225,20 @@ export async function getApiCallStockCounts(products = [], opts = {}) {
 
     for (const { product, cfg, key } of tracked) {
         const catalog = catalogsByKey.get(key);
-        result.set(product.id, resolveCountFromCatalog(catalog, cfg));
+        const { stock, item } = resolveMatchFromCatalog(catalog, cfg);
+        stockById.set(product.id, stock);
+        if (item) itemById.set(product.id, item);
     }
-    return result;
+    return { stockById, itemById };
+}
+
+/**
+ * Lấy tồn kho live cho nhiều sản phẩm `API_CALL` cùng lúc, gom request theo provider endpoint.
+ * Trả về Map<productId, number | null> (null = provider không báo tồn kho hoặc lỗi tạm thời).
+ */
+export async function getApiCallStockCounts(products = [], opts = {}) {
+    const { stockById } = await getApiCallCatalogSnapshot(products, opts);
+    return stockById;
 }
 
 /**
@@ -206,12 +263,16 @@ export async function warmApiCallStock(products = [], opts = {}) {
 export function invalidateApiCallStockCache(productOrConfig = null) {
     if (!productOrConfig) {
         _providerCatalogCache.clear();
+        _providerBackoffUntil.clear();
         return;
     }
     const cfg = parseApiCallConfig(productOrConfig);
     if (!cfg || !cfg.baseUrl || !cfg.listEndpoint) {
         _providerCatalogCache.clear();
+        _providerBackoffUntil.clear();
         return;
     }
-    _providerCatalogCache.delete(buildEndpointCacheKey(cfg));
+    const key = buildEndpointCacheKey(cfg);
+    _providerCatalogCache.delete(key);
+    _providerBackoffUntil.delete(key);
 }

@@ -31,7 +31,8 @@ import { checkAllStock } from "./inventory.js";
 import { getApiCallStockCounts } from "./api-provider-stock.js";
 import { startApiStockRestockWatcher } from "./api-provider-restock.js";
 import { startApiFulfillmentWatcher } from "./api-provider-fulfillment.js";
-import { hasTrackedStockCount, isProductInStock } from "./api-provider.js";
+import { startProviderLowBalanceWatcher } from "./api-provider-balance.js";
+import { hasTrackedStockCount, isProductInStock, getApiPurchaseRequirements } from "./api-provider.js";
 import { splitCategoriesByVisibility, filterProductsByVisibleCategories } from "./catalog-visibility.js";
 import { invalidateCategoryCache, getCategoryCacheVersion, getActiveCategories } from "./category.js";
 import { initVipLevels } from "./vip.js";
@@ -86,6 +87,7 @@ let cryptopayPolling = null;
 let deliveryRecovery = null;
 let apiStockRestockWatcher = null;
 let apiFulfillmentWatcher = null;
+let providerLowBalanceWatcher = null;
 let flashSaleWorker = null;
 let referralScheduler = null;
 let apiKeyNotifierTimer = null;
@@ -138,6 +140,7 @@ async function shutdown(signal) {
   deliveryRecovery?.stop?.();
   apiStockRestockWatcher?.stop?.();
   apiFulfillmentWatcher?.stop?.();
+  providerLowBalanceWatcher?.stop?.();
   // Dừng vòng gửi flash sale ở điểm an toàn kế tiếp. Con trỏ đã được ghi sau mỗi tin
   // nên lần khởi động sau nhặt tiếp đúng chỗ — không gửi lại, không bỏ sót (§3).
   flashSaleWorker?.stop?.();
@@ -780,6 +783,7 @@ app.get("/api/shop/catalog", async (req, res) => {
           stockCount,
           soldCount: (soldByProductId.get(product.id) || 0) + (Number(product.soldFake) || 0),
           inStock: isProductInStock(product, stockCount),
+          purchaseRequirements: getApiPurchaseRequirements(product),
           quantityTiers: Array.isArray(qtyMap[product.id]) ? qtyMap[product.id] : [],
           createdAt: product.createdAt,
         };
@@ -1932,6 +1936,9 @@ async function startRuntimeServices(WEBHOOK_PATH) {
     }
     if (!apiFulfillmentWatcher) {
       apiFulfillmentWatcher = startApiFulfillmentWatcher({ prisma, bot });
+    }
+    if (!providerLowBalanceWatcher) {
+      providerLowBalanceWatcher = startProviderLowBalanceWatcher({ prisma, bot });
     }
 
     // Schedule auto backup (mặc định tắt; chỉ chạy khi AUTO_BACKUP_ENABLED=true)

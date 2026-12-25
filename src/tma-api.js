@@ -31,7 +31,7 @@ import {
 import { deliverOrder, isPaidUpfrontMethod } from "./delivery.js";
 import { getStockCount } from "./inventory.js";
 import { getApiCallStockCount, getApiCallStockCounts } from "./api-provider-stock.js";
-import { hasTrackedStockCount, isProductInStock } from "./api-provider.js";
+import { hasTrackedStockCount, isProductInStock, getApiPurchaseRequirements } from "./api-provider.js";
 import { splitCategoriesByVisibility, filterProductsByVisibleCategories, isProductHiddenByCategory } from "./catalog-visibility.js";
 import { getCategoryCacheVersion } from "./category.js";
 import { getProductTranslations } from "./product-i18n.js";
@@ -716,6 +716,7 @@ export function createTmaApiRouter(deps = {}) {
                         stockCount,
                         soldCount: (soldByProductId.get(p.id) || 0) + (Number(p.soldFake) || 0),
                         inStock,
+                        purchaseRequirements: getApiPurchaseRequirements(p),
                         flashPct: Number(p.flashPct) || 0,
                         flashExpiresAt: p.flashOffer?.expiresAt || null,
                         flashSaleId: p.flashOffer?.saleId || null,
@@ -1118,6 +1119,8 @@ export function createTmaApiRouter(deps = {}) {
                 couponCode = "",
                 paymentMethod = "wallet",
                 clientRef = "",
+                customerEmail = "",
+                customerAccounts = null,
             } = req.body || {};
 
             if (!productId) return res.status(400).json({ error: "Thiếu productId" });
@@ -1144,7 +1147,39 @@ export function createTmaApiRouter(deps = {}) {
                 }
 
                 const rawProduct = await prisma.product.findUnique({ where: { id: String(productId) } });
-                const quote = await computeProductQuote({ rawProduct, user, quantity, couponCode });
+                const inputReqs = getApiPurchaseRequirements(rawProduct);
+                let effectiveQty = quantity;
+                let providerCustomerInput = null;
+                if (inputReqs?.needsCustomerEmail) {
+                    const email = String(customerEmail || "").trim().toLowerCase();
+                    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || email.length > 200) {
+                        return res.status(400).json({
+                            error: "Vui lòng nhập đúng địa chỉ Gmail nhận lời mời (vd: ten@gmail.com).",
+                            code: "CUSTOMER_EMAIL_REQUIRED",
+                        });
+                    }
+                    effectiveQty = 1;
+                    providerCustomerInput = { email };
+                } else if (inputReqs?.needsCustomerAccounts) {
+                    const rawList = Array.isArray(customerAccounts)
+                        ? customerAccounts
+                        : String(customerAccounts || "").split(/\r?\n|,/);
+                    const accounts = [...new Set(
+                        rawList
+                            .map((s) => String(s || "").trim().replace(/^@+/, "").trim())
+                            .filter((s) => s.length >= 2 && s.length <= 200 && !/\s/.test(s)),
+                    )];
+                    if (!accounts.length || accounts.length > 50) {
+                        return res.status(400).json({
+                            error: "Vui lòng nhập Username Bot Telegram hợp lệ (mỗi dòng 1 username, vd: BotFather).",
+                            code: "CUSTOMER_ACCOUNTS_REQUIRED",
+                        });
+                    }
+                    effectiveQty = accounts.length;
+                    providerCustomerInput = { accounts };
+                }
+
+                const quote = await computeProductQuote({ rawProduct, user, quantity: effectiveQty, couponCode });
                 if (!quote.ok) {
                     return res.status(quote.status || 400).json(quote);
                 }
@@ -1198,6 +1233,7 @@ export function createTmaApiRouter(deps = {}) {
                         userId: user.id,
                         source: "miniapp",
                         oderId: cleanRef || null,
+                        ...(providerCustomerInput ? { providerCustomerInput } : {}),
                     },
                 });
 

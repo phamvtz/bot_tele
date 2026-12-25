@@ -59,11 +59,17 @@ export default function ApiConnections() {
   const [importMsg, setImportMsg] = useState("");
   const [importError, setImportError] = useState("");
   const [bulkPrice, setBulkPrice] = useState("");
+  const [markupPct, setMarkupPct] = useState("50");
   const [testingId, setTestingId] = useState(null);
   const [testResult, setTestResult] = useState({});
   const [notifyDraft, setNotifyDraft] = useState({});
 
   const { data, isLoading } = useQuery({ queryKey: ["api-providers"], queryFn: api.apiProviders });
+  const { data: balanceData, isFetching: balancesFetching, refetch: refetchBalances } = useQuery({
+    queryKey: ["api-provider-balances"],
+    queryFn: api.apiProviderBalances,
+    refetchOnWindowFocus: false,
+  });
   const { data: catData } = useQuery({ queryKey: ["categories"], queryFn: api.categories });
   const { data: settingsData } = useQuery({ queryKey: ["settings"], queryFn: api.settings });
   const { data: restockStatusData, isFetching: restockStatusFetching, refetch: refetchRestockStatus } = useQuery({
@@ -74,6 +80,7 @@ export default function ApiConnections() {
   // Sản phẩm mồ côi: import từ provider đã bị xóa trước đây — vẫn hiện trên bot
   const { data: orphanData } = useQuery({ queryKey: ["api-provider-orphans"], queryFn: api.apiProviderOrphans });
   const providers = data?.providers || [];
+  const balanceByProviderId = Object.fromEntries((balanceData?.balances || []).map((b) => [String(b.providerId), b]));
   const categories = catData?.categories || catData || [];
   const orphans = orphanData?.products || [];
   const settings = settingsData?.settings || {};
@@ -86,6 +93,10 @@ export default function ApiConnections() {
   const notifyCooldownSec = notifyDraft.API_STOCK_NOTIFY_COOLDOWN_SEC ?? settings.API_STOCK_NOTIFY_COOLDOWN_SEC ?? "180";
   const lowStockEnabled = (notifyDraft.LOW_STOCK_USER_NOTIFY_ENABLED ?? settings.LOW_STOCK_USER_NOTIFY_ENABLED ?? "true") !== "false";
   const lowStockThreshold = notifyDraft.LOW_STOCK_USER_NOTIFY_THRESHOLD ?? settings.LOW_STOCK_USER_NOTIFY_THRESHOLD ?? "5";
+  const lowBalWarnEnabled = (notifyDraft.API_LOW_BALANCE_WARN_ENABLED ?? settings.API_LOW_BALANCE_WARN_ENABLED ?? "true") !== "false";
+  const lowBalWarnVnd = notifyDraft.API_LOW_BALANCE_WARN_VND ?? settings.API_LOW_BALANCE_WARN_VND ?? "200000";
+  const priceDriftEnabled = (notifyDraft.API_PRICE_DRIFT_WARN_ENABLED ?? settings.API_PRICE_DRIFT_WARN_ENABLED ?? "true") !== "false";
+  const autoDisableOnLoss = (notifyDraft.API_AUTO_DISABLE_ON_LOSS ?? settings.API_AUTO_DISABLE_ON_LOSS ?? "false") === "true";
 
   const notifyMut = useMutation({
     mutationFn: (patch) => api.updateSettings(patch),
@@ -158,6 +169,9 @@ export default function ApiConnections() {
             productCode: p.origCode || p.raw?.code || p.raw?.product || "",
             name: userNames[oid] ?? p.name ?? p.origName,
             price: userPrices[oid] !== undefined ? userPrices[oid] : (p.price ?? p.origPrice ?? 0),
+            costPrice: p.origPrice > 0 ? p.origPrice : undefined,
+            productType: p.raw?.productType || undefined,
+            purchaseRequirements: p.raw?.purchaseRequirements || undefined,
             description: p.origDesc || "",
             categoryId: catId || null,
           };
@@ -304,8 +318,14 @@ export default function ApiConnections() {
     const origId = String(idField ? raw[idField] ?? "" : guessId(raw));
     const origCode = String(raw?.code || "").trim();
     const origName = String(nameField ? raw[nameField] ?? "" : guessName(raw));
-    const origPrice = Number(priceField ? raw[priceField] ?? 0 : guessPrice(raw));
-    const origStock = stockField ? raw[stockField] : guessStock(raw);
+    const rawPriceVal = priceField ? raw[priceField] : undefined;
+    const origPrice = rawPriceVal && typeof rawPriceVal === "object" && rawPriceVal.amount !== undefined
+      ? Number(rawPriceVal.amount) || 0
+      : Number(priceField ? rawPriceVal ?? 0 : guessPrice(raw));
+    const rawStockVal = stockField ? raw[stockField] : undefined;
+    const origStock = rawStockVal && typeof rawStockVal === "object" && rawStockVal.available !== undefined
+      ? rawStockVal.available
+      : (stockField ? rawStockVal : guessStock(raw));
     const origDesc = String(descField ? raw[descField] ?? "" : guessDesc(raw));
     return { origId, origCode, origName, origPrice, origStock, origDesc, raw };
   });
@@ -456,6 +476,17 @@ export default function ApiConnections() {
               className="dev-input w-32 px-3 py-1.5 text-xs font-mono"
             />
           </div>
+          <div>
+            <label className="text-[11px] font-mono text-slate-400 block mb-1">CẢNH BÁO CẠN VÍ SỚM (VND)</label>
+            <input
+              type="number"
+              min="0"
+              step="10000"
+              value={lowBalWarnVnd}
+              onChange={(e) => setNotifyDraft((p) => ({ ...p, API_LOW_BALANCE_WARN_VND: e.target.value }))}
+              className="dev-input w-36 px-3 py-1.5 text-xs font-mono"
+            />
+          </div>
           <label className="flex items-center gap-2 pb-1.5 text-xs font-mono text-slate-300 cursor-pointer select-none">
             <input
               type="checkbox"
@@ -468,6 +499,34 @@ export default function ApiConnections() {
             />
             BÁO SẮP HẾT HÀNG
           </label>
+          <label className="flex items-center gap-2 pb-1.5 text-xs font-mono text-slate-300 cursor-pointer select-none">
+            <input
+              type="checkbox"
+              checked={lowBalWarnEnabled}
+              onChange={(e) => setNotifyDraft((p) => ({ ...p, API_LOW_BALANCE_WARN_ENABLED: e.target.checked ? "true" : "false" }))}
+              className="accent-cyan-500"
+            />
+            BÁO CẠN VÍ SỚM
+          </label>
+          <label className="flex items-center gap-2 pb-1.5 text-xs font-mono text-slate-300 cursor-pointer select-none">
+            <input
+              type="checkbox"
+              checked={priceDriftEnabled}
+              onChange={(e) => setNotifyDraft((p) => ({ ...p, API_PRICE_DRIFT_WARN_ENABLED: e.target.checked ? "true" : "false" }))}
+              className="accent-rose-500"
+            />
+            CẢNH BÁO NGUỒN TĂNG GIÁ / LỖ
+          </label>
+          <label className="flex items-center gap-2 pb-1.5 text-xs font-mono text-slate-300 cursor-pointer select-none"
+            title="Nếu giá gốc nguồn tăng vượt giá bán hiện tại, bot tự tắt mở bán mã đó để tránh bán lỗ">
+            <input
+              type="checkbox"
+              checked={autoDisableOnLoss}
+              onChange={(e) => setNotifyDraft((p) => ({ ...p, API_AUTO_DISABLE_ON_LOSS: e.target.checked ? "true" : "false" }))}
+              className="accent-rose-600"
+            />
+            TỰ ẨN NẾU BÁN LỖ
+          </label>
           <button
             type="button"
             disabled={notifyMut.isPending}
@@ -477,6 +536,10 @@ export default function ApiConnections() {
               API_STOCK_NOTIFY_COOLDOWN_SEC: String(notifyCooldownSec || "0"),
               LOW_STOCK_USER_NOTIFY_ENABLED: lowStockEnabled ? "true" : "false",
               LOW_STOCK_USER_NOTIFY_THRESHOLD: String(lowStockThreshold || "5"),
+              API_LOW_BALANCE_WARN_ENABLED: lowBalWarnEnabled ? "true" : "false",
+              API_LOW_BALANCE_WARN_VND: String(lowBalWarnVnd || "200000"),
+              API_PRICE_DRIFT_WARN_ENABLED: priceDriftEnabled ? "true" : "false",
+              API_AUTO_DISABLE_ON_LOSS: autoDisableOnLoss ? "true" : "false",
             })}
             className="flex items-center gap-1.5 px-3.5 py-1.5 bg-indigo-600 hover:bg-indigo-500 text-white rounded-md text-xs font-mono font-medium transition-colors disabled:opacity-50 cursor-pointer"
           >
@@ -593,17 +656,52 @@ export default function ApiConnections() {
         </div>
       ) : (
         <div className="grid gap-3">
+          <div className="flex items-center justify-between px-1">
+            <span className="text-[11px] font-mono text-slate-400 uppercase tracking-wider">
+              DANH SÁCH NGUỒN & SỐ DƯ VÍ LIVE
+            </span>
+            <button
+              type="button"
+              disabled={balancesFetching}
+              onClick={() => refetchBalances()}
+              className="flex items-center gap-1.5 px-2.5 py-1 rounded border border-slate-700 hover:border-cyan-500/40 bg-slate-900/70 text-[11px] font-mono text-slate-300 hover:text-cyan-300 transition-colors disabled:opacity-50 cursor-pointer"
+            >
+              <RefreshCw size={11} className={balancesFetching ? "animate-spin" : ""} />
+              {balancesFetching ? "Đang tải số dư..." : "Làm mới số dư ví"}
+            </button>
+          </div>
           {providers.map((p) => {
             const tr = testResult[p.id];
+            const bal = balanceByProviderId[String(p.id)];
             return (
               <div key={p.id} className="bento-card p-4 space-y-3">
                 <div className="flex items-start justify-between flex-wrap gap-3">
                   <div className="space-y-1">
-                    <div className="flex items-center gap-2">
+                    <div className="flex items-center gap-2 flex-wrap">
                       <p className="font-bold text-slate-100 text-sm tracking-tight">{p.name}</p>
                       <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-slate-800 text-slate-300 border border-slate-700/60">
                         {p.currency}
                       </span>
+                      {bal && bal.supported && (
+                        bal.balance ? (
+                          <span className={`text-[10px] font-mono px-2 py-0.5 rounded border ${
+                            bal.lowBalance
+                              ? "bg-rose-500/15 text-rose-300 border-rose-500/40"
+                              : "bg-emerald-500/10 text-emerald-300 border-emerald-500/30"
+                          }`}>
+                            💰 {bal.display}{bal.lowBalance ? " · SẮP CẠN" : ""}
+                          </span>
+                        ) : (
+                          <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-slate-800 text-slate-400 border border-slate-700">
+                            💰 Không đọc được ví
+                          </span>
+                        )
+                      )}
+                      {bal && bal.activeProducts > 0 && (
+                        <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-indigo-500/10 text-indigo-300 border border-indigo-500/25">
+                          {bal.activeProducts} SP đang bán
+                        </span>
+                      )}
                     </div>
                     <p className="text-xs font-mono text-slate-400">{p.baseUrl}</p>
                     <div className="flex gap-2 text-[11px] font-mono text-slate-400 pt-1">
@@ -930,22 +1028,40 @@ export default function ApiConnections() {
                 {importError && (
                   <div className="mb-2 bg-red-950/60 border border-red-800/50 rounded-lg px-3 py-2 text-xs text-red-400">❌ {importError}</div>
                 )}
-                {/* Bulk price */}
-                <div className="flex items-center gap-2 mb-2">
+                {/* Bulk price & markup % */}
+                <div className="flex items-center gap-2 mb-2 flex-wrap">
+                  <span className="text-xs text-gray-500 flex-shrink-0">Tăng theo %:</span>
+                  <input type="number" min="0" max="1000" value={markupPct} onChange={(e) => setMarkupPct(e.target.value)}
+                    placeholder="50"
+                    className="w-20 glass-input rounded px-2 py-1 text-xs font-mono" />
+                  <button onClick={() => {
+                    const pct = Number(markupPct);
+                    if (!Number.isFinite(pct) || pct < 0) return;
+                    const next = { ...userPrices };
+                    mappedProducts.forEach((p) => {
+                      if (p.origPrice > 0) {
+                        const raw = p.origPrice * (1 + pct / 100);
+                        next[p.origId] = raw < 10000 ? Math.ceil(raw / 500) * 500 : Math.round(raw / 1000) * 1000;
+                      }
+                    });
+                    setUserPrices(next);
+                  }} className="px-3 py-1 bg-indigo-600/80 hover:bg-indigo-500 text-white rounded text-xs font-medium transition-colors cursor-pointer">
+                    Áp +{markupPct || 0}% (tròn 1k)
+                  </button>
+                  <span className="text-xs text-gray-600">|</span>
                   <span className="text-xs text-gray-500 flex-shrink-0">Đặt giá chung:</span>
                   <input type="number" min="0" value={bulkPrice} onChange={(e) => setBulkPrice(e.target.value)}
                     placeholder="VD: 50000"
-                    className="w-32 glass-input rounded px-2 py-1 text-xs" />
+                    className="w-28 glass-input rounded px-2 py-1 text-xs" />
                   <button onClick={() => {
                     const v = Number(bulkPrice);
                     if (!v) return;
                     const next = {};
                     mappedProducts.forEach((p) => { next[p.origId] = v; });
                     setUserPrices(next);
-                  }} className="px-3 py-1 bg-white/[0.08] hover:bg-white/[0.12] text-gray-300 rounded text-xs font-medium transition-colors">
+                  }} className="px-3 py-1 bg-white/[0.08] hover:bg-white/[0.12] text-gray-300 rounded text-xs font-medium transition-colors cursor-pointer">
                     Áp cho tất cả
                   </button>
-                  <span className="text-xs text-gray-400">— hoặc nhập từng giá ở cột bên phải</span>
                 </div>
                 <div className="flex items-center justify-between">
                   <div className="flex items-center gap-3">

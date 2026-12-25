@@ -88,6 +88,7 @@ import {
     detectProviderApiFormat,
 } from "./api-provider.js";
 import { getApiCallStockCounts, invalidateApiCallStockCache } from "./api-provider-stock.js";
+import { fetchAllProviderBalances } from "./api-provider-balance.js";
 import {
     API_KEY_DELIVERY_REFS,
     buildGpt2apiProfileIndex,
@@ -4163,6 +4164,16 @@ router.get("/api-providers", async (req, res) => {
     catch (e) { res.status(500).json({ error: e.message }); }
 });
 
+router.get("/api-providers/balances", async (_req, res) => {
+    try {
+        const data = await fetchAllProviderBalances({ prisma });
+        res.json(data);
+    } catch (e) {
+        console.error("[api-providers/balances]", e);
+        res.status(500).json({ error: e.message });
+    }
+});
+
 router.post("/api-providers", async (req, res) => {
     try {
         const { name, baseUrl, apiKey, authMode, apiFormat, listEndpoint, purchaseEndpoint, balanceEndpoint, customHeaders, currency } = req.body;
@@ -4369,8 +4380,23 @@ router.post("/api-providers/:id/import", async (req, res) => {
                 authMode: provider.authMode || "bearer",
                 customHeaders: provider.customHeaders || "",
             });
+            const parsedCost = Number(item.costPrice);
+            const productType = String(item.productType || "").trim().toLowerCase();
             const product = await prisma.product.create({
-                data: { code: autoCode(item.name, i), name: item.name, price: Number(item.price) || 0, currency: provider.currency || "VND", deliveryMode: "API_CALL", payload, description: item.description || null, categoryId: item.categoryId || null, isActive: true, unlisted: asUnlisted },
+                data: {
+                    code: autoCode(item.name, i),
+                    name: item.name,
+                    price: Number(item.price) || 0,
+                    ...(Number.isFinite(parsedCost) && parsedCost > 0 ? { costPrice: parsedCost } : {}),
+                    ...(productType === "slot" ? { maxQty: 1 } : {}),
+                    currency: provider.currency || "VND",
+                    deliveryMode: "API_CALL",
+                    payload,
+                    description: item.description || null,
+                    categoryId: item.categoryId || null,
+                    isActive: true,
+                    unlisted: asUnlisted,
+                },
             });
             created.push(product);
         }

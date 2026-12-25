@@ -642,6 +642,62 @@ export default function Orders() {
                       </div>
                     )}
 
+                    {/* Đơn chờ nạp ví nguồn API (không hủy) */}
+                    {d.status === "PAID" && d.deliveryWaitReason === "PROVIDER_INSUFFICIENT_BALANCE" && (
+                      <div className="p-3 rounded-lg bg-amber-950/40 border border-amber-700/50 text-xs space-y-1">
+                        <p className="font-mono font-semibold text-amber-300">
+                          ⏳ CHỜ NẠP VÍ NGUỒN API (KHÔNG HỦY ĐƠN)
+                        </p>
+                        <p className="text-amber-200/80 leading-relaxed">
+                          Ví tại nhà cung cấp API chưa đủ số dư lúc khách đặt. Hãy nạp thêm tiền bên nguồn rồi bấm <b>🔁 GIAO LẠI</b> (hoặc chờ bot tự kiểm tra số dư và tự giao).
+                        </p>
+                      </div>
+                    )}
+
+                    {/* Chi tiết đơn API bất đồng bộ (Canboso slot / upgrade_account) */}
+                    {(d.providerOrderCode || d.providerCustomerTarget || d.providerCustomerInput) && (() => {
+                      const ci = d.providerCustomerInput;
+                      const target = d.providerCustomerTarget
+                        || ci?.email
+                        || (Array.isArray(ci?.accounts) ? ci.accounts.join(", ") : "")
+                        || (typeof ci === "string" ? ci : "");
+                      const st = String(d.providerOrderStatus || "").toUpperCase();
+                      const stMeta = {
+                        WAITING_SELLER: { label: "⏳ Đang chờ nguồn xử lý (5–15p)", cls: "bg-amber-500/15 text-amber-300 border-amber-500/35" },
+                        COMPLETED: { label: "✅ Nguồn đã hoàn tất", cls: "bg-emerald-500/15 text-emerald-300 border-emerald-500/35" },
+                        CANCELED_REFUNDED: { label: "⚠️ Nguồn hủy — đã hoàn ví khách", cls: "bg-rose-500/15 text-rose-300 border-rose-500/35" },
+                        CANCELED_NO_REFUND: { label: "⚠️ Nguồn hủy — cần kiểm tra hoàn", cls: "bg-rose-500/15 text-rose-300 border-rose-500/35" },
+                        TIMEOUT: { label: "⏰ Quá 48h — cần kiểm tra tay", cls: "bg-orange-500/15 text-orange-300 border-orange-500/35" },
+                      }[st] || null;
+                      return (
+                        <div className="p-3 rounded-lg bg-indigo-950/30 border border-indigo-800/40 text-xs space-y-1.5">
+                          <div className="flex items-center justify-between gap-2 flex-wrap">
+                            <span className="eyebrow text-indigo-300">ĐƠN API BẤT ĐỒNG BỘ (SLOT / DỊCH VỤ)</span>
+                            {stMeta && (
+                              <span className={`text-[10px] font-mono px-2 py-0.5 rounded border ${stMeta.cls}`}>
+                                {stMeta.label}
+                              </span>
+                            )}
+                          </div>
+                          {target && (
+                            <p className="font-mono text-slate-200 break-all">
+                              <span className="text-slate-400">Thông tin khách gửi:</span> <b>{target}</b>
+                            </p>
+                          )}
+                          {d.providerOrderCode && (
+                            <p className="font-mono text-slate-200">
+                              <span className="text-slate-400">Mã đơn nguồn:</span> <code>{d.providerOrderCode}</code>
+                            </p>
+                          )}
+                          {d.providerOrderCompletedAt && (
+                            <p className="font-mono text-slate-400 text-[11px]">
+                              Hoàn tất lúc: {formatDate(d.providerOrderCompletedAt)}
+                            </p>
+                          )}
+                        </div>
+                      );
+                    })()}
+
                     {(d.deliveryError || String(d.deliveryRef || "").endsWith("_WIP")) && d.status !== "DELIVERED" && (
                       <div className="p-3 rounded-lg bg-rose-950/40 border border-rose-800/50 text-xs space-y-2">
                         {d.deliveryError && (

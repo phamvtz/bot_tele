@@ -1,8 +1,9 @@
 import fs from "fs/promises";
 import path from "path";
 import { createHash } from "node:crypto";
-import { request as httpsReq } from "node:https";
-import { request as httpReq } from "node:http";
+import { request as httpsReq, Agent as HttpsAgent } from "node:https";
+import { request as httpReq, Agent as HttpAgent } from "node:http";
+import { createGunzip, createInflate, createBrotliDecompress } from "node:zlib";
 import { checkStock, invalidateStockCache } from "./inventory.js";
 import { broadcastNewOrder, maskBuyerName } from "./broadcast.js";
 import { sendLog } from "./lib/logger.js";
@@ -33,6 +34,17 @@ import {
 } from "./api-provider-balance.js";
 import { getProductTranslations, localizeProduct } from "./product-i18n.js";
 
+const _deliveryHttpsAgent = new HttpsAgent({ keepAlive: true, maxSockets: 16, keepAliveMsecs: 15000 });
+const _deliveryHttpAgent = new HttpAgent({ keepAlive: true, maxSockets: 16, keepAliveMsecs: 15000 });
+
+function decodeHttpStream(res) {
+    const enc = String(res.headers?.["content-encoding"] || "").trim().toLowerCase();
+    if (enc === "gzip" || enc === "x-gzip") return res.pipe(createGunzip());
+    if (enc === "br") return res.pipe(createBrotliDecompress());
+    if (enc === "deflate") return res.pipe(createInflate());
+    return res;
+}
+
 function httpGet(urlStr, headers = {}) {
     return new Promise((resolve, reject) => {
         const url = new URL(urlStr);
@@ -42,13 +54,18 @@ function httpGet(urlStr, headers = {}) {
             port: url.port || (url.protocol === "https:" ? 443 : 80),
             path: url.pathname + url.search,
             method: "GET",
-            headers: { Accept: "application/json", ...headers },
+            family: 4,
+            agent: url.protocol === "https:" ? _deliveryHttpsAgent : _deliveryHttpAgent,
+            headers: { Accept: "application/json", "Accept-Encoding": "gzip, deflate, br", ...headers },
             // Xem chú thích ở api-routes.js httpGetJson: request mang apiKey provider,
             // tắt kiểm tra cert là mời kẻ chặn đường mạng lấy key.
         }, (res) => {
-            let data = "";
-            res.on("data", (c) => data += c);
-            res.on("end", () => {
+            const stream = decodeHttpStream(res);
+            const chunks = [];
+            stream.on("data", (c) => chunks.push(Buffer.isBuffer(c) ? c : Buffer.from(c)));
+            stream.on("error", (e) => reject(new Error(e.message)));
+            stream.on("end", () => {
+                const data = Buffer.concat(chunks).toString("utf8");
                 if (res.statusCode >= 400) {
                     return reject(new Error(`HTTP ${res.statusCode} — ${data.slice(0, 200)}`));
                 }
@@ -72,12 +89,17 @@ function httpPost(urlStr, body, headers = {}) {
             port: url.port || (url.protocol === "https:" ? 443 : 80),
             path: url.pathname + url.search,
             method: "POST",
-            headers: { ...headers, "Content-Length": Buffer.byteLength(bodyStr) },
+            family: 4,
+            agent: url.protocol === "https:" ? _deliveryHttpsAgent : _deliveryHttpAgent,
+            headers: { "Accept-Encoding": "gzip, deflate, br", ...headers, "Content-Length": Buffer.byteLength(bodyStr) },
             // Xem chú thích ở httpGet phía trên.
         }, (res) => {
-            let data = "";
-            res.on("data", (c) => data += c);
-            res.on("end", () => {
+            const stream = decodeHttpStream(res);
+            const chunks = [];
+            stream.on("data", (c) => chunks.push(Buffer.isBuffer(c) ? c : Buffer.from(c)));
+            stream.on("error", (e) => reject(new Error(e.message)));
+            stream.on("end", () => {
+                const data = Buffer.concat(chunks).toString("utf8");
                 if (res.statusCode >= 400) {
                     const err = new Error(`HTTP ${res.statusCode} — ${data.slice(0, 200)}`);
                     err.httpStatus = res.statusCode;

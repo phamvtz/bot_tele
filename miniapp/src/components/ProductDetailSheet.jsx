@@ -23,6 +23,8 @@ export default function ProductDetailSheet({
   onGoTopup,
 }) {
   const [qty, setQty] = useState(1);
+  const [customerEmail, setCustomerEmail] = useState("");
+  const [customerAccountsText, setCustomerAccountsText] = useState("");
   const [couponInput, setCouponInput] = useState("");
   const [appliedCode, setAppliedCode] = useState("");
   const [quote, setQuote] = useState(null);
@@ -30,6 +32,18 @@ export default function ProductDetailSheet({
   const [submittingMethod, setSubmittingMethod] = useState("");
   const [activeTab, setActiveTab] = useState("desc");
   const { showToast } = useToast();
+
+  const inputReqs = product?.purchaseRequirements || null;
+  const needsEmail = Boolean(inputReqs?.needsCustomerEmail);
+  const needsAccounts = Boolean(inputReqs?.needsCustomerAccounts);
+  const parsedAccounts = needsAccounts
+    ? [...new Set(
+        customerAccountsText
+          .split(/\r?\n|,/)
+          .map((s) => s.trim().replace(/^@+/, "").trim())
+          .filter((s) => s.length >= 2 && s.length <= 200 && !/\s/.test(s)),
+      )]
+    : [];
 
   const maxQty =
     product?.stockCount !== null && product?.stockCount !== undefined
@@ -41,10 +55,20 @@ export default function ProductDetailSheet({
   useEffect(() => {
     if (!product) return;
     setQty(1);
+    setCustomerEmail("");
+    setCustomerAccountsText("");
     setCouponInput("");
     setAppliedCode("");
     setActiveTab("desc");
   }, [product?.id]);
+
+  useEffect(() => {
+    if (needsAccounts) {
+      setQty(Math.max(1, Math.min(maxQty, parsedAccounts.length || 1)));
+    } else if (needsEmail) {
+      setQty(1);
+    }
+  }, [needsAccounts, needsEmail, parsedAccounts.length, maxQty]);
 
   useEffect(() => {
     if (!product || product.deliveryMode === "CONTACT") return undefined;
@@ -91,6 +115,25 @@ export default function ProductDetailSheet({
   };
 
   const handleCheckout = async (method) => {
+    if (needsEmail) {
+      const cleanEmail = customerEmail.trim().toLowerCase();
+      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+        hapticNotify("error");
+        showToast(
+          lang === "en" ? "Please enter a valid Gmail address." : lang === "zh" ? "请输入有效的 Gmail 地址。" : "Vui lòng nhập đúng địa chỉ Gmail nhận lời mời.",
+          "error",
+        );
+        return;
+      }
+    }
+    if (needsAccounts && parsedAccounts.length === 0) {
+      hapticNotify("error");
+      showToast(
+        lang === "en" ? "Please enter at least 1 Telegram Bot username." : lang === "zh" ? "请至少输入一个机器人用户名。" : "Vui lòng nhập ít nhất 1 Username Bot Telegram.",
+        "error",
+      );
+      return;
+    }
     hapticImpact("medium");
     setSubmittingMethod(method);
     try {
@@ -98,10 +141,12 @@ export default function ProductDetailSheet({
         method: "POST",
         body: {
           productId: product.id,
-          quantity: qty,
+          quantity: needsEmail ? 1 : (needsAccounts ? parsedAccounts.length : qty),
           couponCode: appliedCode,
           paymentMethod: method,
           clientRef: makeClientRef("ord"),
+          ...(needsEmail ? { customerEmail: customerEmail.trim().toLowerCase() } : {}),
+          ...(needsAccounts ? { customerAccounts: parsedAccounts } : {}),
         },
       });
 
@@ -252,33 +297,70 @@ export default function ProductDetailSheet({
               </div>
             )}
 
-            {/* Chọn số lượng */}
-            <div className="flex items-center justify-between px-3.5 py-2.5 rounded-2xl bg-bg border border-white/[0.07] mb-2.5">
-              <span className="text-[13px] text-zinc-300">{sheetTr(lang, "qtyLabel")}</span>
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  aria-label="-"
-                  disabled={qty <= 1}
-                  onClick={() => setQty((q) => Math.max(1, q - 1))}
-                  className="w-9 h-9 rounded-xl bg-elevated hover:bg-subtle flex items-center justify-center text-zinc-200 disabled:opacity-35"
-                >
-                  <Minus className="w-4 h-4" strokeWidth={1.75} />
-                </button>
-                <span className="w-9 text-center font-mono font-semibold text-[14px] tabular">
-                  {qty}
-                </span>
-                <button
-                  type="button"
-                  aria-label="+"
-                  disabled={qty >= maxQty}
-                  onClick={() => setQty((q) => Math.min(maxQty, q + 1))}
-                  className="w-9 h-9 rounded-xl bg-elevated hover:bg-subtle flex items-center justify-center text-zinc-200 disabled:opacity-35"
-                >
-                  <Plus className="w-4 h-4" strokeWidth={1.75} />
-                </button>
+            {/* Nhập Gmail / Username Bot cho sản phẩm slot hoặc upgrade_account */}
+            {needsEmail && (
+              <div className="mb-3 space-y-1.5">
+                <label className="block text-[12px] text-zinc-300 font-medium">
+                  {lang === "en" ? "📧 Gmail address for invitation (1 per order)" : lang === "zh" ? "📧 接收邀请的 Gmail 邮箱（每单限 1 个）" : "📧 Nhập Gmail nhận lời mời (mỗi đơn 1 Gmail)"}
+                </label>
+                <input
+                  type="email"
+                  value={customerEmail}
+                  onChange={(e) => setCustomerEmail(e.target.value)}
+                  placeholder="ten@gmail.com"
+                  className="w-full h-10 px-3.5 rounded-xl bg-bg border border-white/[0.12] text-[13px] font-mono text-zinc-100 placeholder:font-sans placeholder:text-zinc-500 focus:outline-none focus:border-white/30"
+                />
               </div>
-            </div>
+            )}
+            {needsAccounts && (
+              <div className="mb-3 space-y-1.5">
+                <label className="block text-[12px] text-zinc-300 font-medium">
+                  {lang === "en" ? "🤖 Telegram Bot username(s) (1 per line)" : lang === "zh" ? "🤖 Telegram 机器人用户名（每行一个）" : "🤖 Nhập Username Bot Telegram (mỗi dòng 1 bot, vd: BotFather)"}
+                </label>
+                <textarea
+                  rows={2}
+                  value={customerAccountsText}
+                  onChange={(e) => setCustomerAccountsText(e.target.value)}
+                  placeholder="BotFather"
+                  className="w-full p-3 rounded-xl bg-bg border border-white/[0.12] text-[13px] font-mono text-zinc-100 placeholder:font-sans placeholder:text-zinc-500 focus:outline-none focus:border-white/30 resize-none"
+                />
+                {parsedAccounts.length > 0 && (
+                  <p className="text-[11px] text-emerald-400 font-mono">
+                    {lang === "en" ? `Count: ${parsedAccounts.length}` : lang === "zh" ? `数量：${parsedAccounts.length}` : `Số lượng tính phí: ${parsedAccounts.length} bot`}
+                  </p>
+                )}
+              </div>
+            )}
+
+            {/* Chọn số lượng */}
+            {!needsEmail && !needsAccounts && (
+              <div className="flex items-center justify-between px-3.5 py-2.5 rounded-2xl bg-bg border border-white/[0.07] mb-2.5">
+                <span className="text-[13px] text-zinc-300">{sheetTr(lang, "qtyLabel")}</span>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    aria-label="-"
+                    disabled={qty <= 1}
+                    onClick={() => setQty((q) => Math.max(1, q - 1))}
+                    className="w-9 h-9 rounded-xl bg-elevated hover:bg-subtle flex items-center justify-center text-zinc-200 disabled:opacity-35"
+                  >
+                    <Minus className="w-4 h-4" strokeWidth={1.75} />
+                  </button>
+                  <span className="w-9 text-center font-mono font-semibold text-[14px] tabular">
+                    {qty}
+                  </span>
+                  <button
+                    type="button"
+                    aria-label="+"
+                    disabled={qty >= maxQty}
+                    onClick={() => setQty((q) => Math.min(maxQty, q + 1))}
+                    className="w-9 h-9 rounded-xl bg-elevated hover:bg-subtle flex items-center justify-center text-zinc-200 disabled:opacity-35"
+                  >
+                    <Plus className="w-4 h-4" strokeWidth={1.75} />
+                  </button>
+                </div>
+              </div>
+            )}
 
             {/* Mã giảm giá */}
             <div className="flex gap-2 mb-3">
