@@ -17,6 +17,7 @@ import {
     resolveProviderPurchaseCurrencies,
     buildProviderPurchaseRequest,
     extractApiDeliveryContent,
+    extractApiAsyncFulfillmentMeta,
     isDefinitiveApiCallRejection,
     isApiCallInsufficientBalanceError,
     isApiCallProviderBusyError,
@@ -2157,12 +2158,14 @@ async function deliverApiCall({
             let currencyIdx = 0;
             let busyAttemptsForCurrency = 0;
             let content = null;
+            let asyncMeta = null;
+            const effectiveOrder = persistedOrder || order;
             for (let attempt = 0; ; attempt += 1) {
                 attemptsExecuted = attempt + 1;
                 const activeCurrency = currencyCandidates[currencyIdx];
                 const purchaseReq = buildProviderPurchaseRequest({
                     config,
-                    order: persistedOrder || order,
+                    order: effectiveOrder,
                     orderCode: orderId,
                     foundProduct,
                     attempt: baseApiCallAttempt + attempt,
@@ -2189,6 +2192,14 @@ async function deliverApiCall({
                 try {
                     const data = await httpPost(purchaseReq.url, purchaseReq.body, purchaseReq.headers);
                     content = extractApiDeliveryContent(data);
+                    asyncMeta = extractApiAsyncFulfillmentMeta(data, config);
+                    if (asyncMeta && !asyncMeta.providerCustomerTarget) {
+                        const ci = effectiveOrder?.providerCustomerInput;
+                        const fallbackTarget = typeof ci === "string"
+                            ? ci.trim()
+                            : (ci?.email || (Array.isArray(ci?.accounts) ? ci.accounts.join(", ") : ""));
+                        if (fallbackTarget) asyncMeta.providerCustomerTarget = String(fallbackTarget).trim();
+                    }
                     break;
                 } catch (postErr) {
                     if (isApiCallProviderBusyError(postErr) && busyAttemptsForCurrency < retryDelays.length) {
@@ -2232,6 +2243,13 @@ async function deliverApiCall({
                     deliveryError: null,
                     deliveryWaitReason: null,
                     providerBalanceAtFailure: null,
+                    ...(asyncMeta ? {
+                        providerOrderCode: asyncMeta.providerOrderCode,
+                        providerOrderStatus: asyncMeta.providerOrderStatus,
+                        providerProductType: asyncMeta.providerProductType,
+                        providerCustomerTarget: asyncMeta.providerCustomerTarget || null,
+                        providerOrderCheckedAt: new Date(),
+                    } : {}),
                 },
             });
 

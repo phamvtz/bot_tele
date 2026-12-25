@@ -299,6 +299,44 @@ export function getApiPurchaseRequirements(productOrConfig) {
     return null;
 }
 
+/**
+ * Trích metadata theo dõi đơn bất đồng bộ (`waiting_seller`) từ response mua hàng
+ * (vd. Canboso `slot` / `upgrade_account` trả `status: "paid"`, `fulfillmentStatus: "waiting_seller"`).
+ */
+export function extractApiAsyncFulfillmentMeta(data, config = {}) {
+    if (!data || typeof data !== "object" || data.success === false || data.ok === false) return null;
+    if (detectProviderApiFormat(config) !== "canboso") return null;
+
+    const orderObj = data.order;
+    if (!orderObj || typeof orderObj !== "object") return null;
+    const orderCode = String(orderObj.orderCode || "").trim();
+    if (!orderCode) return null;
+
+    const statusLower = String(orderObj.status || "").trim().toLowerCase();
+    const fulfillLower = String(orderObj.fulfillmentStatus || "").trim().toLowerCase();
+    const isAsyncPending = statusLower === "paid"
+        || fulfillLower === "waiting_seller"
+        || fulfillLower === "processing"
+        || fulfillLower === "pending";
+    if (!isAsyncPending || statusLower === "completed" || fulfillLower === "invited") {
+        return null;
+    }
+
+    const customerTarget = String(
+        orderObj.customerEmail
+        || (Array.isArray(orderObj.customerAccounts) ? orderObj.customerAccounts.join(", ") : "")
+        || "",
+    ).trim();
+
+    return {
+        providerFormat: "canboso",
+        providerOrderCode: orderCode,
+        providerOrderStatus: "WAITING_SELLER",
+        providerProductType: String(orderObj.productType || config.productType || "slot").trim().toLowerCase(),
+        providerCustomerTarget: customerTarget,
+    };
+}
+
 function readStockValueByKey(found, key) {
     if (!found || typeof found !== "object" || !key) return { found: false, value: undefined };
     if (key in found) {
