@@ -16,6 +16,8 @@ import {
 } from "../src/api-provider-balance.js";
 import {
     checkUpstreamPriceDrift,
+    sanitizeUpstreamProductName,
+    syncUpstreamProductNames,
 } from "../src/api-provider-restock.js";
 
 test("isApiCallInsufficientBalanceError nhận diện Canboso 'Wallet balance is not enough' và 'Số dư ví không đủ'", () => {
@@ -244,4 +246,70 @@ test("checkUpstreamPriceDrift cảnh báo bán lỗ (+ tự ẩn nếu bật) v�
     assert.equal(dms.length, 2);
     assert.match(dms[0].text, /CẢNH BÁO BÁN LỖ/);
     assert.match(dms[1].text, /GIÁ GỐC NGUỒN API VỪA TĂNG/);
+});
+
+test("sanitizeUpstreamProductName & syncUpstreamProductNames tự đổi tên khi nguồn đổi, gỡ giá gốc, giữ tên cũ lần đầu", async () => {
+    assert.equal(
+        sanitizeUpstreamProductName("CHATGPT PLUS UPI 120K/4.8$ 25D Warranty GMAIL/CUSTOM DOMAIN"),
+        "CHATGPT PLUS UPI 25D Warranty GMAIL/CUSTOM DOMAIN",
+    );
+    assert.equal(
+        sanitizeUpstreamProductName("Gemini Pro 18 MONTHS No Warranty 13000/0.5"),
+        "Gemini Pro 18 MONTHS No Warranty",
+    );
+    assert.equal(
+        sanitizeUpstreamProductName("Veo3 45K Credits (W25D)"),
+        "Veo3 45K Credits (W25D)",
+    );
+
+    const updated = [];
+    const prisma = {
+        product: {
+            async update({ where, data }) {
+                updated.push({ id: where.id, data });
+                return { id: where.id, ...data };
+            },
+        },
+    };
+    const dms = [];
+    const bot = { telegram: { async sendMessage(id, text) { dms.push({ id, text }); } } };
+    const product = {
+        id: "p-bunnies-2",
+        name: "CHATGPT PLUS UPI 7D Warranty (GMAIL/CUSTOM DOMAIN)",
+        price: 150000,
+        deliveryMode: "API_CALL",
+        payload: JSON.stringify({ apiFormat: "bunnies" }),
+    };
+    const nextSnapshot = { "p-bunnies-2": { stock: 24, updatedAt: 1000 } };
+
+    // Lượt 1 (chưa có baseline upstreamName) -> chỉ lưu baseline, không đổi tên
+    const r1 = await syncUpstreamProductNames({
+        prisma,
+        bot,
+        products: [product],
+        itemById: new Map([["p-bunnies-2", { id: 2, name: "CHATGPT PLUS UPI 90K/3.5$ 7D Warranty GMAIL/CUSTOM DOMAIN", price_vnd: 90000 }]]),
+        nextSnapshot,
+        cfg: { autoSyncNameEnabled: true },
+        env: { ADMIN_IDS: "888" },
+    });
+    assert.equal(r1.snapshotChanged, true);
+    assert.equal(r1.renamed.length, 0);
+    assert.equal(updated.length, 0);
+
+    // Lượt 2 (nguồn đổi 7D -> 25D Warranty) -> tự đổi tên, gỡ 120K/4.8$, báo admin
+    const r2 = await syncUpstreamProductNames({
+        prisma,
+        bot,
+        products: [product],
+        itemById: new Map([["p-bunnies-2", { id: 2, name: "CHATGPT PLUS UPI 120K/4.8$ 25D Warranty GMAIL/CUSTOM DOMAIN", price_vnd: 120000 }]]),
+        nextSnapshot,
+        cfg: { autoSyncNameEnabled: true },
+        env: { ADMIN_IDS: "888" },
+    });
+    assert.equal(r2.renamed.length, 1);
+    assert.equal(updated.length, 1);
+    assert.equal(updated[0].data.name, "CHATGPT PLUS UPI 25D Warranty GMAIL/CUSTOM DOMAIN");
+    assert.equal(product.name, "CHATGPT PLUS UPI 25D Warranty GMAIL/CUSTOM DOMAIN");
+    assert.equal(dms.length, 1);
+    assert.match(dms[0].text, /25D Warranty/);
 });

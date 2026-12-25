@@ -7,6 +7,7 @@ import { escapeHtml, renderTelegramEmoji } from "./bot-ui/format.js";
 import { DEFAULT_ICONS, getMenuIconIds, getMenuIcons, iconOf } from "./menu-config.js";
 import { getUsdVndRate } from "./payment/crypto.js";
 import { sendLog } from "./lib/logger.js";
+import { getProductTranslations, setProductTranslation } from "./product-i18n.js";
 
 export const RESTOCK_SNAPSHOT_SETTING_KEY = "api_stock_restock_snapshot";
 export const DEFAULT_API_STOCK_NOTIFY_INTERVAL_SEC = 30;
@@ -52,6 +53,7 @@ export async function getApiStockNotifyConfig({ prisma, env = process.env, now =
         "LOW_STOCK_USER_NOTIFY_THRESHOLD",
         "API_PRICE_DRIFT_WARN_ENABLED",
         "API_AUTO_DISABLE_ON_LOSS",
+        "API_AUTO_SYNC_NAME_ENABLED",
     ];
     const dbMap = {};
     if (prisma?.setting?.findMany) {
@@ -96,6 +98,8 @@ export async function getApiStockNotifyConfig({ prisma, env = process.env, now =
     const priceDriftEnabled = String(rawPriceDrift).trim().toLowerCase() !== "false";
     const rawAutoDisableLoss = dbMap.API_AUTO_DISABLE_ON_LOSS ?? env.API_AUTO_DISABLE_ON_LOSS ?? "false";
     const autoDisableOnLoss = String(rawAutoDisableLoss).trim().toLowerCase() === "true";
+    const rawAutoSyncName = dbMap.API_AUTO_SYNC_NAME_ENABLED ?? env.API_AUTO_SYNC_NAME_ENABLED ?? "true";
+    const autoSyncNameEnabled = String(rawAutoSyncName).trim().toLowerCase() !== "false";
 
     _configCache = {
         enabled,
@@ -106,9 +110,145 @@ export async function getApiStockNotifyConfig({ prisma, env = process.env, now =
         lowStockThreshold,
         priceDriftEnabled,
         autoDisableOnLoss,
+        autoSyncNameEnabled,
     };
     _configCacheAt = ts;
     return _configCache;
+}
+
+/**
+ * Làm sạch tên sản phẩm từ nguồn API trước khi tự đồng bộ tên sang shop:
+ * gỡ các cụm cặp giá gốc gắn trong tên như `120K/4.8$`, `90K/3.5$`, `13000/0.5`, `$4.8/120K`
+ * để không làm lộ giá nhập thấp hơn giá bán trên nút sản phẩm của shop.
+ */
+export function sanitizeUpstreamProductName(rawName) {
+    let s = String(rawName || "").trim();
+    if (!s) return "";
+    s = s.replace(
+        /\s*\(?\s*(?:\d+(?:[.,]\d+)?\s*(?:k|đ|d|vnd)?\s*\/\s*\$?\s*\d+(?:[.,]\d+)?\s*\$?|\$\s*\d+(?:[.,]\d+)?\s*\/\s*\d+(?:[.,]\d+)?\s*(?:k|đ|d|vnd)?)\s*\)?/gi,
+        " ",
+    );
+    return s.replace(/\s{2,}/g, " ").trim();
+}
+
+/**
+ * Tự động đồng bộ tên sản phẩm khi nhà cung cấp API đổi tên (vd. Bunnies đổi 7D → 25D Warranty).
+ * - Lần đầu thấy sản phẩm: chỉ ghi mốc `upstreamName` vào snapshot, KHÔNG ghi đè tên admin đã đặt.
+ * - Khi `upstreamName` từ nguồn thay đổi so với mốc trước đó: tự làm sạch cặp giá nguồn,
+ *   cập nhật `product.name` + bản dịch `en`/`zh`, xóa cache danh mục và nhắn báo Admin.
+ */
+export async function syncUpstreamProductNames({
+    prisma,
+    bot = null,
+    products = [],
+    itemById = new Map(),
+    nextSnapshot = {},
+    cfg = {},
+    now = () => Date.now(),
+    env = process.env,
+} = {}) {
+    const out = { checked: 0, renamed: [], snapshotChanged: false };
+    if (!itemById || itemById.size === 0 || !products?.length) return out;
+
+    const ts = now();
+    const adminIds = getAdminIds(env);
+    let translationsCache = null;
+
+    for (const product of products) {
+        const upItem = itemById.get(product.id);
+        if (!upItem) continue;
+        const rawUpName = String(upItem.name ?? upItem.title ?? upItem.product_name ?? "").trim();
+        if (!rawUpName) continue;
+
+        out.checked += 1;
+        const entry = nextSnapshot[product.id];
+        const prevUpName = String(entry?.upstreamName || "").trim();
+
+        if (!prevUpName) {
+            if (entry) {
+                entry.upstreamName = rawUpName;
+            } else {
+                nextSnapshot[product.id] = { stock: 0, updatedAt: ts, upstreamName: rawUpName };
+            }
+            out.snapshotChanged = true;
+            continue;
+        }
+
+        if (prevUpName === rawUpName) continue;
+
+        // Nguồn vừa đổi tên thực sự!
+        if (entry) {
+            entry.upstreamName = rawUpName;
+        } else {
+            nextSnapshot[product.id] = { stock: 0, updatedAt: ts, upstreamName: rawUpName };
+        }
+        out.snapshotChanged = true;
+
+        if (!cfg.autoSyncNameEnabled) continue;
+
+        const cleanName = sanitizeUpstreamProductName(rawUpName);
+        if (!cleanName || cleanName === product.name) continue;
+
+        const oldName = product.name;
+        if (prisma?.product?.update) {
+            try {
+                await prisma.product.update({ where: { id: product.id }, data: { name: cleanName } });
+                product.name = cleanName;
+                invalidateCategoryCache();
+            } catch (err) {
+                console.error(`[api-restock] auto sync name failed for ${product.id}:`, err.message);
+                continue;
+            }
+        } else {
+            product.name = cleanName;
+        }
+
+        // Đồng bộ tên trong bản dịch EN/ZH để khách nước ngoài không thấy tên/bảo hành cũ
+        try {
+            if (!translationsCache) {
+                translationsCache = await getProductTranslations().catch(() => ({}));
+            }
+            const curTrans = translationsCache?.[product.id];
+            if (curTrans && typeof curTrans === "object") {
+                const nextTrans = { ...curTrans };
+                if (nextTrans.en?.name) nextTrans.en = { ...nextTrans.en, name: cleanName };
+                if (nextTrans.zh?.name) {
+                    const nextZh = { ...nextTrans.zh };
+                    delete nextZh.name;
+                    nextTrans.zh = nextZh;
+                }
+                await setProductTranslation(product.id, nextTrans).catch(() => {});
+            }
+        } catch {}
+
+        const parsedCfg = parseApiCallConfig(product);
+        const unitInfo = extractProviderUnitCost(upItem, { apiFormat: parsedCfg?.apiFormat || "standard" });
+        const costHint = unitInfo?.unitCost
+            ? `${Math.round(unitInfo.unitCost).toLocaleString("vi-VN")} ${unitInfo.unit || "VND"}`
+            : "—";
+
+        out.renamed.push({ id: product.id, oldName, newName: cleanName, rawUpstreamName: rawUpName });
+
+        const text = (
+            `🔄 <b>ĐÃ TỰ ĐỔI TÊN SẢN PHẨM THEO NGUỒN API</b>\n` +
+            `━━━━━━━━━━━━━━━━\n` +
+            `📛 <b>Tên cũ:</b> <s>${escapeHtml(oldName)}</s>\n` +
+            `✅ <b>Tên mới:</b> <b>${escapeHtml(cleanName)}</b>\n` +
+            `🌐 <b>Tên gốc nguồn:</b> <code>${escapeHtml(rawUpName)}</code>\n` +
+            `💵 <b>Giá bán:</b> ${Number(product.price || 0).toLocaleString("vi-VN")}đ · <b>Giá nguồn:</b> ${escapeHtml(costHint)}\n` +
+            `\n💡 <i>Kiểm tra lại mô tả bảo hành & giá bán nếu nguồn đổi gói bảo hành.</i>`
+        );
+        if (bot?.telegram && adminIds.length) {
+            await Promise.allSettled(
+                adminIds.map((id) =>
+                    bot.telegram.sendMessage(id, text, { parse_mode: "HTML", disable_web_page_preview: true }),
+                ),
+            );
+        }
+        sendLog("INFO", `🔄 Tự đổi tên SP API: "${oldName}" → "${cleanName}" (nguồn: ${rawUpName})`);
+    }
+
+    return out;
 }
 
 const PRICE_DRIFT_COOLDOWN_MS = 6 * 60 * 60 * 1000;
@@ -230,6 +370,9 @@ export function parseStockSnapshot(raw) {
         if (lowAt > 0) {
             normalized.lowStockNotifiedAt = lowAt;
         }
+        if (typeof entry.upstreamName === "string" && entry.upstreamName.trim()) {
+            normalized.upstreamName = entry.upstreamName.trim();
+        }
         out[id] = normalized;
     }
     return out;
@@ -282,9 +425,12 @@ export function evaluateApiStockSnapshots({
         const diff = currentStock - previousStock;
         const prevNotified = Boolean(prevEntry.lowStockNotified);
         const prevLowAt = Number(prevEntry.lowStockNotifiedAt) || 0;
+        const prevUpName = typeof prevEntry.upstreamName === "string" && prevEntry.upstreamName.trim()
+            ? prevEntry.upstreamName.trim()
+            : "";
 
         if (diff >= threshold) {
-            const nextEntry = { stock: currentStock, updatedAt: now };
+            const nextEntry = { stock: currentStock, updatedAt: now, ...(prevUpName ? { upstreamName: prevUpName } : {}) };
             if (lowThreshold >= 2 && currentStock >= lowThreshold) {
                 if (prevLowAt > 0) nextEntry.lowStockNotifiedAt = prevLowAt;
             } else {
@@ -300,7 +446,7 @@ export function evaluateApiStockSnapshots({
                 addedCount: diff,
             });
         } else if (currentStock < previousStock) {
-            const nextEntry = { stock: currentStock, updatedAt: now };
+            const nextEntry = { stock: currentStock, updatedAt: now, ...(prevUpName ? { upstreamName: prevUpName } : {}) };
             if (lowThreshold >= 2 && currentStock >= lowThreshold) {
                 if (prevLowAt > 0) nextEntry.lowStockNotifiedAt = prevLowAt;
             } else if (
@@ -321,7 +467,7 @@ export function evaluateApiStockSnapshots({
             nextSnapshot[product.id] = nextEntry;
             changed = true;
         } else if (lowThreshold >= 2 && currentStock >= lowThreshold && prevNotified) {
-            const nextEntry = { stock: previousStock, updatedAt: prevEntry.updatedAt || now };
+            const nextEntry = { stock: previousStock, updatedAt: prevEntry.updatedAt || now, ...(prevUpName ? { upstreamName: prevUpName } : {}) };
             if (prevLowAt > 0) nextEntry.lowStockNotifiedAt = prevLowAt;
             nextSnapshot[product.id] = nextEntry;
             changed = true;
@@ -515,7 +661,25 @@ export async function pollApiStockRestockOnce({
         now: ts,
     });
 
-    if (changed) {
+    let nameSyncChanged = false;
+    if (itemById.size > 0) {
+        const nameRes = await syncUpstreamProductNames({
+            prisma,
+            bot,
+            products,
+            itemById,
+            nextSnapshot,
+            cfg,
+            now,
+            env,
+        }).catch((e) => {
+            console.error("[api-restock] syncUpstreamProductNames error:", e.message);
+            return { snapshotChanged: false };
+        });
+        nameSyncChanged = Boolean(nameRes?.snapshotChanged);
+    }
+
+    if (changed || nameSyncChanged) {
         if (snapshotState) snapshotState.data = nextSnapshot;
         if (prisma?.setting?.upsert) {
             await prisma.setting.upsert({

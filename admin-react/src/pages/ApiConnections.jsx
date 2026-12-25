@@ -97,6 +97,7 @@ export default function ApiConnections() {
   const lowBalWarnVnd = notifyDraft.API_LOW_BALANCE_WARN_VND ?? settings.API_LOW_BALANCE_WARN_VND ?? "200000";
   const priceDriftEnabled = (notifyDraft.API_PRICE_DRIFT_WARN_ENABLED ?? settings.API_PRICE_DRIFT_WARN_ENABLED ?? "true") !== "false";
   const autoDisableOnLoss = (notifyDraft.API_AUTO_DISABLE_ON_LOSS ?? settings.API_AUTO_DISABLE_ON_LOSS ?? "false") === "true";
+  const autoSyncNameEnabled = (notifyDraft.API_AUTO_SYNC_NAME_ENABLED ?? settings.API_AUTO_SYNC_NAME_ENABLED ?? "true") !== "false";
 
   const notifyMut = useMutation({
     mutationFn: (patch) => api.updateSettings(patch),
@@ -527,6 +528,16 @@ export default function ApiConnections() {
             />
             TỰ ẨN NẾU BÁN LỖ
           </label>
+          <label className="flex items-center gap-2 pb-1.5 text-xs font-mono text-slate-300 cursor-pointer select-none"
+            title="Khi nguồn API đổi tên/gói bảo hành, bot tự đổi tên theo (tự gỡ cặp giá gốc trong tên nguồn) và báo Admin">
+            <input
+              type="checkbox"
+              checked={autoSyncNameEnabled}
+              onChange={(e) => setNotifyDraft((p) => ({ ...p, API_AUTO_SYNC_NAME_ENABLED: e.target.checked ? "true" : "false" }))}
+              className="accent-emerald-500"
+            />
+            TỰ ĐỔI TÊN THEO NGUỒN
+          </label>
           <button
             type="button"
             disabled={notifyMut.isPending}
@@ -540,6 +551,7 @@ export default function ApiConnections() {
               API_LOW_BALANCE_WARN_VND: String(lowBalWarnVnd || "200000"),
               API_PRICE_DRIFT_WARN_ENABLED: priceDriftEnabled ? "true" : "false",
               API_AUTO_DISABLE_ON_LOSS: autoDisableOnLoss ? "true" : "false",
+              API_AUTO_SYNC_NAME_ENABLED: autoSyncNameEnabled ? "true" : "false",
             })}
             className="flex items-center gap-1.5 px-3.5 py-1.5 bg-indigo-600 hover:bg-indigo-500 text-white rounded-md text-xs font-mono font-medium transition-colors disabled:opacity-50 cursor-pointer"
           >

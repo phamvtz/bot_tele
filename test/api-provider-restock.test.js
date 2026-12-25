@@ -188,6 +188,7 @@ test("pollApiStockRestockOnce: lọc danh mục ẩn, gửi cả khách hàng v�
             lowStockThreshold: 5,
             priceDriftEnabled: true,
             autoDisableOnLoss: false,
+            autoSyncNameEnabled: true,
         });
 
         // Lượt 1: baseline = 0
