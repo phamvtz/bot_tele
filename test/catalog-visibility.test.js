@@ -36,10 +36,29 @@ test("splitCategoriesByVisibility & filterProductsByVisibleCategories ẩn SP th
     assert.equal(isProductHiddenByCategory({ id: "z", categoryId: null }, hiddenCategoryIds), false);
 });
 
+const SORT_CAT_ID = "cat-sort";
+const SORT_PRODS = [
+    { id: "s1", name: "Out 1", categoryId: SORT_CAT_ID, deliveryMode: "STOCK_LINES", price: 10000, isActive: true, unlisted: false },
+    { id: "s2", name: "Out 2", categoryId: SORT_CAT_ID, deliveryMode: "STOCK_LINES", price: 10000, isActive: true, unlisted: false },
+    { id: "s3", name: "Out 3", categoryId: SORT_CAT_ID, deliveryMode: "STOCK_LINES", price: 10000, isActive: true, unlisted: false },
+    { id: "s4", name: "Out 4", categoryId: SORT_CAT_ID, deliveryMode: "STOCK_LINES", price: 10000, isActive: true, unlisted: false },
+    { id: "s5", name: "Out 5", categoryId: SORT_CAT_ID, deliveryMode: "STOCK_LINES", price: 10000, isActive: true, unlisted: false },
+    { id: "s6", name: "Out 6", categoryId: SORT_CAT_ID, deliveryMode: "STOCK_LINES", price: 10000, isActive: true, unlisted: false },
+    { id: "s7", name: "In 7 (page 2 originally)", categoryId: SORT_CAT_ID, deliveryMode: "STOCK_LINES", price: 10000, isActive: true, unlisted: false },
+    { id: "s8", name: "In 8 (page 2 originally)", categoryId: SORT_CAT_ID, deliveryMode: "STOCK_LINES", price: 10000, isActive: true, unlisted: false },
+];
+const SORT_STOCK = new Map([
+    ["s1", 0], ["s2", 0], ["s3", 0], ["s4", 0], ["s5", 0], ["s6", 0],
+    ["s7", 231], ["s8", 5],
+]);
+
 const prismaModels = {
     category: {
         async findMany() { return CATS; },
         async findUnique({ where }) {
+            if (where.id === SORT_CAT_ID) {
+                return { id: SORT_CAT_ID, name: "CAPCUT PRO", isActive: true, order: 5, products: SORT_PRODS };
+            }
             const cat = CATS.find((c) => c.id === where.id);
             if (!cat) return null;
             return { ...cat, products: PRODS.filter((p) => p.categoryId === cat.id) };
@@ -49,7 +68,12 @@ const prismaModels = {
         async findMany() { return PRODS; },
     },
     stockItem: {
-        async count() { return 5; },
+        async count({ where }) {
+            if (where?.productId && SORT_STOCK.has(where.productId)) {
+                return SORT_STOCK.get(where.productId);
+            }
+            return 5;
+        },
     },
 };
 
@@ -72,8 +96,38 @@ const {
     getHiddenCategoryIds,
     getCategoryById,
     renderAllProducts,
+    renderProductsInCategory,
+    sortProductsInStockFirst,
     invalidateCategoryCache,
 } = await import("../src/category.js");
+
+test("sortProductsInStockFirst & renderProductsInCategory đưa sản phẩm còn hàng lên đầu trang 1 và giữ nguyên thứ tự nội bộ", async () => {
+    const ordered = sortProductsInStockFirst(
+        [
+            { id: "a", deliveryMode: "STOCK_LINES" },
+            { id: "b", deliveryMode: "API_CALL" },
+            { id: "c", deliveryMode: "TEXT" },
+            { id: "d", deliveryMode: "API_CALL" },
+        ],
+        new Map([["a", 0], ["b", 0], ["d", 12]]),
+    );
+    assert.deepEqual(ordered.map((p) => p.id), ["c", "d", "a", "b"]);
+
+    invalidateCategoryCache();
+    const ui = await renderProductsInCategory(SORT_CAT_ID, 1, { lang: "vi" });
+    const productCallbacks = ui.keyboard.reply_markup.inline_keyboard
+        .flat()
+        .map((b) => b.callback_data)
+        .filter((cb) => typeof cb === "string" && cb.startsWith("product:"));
+    assert.deepEqual(productCallbacks, [
+        "product:s7",
+        "product:s8",
+        "product:s1",
+        "product:s2",
+        "product:s3",
+        "product:s4",
+    ]);
+});
 
 test("category.js: danh mục ẩn (CHATGPT, API CLAUDE) bị loại khỏi getCategoryById và renderAllProducts", async () => {
     invalidateCategoryCache();

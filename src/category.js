@@ -34,6 +34,25 @@ function categoryCopy(lang = "vi") {
     return CATEGORY_COPY[lang] || CATEGORY_COPY.vi;
 }
 
+/**
+ * Đưa sản phẩm còn hàng (cùng điều kiện nút xanh của keyboard) lên đầu danh sách,
+ * giữ nguyên thứ tự gốc (`createdAt: desc`) bên trong nhóm còn hàng và nhóm hết hàng.
+ */
+export function sortProductsInStockFirst(products, stockById) {
+    if (!Array.isArray(products) || products.length <= 1) return products || [];
+    return products
+        .map((product, index) => ({
+            product,
+            index,
+            inStock: isProductInStock(product, stockById?.get(product?.id)),
+        }))
+        .sort((a, b) => {
+            if (a.inStock !== b.inStock) return a.inStock ? -1 : 1;
+            return a.index - b.index;
+        })
+        .map((entry) => entry.product);
+}
+
 const _cache = new Map();
 let _categoryCacheVersion = 0;
 function cacheGet(key) {
@@ -202,12 +221,12 @@ export async function renderAllProducts(page = 1, { lang = "vi", telegramId = nu
     const totalPages = Math.max(1, Math.ceil(products.length / ALL_PRODUCTS_PAGE_SIZE));
     const safePage = Math.min(Math.max(Number(page) || 1, 1), totalPages);
     const start = (safePage - 1) * ALL_PRODUCTS_PAGE_SIZE;
-    // Áp flash sale CHỈ cho trang đang hiện — chạy song song với getStockCounts.
-    const pageSlice = products.slice(start, start + ALL_PRODUCTS_PAGE_SIZE);
-    const [flashById, stockById] = await Promise.all([
-        flashOffersById(pageSlice, { telegramId, isAdmin }),
-        getStockCounts(pageSlice, { forceRefresh }),
-    ]);
+    // Lấy tồn kho trước rồi sắp xếp còn hàng lên đầu trước khi cắt trang
+    // để sản phẩm còn hàng ở trang sau không bị kẹt dưới sản phẩm hết hàng.
+    const stockById = await getStockCounts(products, { forceRefresh });
+    const sortedProducts = sortProductsInStockFirst(products, stockById);
+    const pageSlice = sortedProducts.slice(start, start + ALL_PRODUCTS_PAGE_SIZE);
+    const flashById = await flashOffersById(pageSlice, { telegramId, isAdmin });
     const visibleProducts = pageSlice.map((p) => (p ? applyOfferToProduct(p, flashById.get(String(p.id)) || null) : p));
 
     const rows = visibleProducts.map((product) => [{
@@ -267,11 +286,13 @@ export async function renderProductsInCategory(categoryId, page = 1, { lang = "v
     const totalPages = Math.max(1, Math.ceil(products.length / PRODUCT_PAGE_SIZE));
     const safePage = Math.min(Math.max(Number(page) || 1, 1), totalPages);
     const start = (safePage - 1) * PRODUCT_PAGE_SIZE;
-    const pageSlice = products.slice(start, start + PRODUCT_PAGE_SIZE);
+    // Lấy tồn kho cả danh mục trước khi phân trang để hàng còn luôn nổi lên đầu trang 1.
+    const stockById = await getStockCounts(products, { forceRefresh });
+    const sortedProducts = sortProductsInStockFirst(products, stockById);
+    const pageSlice = sortedProducts.slice(start, start + PRODUCT_PAGE_SIZE);
     // soldById từng được fetch ở đây nhưng KHÔNG dùng trong render (compactProductLabel
     // chỉ đọc stockById; productsMessage không nhận soldById) → bỏ để tiết kiệm 1 query.
-    const [stockById, emojiById, flashById] = await Promise.all([
-        getStockCounts(pageSlice, { forceRefresh }),
+    const [emojiById, flashById] = await Promise.all([
         getProductEmojis(pageSlice),
         flashOffersById(pageSlice, { telegramId, isAdmin }),
     ]);
