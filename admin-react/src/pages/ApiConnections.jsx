@@ -15,10 +15,17 @@ function pick(obj, candidates) {
   for (const k of candidates) if (obj[k] !== undefined && obj[k] !== null) return obj[k];
   return "";
 }
-function guessId(p)    { return String(pick(p, ["id","ID","productId","service_id","code","product","slug"]) || ""); }
+function guessId(p)    { return String(pick(p, ["productId","id","ID","service_id","code","product","slug"]) || ""); }
 function guessName(p)  { return String(pick(p, ["name","title","Name","product_name","service_name","label","description"]) || ""); }
-function guessPrice(p) { return Number(pick(p, ["price_vnd","priceCtvVnd","priceBotVnd","price","Price","cost","amount","original_price","sell_price"]) || 0); }
-function guessStock(p) { const v = pick(p, ["available_quantity","available_stock","stock","quantity","available","qty","inStock","in_stock"]); return v !== "" ? v : undefined; }
+function guessPrice(p) {
+  if (p?.price && typeof p.price === "object" && p.price.amount !== undefined) return Number(p.price.amount) || 0;
+  return Number(pick(p, ["price_vnd","priceCtvVnd","priceBotVnd","price","Price","cost","amount","original_price","sell_price"]) || 0);
+}
+function guessStock(p) {
+  if (p?.availability && typeof p.availability === "object" && p.availability.available !== undefined) return p.availability.available;
+  const v = pick(p, ["available_quantity","available_stock","stock","quantity","available","qty","inStock","in_stock"]);
+  return v !== "" ? v : undefined;
+}
 function guessDesc(p)  { return String(pick(p, ["description","desc","detail","content","note","info","remark","product_description","short_description"]) || ""); }
 
 export default function ApiConnections() {
@@ -214,9 +221,18 @@ export default function ApiConnections() {
 
   function handleFormatChange(e) {
     const nextFmt = e.target.value;
-    const isDefaultList = (v) => !v || v === "/products" || v === "/api/v1/products" || v === "/api/v1/shop/products" || v === "/api/v1/telehub/products" || v === "/v1/buyer/products";
-    const isDefaultBuy = (v) => !v || v === "/orders" || v === "/api/v1/orders" || v === "/api/v1/shop/buy" || v === "/api/v1/telehub/buy" || v === "/v1/buyer/orders";
+    const isDefaultList = (v) => !v || v === "/products" || v === "/api/v1/products" || v === "/api/v1/shop/products" || v === "/api/v1/telehub/products" || v === "/v1/buyer/products" || v === "/api/v2/telegram-buyer/products";
+    const isDefaultBuy = (v) => !v || v === "/orders" || v === "/api/v1/orders" || v === "/api/v1/shop/buy" || v === "/api/v1/telehub/buy" || v === "/v1/buyer/orders" || v === "/api/v2/telegram-buyer/purchase";
     setForm((prev) => {
+      if (nextFmt === "canboso") {
+        return {
+          ...prev,
+          apiFormat: nextFmt,
+          authMode: "x-api-key",
+          listEndpoint: isDefaultList(prev.listEndpoint) ? "/api/v2/telegram-buyer/products" : prev.listEndpoint,
+          purchaseEndpoint: isDefaultBuy(prev.purchaseEndpoint) ? "/api/v2/telegram-buyer/purchase" : prev.purchaseEndpoint,
+        };
+      }
       if (nextFmt === "tfymmo") {
         return {
           ...prev,
@@ -679,7 +695,11 @@ export default function ApiConnections() {
               <option value="telehub">QwanHai / Telehub API v1 (/api/v1/telehub/products & /api/v1/telehub/buy)</option>
               <option value="bunnies">Bunnies Shop Worker API v1 (/api/v1/products & /api/v1/orders — category_id)</option>
               <option value="tfymmo">TFYMMO Buyer API v1 (/v1/buyer/products & /v1/buyer/orders)</option>
+              <option value="canboso">Canboso Buyer API v2 (/api/v2/telegram-buyer/products & /purchase)</option>
             </select>
+            {form.apiFormat === "canboso" && (
+              <p className="text-[11px] text-cyan-400 mt-1">Tự gửi header <code>X-Api-Key</code> + <code>Idempotency-Key</code>, đọc tồn kho <code>availability.available</code>, giá <code>price.amount</code>, hỗ trợ cả gói <code>slot</code> (Gmail) & <code>upgrade_account</code> (username bot).</p>
+            )}
             {form.apiFormat === "tfymmo" && (
               <p className="text-[11px] text-cyan-400 mt-1">Tự gửi header <code>X-Api-Key</code>, body <code>{"{ productId, qty, requestId, currency }"}</code>, đọc ví <code>/v1/buyer/wallet</code> và trích <code>order.deliveredKey</code>.</p>
             )}

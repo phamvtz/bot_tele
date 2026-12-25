@@ -20,6 +20,7 @@ import {
     extractProviderStockCount,
     hasTrackedStockCount,
     isProductInStock,
+    getApiPurchaseRequirements,
 } from "../src/api-provider.js";
 
 test("buildProviderHeaders hỗ trợ các authMode và không chèn Content-Type undefined cho GET", () => {
@@ -570,6 +571,129 @@ test("QwanHaiShop Telehub API v1 (telehub): detect format, config defaults, buy 
     };
     assert.equal(isDefinitiveApiCallRejection(tunvn409), true);
     assert.equal(isApiCallProviderBusyError(tunvn409), true);
+});
+
+test("Canboso Buyer API v2 (canboso): detect, nested stock/price, account + slot + upgrade_account requests & responses", () => {
+    assert.equal(detectProviderApiFormat({ baseUrl: "https://canboso.com" }), "canboso");
+    assert.equal(detectProviderApiFormat({ purchaseEndpoint: "/api/v2/telegram-buyer/purchase" }), "canboso");
+
+    const acctItem = {
+        productId: "6b2d2880a3097384b5865f5c",
+        name: "CapCut Pro VIP 6-7 Tháng - BHF",
+        productType: "account",
+        price: { amount: 223000, currency: "VND" },
+        availability: { available: 5, sold: 485 },
+        purchaseRequirements: {},
+    };
+    const cfgAcct = parseApiCallConfig({
+        baseUrl: "https://canboso.com/",
+        apiFormat: "canboso",
+        authMode: "x-api-key",
+        apiKey: "tgb_test_key",
+        listEndpoint: "/api/v2/telegram-buyer/products",
+        purchaseEndpoint: "/api/v2/telegram-buyer/purchase",
+        providerProductId: acctItem.productId,
+        productType: "account",
+    });
+    assert.equal(cfgAcct?.idField, "productId");
+    assert.equal(cfgAcct?.stockField, "availability.available");
+    assert.equal(cfgAcct?.balanceEndpoint, "/api/v2/telegram-buyer/balance");
+    assert.equal(extractProviderStockCount(acctItem, { stockField: cfgAcct.stockField }), 5);
+    assert.equal(evaluateProviderStock(acctItem, { quantity: 6, stockField: cfgAcct.stockField }).outOfStock, true);
+    assert.equal(evaluateProviderStock(acctItem, { quantity: 2, stockField: cfgAcct.stockField }).outOfStock, false);
+    assert.deepEqual(extractProviderUnitCost(acctItem, { apiFormat: "canboso" }), { unitCost: 223000, unit: "VND" });
+    assert.equal(getApiPurchaseRequirements(cfgAcct), null);
+
+    const buyAcct = buildProviderPurchaseRequest({
+        config: cfgAcct,
+        order: { id: "ord-cb-1", quantity: 2 },
+        orderCode: "ORDCB1",
+        foundProduct: acctItem,
+    });
+    assert.equal(buyAcct.url, "https://canboso.com/api/v2/telegram-buyer/purchase");
+    assert.equal(buyAcct.headers["X-Api-Key"], "tgb_test_key");
+    assert.ok(buyAcct.headers["Idempotency-Key"]);
+    assert.deepEqual(buyAcct.body, { product_id: acctItem.productId, quantity: 2 });
+
+    assert.equal(
+        extractApiDeliveryContent({
+            success: true,
+            lang: "vi",
+            order: { orderCode: "ORD1", status: "completed", productType: "account" },
+            payment: { amount: 446000, currency: "VND", balance: 100000 },
+            delivery: {
+                accounts: [{ user: "u1@mail.com", password: "pw1", verifyEmail: "rec@mail.com" }],
+            },
+        }),
+        "u1@mail.com | pw1 | rec@mail.com",
+    );
+
+    const cfgSlot = parseApiCallConfig({
+        ...cfgAcct,
+        providerProductId: "6b07c88a3eee0b05f307a982",
+        productType: "slot",
+        purchaseRequirements: { customerEmail: true, quantityFixed: 1 },
+    });
+    assert.deepEqual(getApiPurchaseRequirements(cfgSlot), {
+        needsCustomerEmail: true,
+        needsCustomerAccounts: false,
+        quantityFixed: 1,
+        productType: "slot",
+    });
+    assert.throws(() => buildProviderPurchaseRequest({ config: cfgSlot, order: { id: "ord-cb-2", quantity: 1 } }));
+    const buySlot = buildProviderPurchaseRequest({
+        config: cfgSlot,
+        order: { id: "ord-cb-2", quantity: 1, providerCustomerInput: { email: "buyer@gmail.com" } },
+    });
+    assert.deepEqual(buySlot.body, {
+        product_id: "6b07c88a3eee0b05f307a982",
+        quantity: 1,
+        customer_email: "buyer@gmail.com",
+    });
+    const slotMsg = extractApiDeliveryContent({
+        success: true,
+        lang: "vi",
+        order: {
+            orderCode: "ORD_SLOT_1",
+            status: "paid",
+            productType: "slot",
+            customerEmail: "buyer@gmail.com",
+            fulfillmentStatus: "waiting_seller",
+            autoCompleted: false,
+        },
+        payment: { amount: 90000, currency: "VND", balance: 250000 },
+    });
+    assert.match(slotMsg, /ORD_SLOT_1/);
+    assert.match(slotMsg, /buyer@gmail.com/);
+
+    const cfgUp = parseApiCallConfig({
+        ...cfgAcct,
+        providerProductId: "6b04aa12751552cecb436e06",
+        productType: "upgrade_account",
+        purchaseRequirements: { customerAccounts: true },
+    });
+    assert.equal(getApiPurchaseRequirements(cfgUp)?.needsCustomerAccounts, true);
+    const buyUp = buildProviderPurchaseRequest({
+        config: cfgUp,
+        order: { id: "ord-cb-3", quantity: 1, providerCustomerInput: { accounts: ["MyShopBot", "MyShopBot", "OtherBot"] } },
+    });
+    assert.deepEqual(buyUp.body, {
+        product_id: "6b04aa12751552cecb436e06",
+        quantity: 2,
+        customer_accounts: ["MyShopBot", "OtherBot"],
+    });
+
+    assert.deepEqual(
+        extractProviderBalance({ success: true, lang: "vi", currency: "VND", balance: 500000, updatedAt: null }, { apiFormat: "canboso" }),
+        {
+            balance: 500000,
+            unit: "VND",
+            acceptingOrders: true,
+            accountLabel: "",
+            topupUrl: "",
+            creditPriceVnd: null,
+        },
+    );
 });
 
 test("Bunnies Shop Worker API v1 (bunnies): detect format, available_stock, category_id order body & profile balance", () => {

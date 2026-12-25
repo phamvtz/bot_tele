@@ -2162,7 +2162,7 @@ async function deliverApiCall({
                 const activeCurrency = currencyCandidates[currencyIdx];
                 const purchaseReq = buildProviderPurchaseRequest({
                     config,
-                    order,
+                    order: persistedOrder || order,
                     orderCode: orderId,
                     foundProduct,
                     attempt: baseApiCallAttempt + attempt,

@@ -623,10 +623,16 @@ export function checkoutMessage({ orderData, balance = 0, missing = 0, lang = "v
                     ? `\n\n${ic("STATUS_WARNING", "⚠️")} USD 商品：请先通过币安 ID 充值钱包，再用余额支付。`
                     : `\n\n${ic("STATUS_WARNING", "⚠️")} Sản phẩm giá USD: Quý khách vui lòng nạp ví bằng Binance ID rồi bấm 'Trừ ví'.`)
             : "";
+        const ci = orderData.providerCustomerInput;
+        const customerInputLine = ci?.email
+            ? `\n📧 ${lang === "en" ? "Email" : lang === "zh" ? "邮箱" : "Gmail nhận gói"}: <code>${escapeHtml(ci.email)}</code>`
+            : (Array.isArray(ci?.accounts) && ci.accounts.length > 0
+                ? `\n🤖 ${lang === "en" ? "Account/Bot" : lang === "zh" ? "账号/机器人" : "Tài khoản / Bot"}: <code>${escapeHtml(ci.accounts.join(", "))}</code>`
+                : "");
         return `${ic("LIST_PRODUCTS", "🛒")} <b>${msgLabel(lang, "checkoutTitle")}</b>
 ${DIVIDER}
 ${ic("ORDER_PRODUCT", "📦")} <b>${escapeHtml(displayProductName)}</b>
-${ic("ORDER_QTY", "🔢")} ${msgLabel(lang, "quantity")}: <b>${orderData.quantity}</b>
+${ic("ORDER_QTY", "🔢")} ${msgLabel(lang, "quantity")}: <b>${orderData.quantity}</b>${customerInputLine}
 ${ic("ORDER_TOTAL", "💰")} ${msgLabel(lang, "subtotal")}: <b>${formatUsdPrimary(orderData.amount, orderData.currency, { lang, rate: orderDisplayRate(orderData) })}</b>${flashLine}${discountLine}
 ${DIVIDER}
 ${ic("ORDER_PAYMENT", "💳")} ${msgLabel(lang, "amountDue")}: <b>${formatUsdPrimary(orderData.finalAmount, orderData.currency, { lang, rate: orderDisplayRate(orderData) })}</b>

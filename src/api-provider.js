@@ -113,13 +113,17 @@ export function extractProviderProductList(data) {
 }
 
 /**
- * Xác định giao thức API của provider ("standard" | "teleshop" | "mrdev" | "telehub").
+ * Xác định giao thức API của provider ("standard" | "teleshop" | "mrdev" | "telehub" | "bunnies" | "tfymmo" | "canboso").
  */
 export function detectProviderApiFormat({ apiFormat = "", purchaseEndpoint = "", listEndpoint = "", baseUrl = "" } = {}) {
     const explicit = String(apiFormat || "").trim().toLowerCase();
     const purchase = String(purchaseEndpoint || "");
     const list = String(listEndpoint || "");
     const base = String(baseUrl || "");
+
+    if (explicit === "canboso") return "canboso";
+    if (/canboso\.com/i.test(base) || /\/api\/v2\/telegram-buyer\/purchase\b/i.test(purchase)) return "canboso";
+    if (/\/api\/v2\/telegram-buyer\/products\b/i.test(list) && /\/purchase\b/i.test(purchase)) return "canboso";
 
     if (explicit === "bunnies") return "bunnies";
     if (/bunnies-shop-bot\.workers\.dev/i.test(base)) return "bunnies";
@@ -205,34 +209,45 @@ export function parseApiCallConfig(productOrConfig) {
     const idField = explicitIdField || (
         apiFormat === "mrdev"
             ? "product"
-            : apiFormat === "telehub" || apiFormat === "bunnies" || apiFormat === "tfymmo"
-                ? "id"
-                : ""
+            : apiFormat === "canboso"
+                ? "productId"
+                : apiFormat === "telehub" || apiFormat === "bunnies" || apiFormat === "tfymmo"
+                    ? "id"
+                    : ""
     );
     const explicitStockField = String(raw.stockField || "").trim();
     const stockField = explicitStockField || (
-        apiFormat === "bunnies"
-            ? "available_stock"
-            : apiFormat === "teleshop" || apiFormat === "telehub" || apiFormat === "tfymmo"
-                ? "stock"
-                : apiFormat === "mrdev"
-                    ? "available_quantity"
-                    : ""
+        apiFormat === "canboso"
+            ? "availability.available"
+            : apiFormat === "bunnies"
+                ? "available_stock"
+                : apiFormat === "teleshop" || apiFormat === "telehub" || apiFormat === "tfymmo"
+                    ? "stock"
+                    : apiFormat === "mrdev"
+                        ? "available_quantity"
+                        : ""
     );
     const explicitBalanceEndpoint = String(raw.balanceEndpoint || "").trim();
     const balanceEndpoint = explicitBalanceEndpoint || (
-        apiFormat === "bunnies"
-            ? "/api/v1/profile"
-            : apiFormat === "tfymmo"
-                ? "/v1/buyer/wallet"
-                : apiFormat === "teleshop"
-                    ? "/api/v1/balance"
-                    : apiFormat === "mrdev"
-                        ? "/api/v1/me"
-                        : apiFormat === "telehub"
-                            ? "/api/v1/telehub/user"
-                            : ""
+        apiFormat === "canboso"
+            ? "/api/v2/telegram-buyer/balance"
+            : apiFormat === "bunnies"
+                ? "/api/v1/profile"
+                : apiFormat === "tfymmo"
+                    ? "/v1/buyer/wallet"
+                    : apiFormat === "teleshop"
+                        ? "/api/v1/balance"
+                        : apiFormat === "mrdev"
+                            ? "/api/v1/me"
+                            : apiFormat === "telehub"
+                                ? "/api/v1/telehub/user"
+                                : ""
     );
+
+    const productType = raw.productType ? String(raw.productType).trim().toLowerCase() : "";
+    const purchaseRequirements = raw.purchaseRequirements && typeof raw.purchaseRequirements === "object"
+        ? raw.purchaseRequirements
+        : null;
 
     return {
         providerId: raw.providerId ? String(raw.providerId).trim() : "",
@@ -247,11 +262,64 @@ export function parseApiCallConfig(productOrConfig) {
         purchaseEndpoint,
         balanceEndpoint,
         apiFormat,
+        ...(productType ? { productType } : {}),
+        ...(purchaseRequirements ? { purchaseRequirements } : {}),
         currency: String(raw.currency || "VND").trim() || "VND",
         apiKey: String(raw.apiKey || "").trim(),
         authMode: String(raw.authMode || "bearer").trim() || "bearer",
         customHeaders: String(raw.customHeaders || ""),
     };
+}
+
+/**
+ * Xác định thông tin bổ sung mà khách cần nhập trước khi đặt hàng API_CALL
+ * (vd. canboso `slot` cần `customer_email`, `upgrade_account` cần `customer_accounts`).
+ */
+export function getApiPurchaseRequirements(productOrConfig) {
+    const cfg = parseApiCallConfig(productOrConfig);
+    if (!cfg) return null;
+    const reqs = cfg.purchaseRequirements || {};
+    const pType = String(cfg.productType || "").toLowerCase();
+    if (pType === "slot" || reqs.customerEmail === true) {
+        return {
+            needsCustomerEmail: true,
+            needsCustomerAccounts: false,
+            quantityFixed: Number(reqs.quantityFixed) > 0 ? Number(reqs.quantityFixed) : 1,
+            productType: pType || "slot",
+        };
+    }
+    if (pType === "upgrade_account" || reqs.customerAccounts === true) {
+        return {
+            needsCustomerEmail: false,
+            needsCustomerAccounts: true,
+            quantityFixed: Number(reqs.quantityFixed) > 0 ? Number(reqs.quantityFixed) : null,
+            productType: pType || "upgrade_account",
+        };
+    }
+    return null;
+}
+
+function readStockValueByKey(found, key) {
+    if (!found || typeof found !== "object" || !key) return { found: false, value: undefined };
+    if (key in found) {
+        const val = found[key];
+        if (key === "availability" && val && typeof val === "object" && "available" in val) {
+            return { found: true, value: val.available };
+        }
+        return { found: true, value: val };
+    }
+    if (key.includes(".")) {
+        const parts = key.split(".");
+        let cur = found;
+        for (const part of parts) {
+            if (!cur || typeof cur !== "object" || !(part in cur)) {
+                return { found: false, value: undefined };
+            }
+            cur = cur[part];
+        }
+        return { found: true, value: cur };
+    }
+    return { found: false, value: undefined };
 }
 
 function parseStockValue(sv) {
@@ -274,8 +342,14 @@ export function extractProviderStockCount(found, { stockField = "" } = {}) {
     if (found.in_stock === false || found.in_stock === 0) return 0;
 
     const key = String(stockField || "").trim();
-    if (key && key in found) {
-        return parseStockValue(found[key]);
+    if (key) {
+        const direct = readStockValueByKey(found, key);
+        if (direct.found) return parseStockValue(direct.value);
+    }
+
+    if (found.availability && typeof found.availability === "object" && "available" in found.availability) {
+        const parsed = parseStockValue(found.availability.available);
+        if (parsed !== null) return parsed;
     }
 
     for (const fallbackKey of FALLBACK_STOCK_FIELDS) {
@@ -298,9 +372,11 @@ export function evaluateProviderStock(found, { quantity = 1, stockField = "" } =
         return { outOfStock: true, reason: "empty" };
     }
     const key = String(stockField || "").trim();
-    if (!key || !(key in found)) return { outOfStock: false };
+    if (!key) return { outOfStock: false };
+    const resolved = readStockValueByKey(found, key);
+    if (!resolved.found) return { outOfStock: false };
 
-    const sv = found[key];
+    const sv = resolved.value;
     if (sv === null || sv === false || sv === "false") {
         return { outOfStock: true, reason: "empty" };
     }
@@ -408,6 +484,63 @@ export function buildProviderPurchaseRequest({
     const format = detectProviderApiFormat(config);
     const quantity = Math.max(1, Math.floor(Number(order?.quantity) || 1));
     const effectiveAttempt = attempt !== null && attempt !== undefined ? attempt : (order?.apiCallAttempt ?? 0);
+
+    if (format === "canboso") {
+        if (!hasHeaderCaseInsensitive(headers, "idempotency-key")) {
+            headers["Idempotency-Key"] = buildTeleShopIdempotencyKey(order?.id || orderCode, effectiveAttempt);
+        }
+        const productId = String(
+            config.providerProductId || foundProduct?.productId || config.providerProductCode || "",
+        ).trim();
+        if (!productId) {
+            const err = new Error("Thiếu product_id để gọi Canboso API v2");
+            err.providerRejected = true;
+            throw err;
+        }
+        const reqs = getApiPurchaseRequirements(foundProduct ? { ...config, productType: foundProduct.productType || config.productType, purchaseRequirements: foundProduct.purchaseRequirements || config.purchaseRequirements } : config);
+        const input = order?.providerCustomerInput;
+        if (reqs?.needsCustomerEmail) {
+            const email = String(typeof input === "string" ? input : (input?.email || input?.customer_email || "")).trim();
+            if (!email) {
+                const err = new Error("Thiếu Gmail khách hàng để mua gói slot trên Canboso");
+                err.providerRejected = true;
+                throw err;
+            }
+            return {
+                format,
+                url,
+                headers,
+                body: { product_id: productId, quantity: 1, customer_email: email },
+            };
+        }
+        if (reqs?.needsCustomerAccounts) {
+            const rawList = Array.isArray(input)
+                ? input
+                : Array.isArray(input?.accounts)
+                    ? input.accounts
+                    : typeof input === "string"
+                        ? input.split(/\r?\n|,/)
+                        : [];
+            const accounts = [...new Set(rawList.map((v) => String(v || "").trim()).filter(Boolean))];
+            if (!accounts.length) {
+                const err = new Error("Thiếu tài khoản / username bot để đặt dịch vụ trên Canboso");
+                err.providerRejected = true;
+                throw err;
+            }
+            return {
+                format,
+                url,
+                headers,
+                body: { product_id: productId, quantity: accounts.length, customer_accounts: accounts },
+            };
+        }
+        return {
+            format,
+            url,
+            headers,
+            body: { product_id: productId, quantity },
+        };
+    }
 
     if (format === "tfymmo") {
         const productId = String(
@@ -581,6 +714,57 @@ export function extractApiDeliveryContent(data) {
         err.providerRejected = true;
         err.responseJson = data;
         throw err;
+    }
+
+    // Canboso API v2 response:
+    // - account: { success: true, order: { status: "completed", ... }, delivery: { accounts: [{ user, password, verifyEmail, ... }] } }
+    // - manual slot / upgrade_account: { success: true, order: { orderCode, status: "paid", fulfillmentStatus: "waiting_seller", customerEmail? } }
+    if (data.delivery && typeof data.delivery === "object" && Array.isArray(data.delivery.accounts) && data.delivery.accounts.length > 0) {
+        const lines = data.delivery.accounts.map((acc) => {
+            if (typeof acc === "string") return acc.trim();
+            if (!acc || typeof acc !== "object") return String(acc || "").trim();
+            const preferredOrder = ["user", "email", "username", "login", "password", "pass", "twoFactor", "2fa", "secret", "verifyEmail", "recoveryEmail", "link", "code", "token", "note"];
+            const parts = [];
+            const used = new Set();
+            for (const k of preferredOrder) {
+                if (acc[k] !== undefined && acc[k] !== null && String(acc[k]).trim() !== "") {
+                    parts.push(String(acc[k]).trim());
+                    used.add(k);
+                }
+            }
+            for (const [k, v] of Object.entries(acc)) {
+                if (used.has(k) || v === undefined || v === null || typeof v === "object") continue;
+                const s = String(v).trim();
+                if (s) parts.push(`${k}: ${s}`);
+            }
+            return parts.length ? parts.join(" | ") : JSON.stringify(acc);
+        }).filter(Boolean);
+        if (lines.length) return lines.join("\n");
+    }
+
+    if (data.order && typeof data.order === "object" && "productType" in data.order && ("orderCode" in data.order || "fulfillmentStatus" in data.order)) {
+        const statusLower2 = String(data.order.status || "").trim().toLowerCase();
+        const fulfill = String(data.order.fulfillmentStatus || "").trim().toLowerCase();
+        if (statusLower2 === "canceled" || statusLower2 === "cancelled" || statusLower2 === "failed" || statusLower2 === "refunded") {
+            const err = new Error(`Provider order ${data.order.orderCode || ""} ended with status: ${statusLower2}`.trim());
+            err.providerRejected = true;
+            err.responseJson = data;
+            throw err;
+        }
+        if (statusLower2 === "paid" || fulfill === "waiting_seller" || fulfill === "invited" || fulfill === "processing") {
+            const code = String(data.order.orderCode || "").trim();
+            const target = data.order.customerEmail
+                || (Array.isArray(data.order.customerAccounts) ? data.order.customerAccounts.join(", ") : "")
+                || "";
+            const lines = [
+                "✅ Đơn hàng đã được tiếp nhận và đang xử lý!",
+                ...(code ? [`Mã đơn nguồn: ${code}`] : []),
+                ...(fulfill ? [`Trạng thái: ${fulfill === "invited" ? "Đã gửi lời mời" : fulfill === "waiting_seller" ? "Đang chờ xử lý" : fulfill}`] : []),
+                ...(target ? [`Thông tin đã gửi: ${target}`] : []),
+                "Thời gian dự kiến: 5–15 phút. Vui lòng kiểm tra email / dịch vụ của bạn.",
+            ];
+            return lines.join("\n");
+        }
     }
 
     // tfymmo Buyer API response: { order: { maDon, fulfillStatus, deliveredKey }, wallet: { ... } }
@@ -805,7 +989,9 @@ export function extractProviderBalance(data, { apiFormat = "standard" } = {}) {
 
     return {
         balance: bal,
-        unit: apiFormat === "teleshop" || apiFormat === "telehub" || apiFormat === "bunnies" ? "VND" : "",
+        unit: apiFormat === "teleshop" || apiFormat === "telehub" || apiFormat === "bunnies" || apiFormat === "canboso"
+            ? (String(data.currency || "").trim().toUpperCase() || "VND")
+            : "",
         ...(balanceUsdt !== null && balanceUsdt > 0 ? { balanceUsdt } : {}),
         acceptingOrders: true,
         accountLabel,
@@ -819,6 +1005,11 @@ export function extractProviderBalance(data, { apiFormat = "standard" } = {}) {
  */
 export function extractProviderUnitCost(foundProduct, { apiFormat = "standard" } = {}) {
     if (!foundProduct || typeof foundProduct !== "object") return null;
+    if (apiFormat === "canboso" || (foundProduct.price && typeof foundProduct.price === "object" && "amount" in foundProduct.price)) {
+        const n = toFiniteNumber(foundProduct.price?.amount);
+        const unit = String(foundProduct.price?.currency || "VND").trim().toUpperCase() || "VND";
+        return n !== null && n > 0 ? { unitCost: n, unit } : null;
+    }
     if (apiFormat === "mrdev") {
         const n = Number(foundProduct.price_credits);
         return Number.isFinite(n) && n > 0 ? { unitCost: n, unit: "credits" } : null;

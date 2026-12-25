@@ -1295,7 +1295,17 @@ router.post("/products/bulk", async (req, res) => {
                     customHeaders: prov.customHeaders || "",
                 });
 
-                const upstreamCost = Number(up.price_vnd ?? up.priceCtvVnd ?? up.priceBotVnd ?? up.price ?? up.Price ?? up.cost ?? up.amount ?? 0);
+                const upstreamCost = Number(
+                    (up.price && typeof up.price === "object" ? up.price.amount : undefined)
+                    ?? up.price_vnd
+                    ?? up.priceCtvVnd
+                    ?? up.priceBotVnd
+                    ?? up.price
+                    ?? up.Price
+                    ?? up.cost
+                    ?? up.amount
+                    ?? 0,
+                );
                 const data = { payload: nextPayload };
 
                 if (syncName) {
@@ -4350,6 +4360,8 @@ router.post("/api-providers/:id/import", async (req, res) => {
                 purchaseEndpoint: provider.purchaseEndpoint,
                 listEndpoint: provider.listEndpoint || "",
                 ...(provider.balanceEndpoint ? { balanceEndpoint: String(provider.balanceEndpoint).trim() } : {}),
+                ...(item.productType ? { productType: String(item.productType).trim().toLowerCase() } : {}),
+                ...(item.purchaseRequirements && typeof item.purchaseRequirements === "object" ? { purchaseRequirements: item.purchaseRequirements } : {}),
                 idField,
                 stockField,
                 baseUrl: provider.baseUrl,

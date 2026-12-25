@@ -17,7 +17,7 @@ import { t, getLanguages } from "./i18n/index.js";
 import { rateLimitMiddleware } from "./ratelimit.js";
 import { getStockCount } from "./inventory.js";
 import { getApiCallStockCount } from "./api-provider-stock.js";
-import { isProductInStock } from "./api-provider.js";
+import { isProductInStock, getApiPurchaseRequirements } from "./api-provider.js";
 import { validateCoupon, validateCouponObject, calculateDiscount, reserveCouponForOrder, releaseOrderCoupon } from "./coupon.js";
 import { redeemGiftCode, GiftCodeError, GiftRewardType } from "./giftcode.js";
 import { broadcastGiftRedeem } from "./broadcast.js";
@@ -2116,7 +2116,8 @@ export function createBot({ paymentProvider }) {
                 );
                 const lang = getLang(ctx);
                 const inStock = isProductInStock(product, stockCount);
-                return ctx.reply(
+                const inputReqs = inStock && productDisplay.price > 0 ? getApiPurchaseRequirements(product) : null;
+                await ctx.reply(
                     productDetailMessage({ product: productDisplay, stockCount, soldCount: soldCount + (product.soldFake || 0), lang, flash: flashViewOf(productDisplay) }),
                     {
                         parse_mode: "HTML",
@@ -2126,10 +2127,13 @@ export function createBot({ paymentProvider }) {
                             categoryId: product.categoryId,
                             stockCount,
                             deliveryMode: product.deliveryMode,
+                            promptMode: Boolean(inputReqs),
                             lang,
                         }),
                     },
                 );
+                if (inputReqs) await promptApiCustomerInput(ctx, product, inputReqs, lang);
+                return;
             }
             // Hàng đã tắt: báo rõ thay vì im lặng. Hàng unlisted không rơi vào đây.
             if (productId) {
@@ -2625,8 +2629,9 @@ export function createBot({ paymentProvider }) {
                     if (ov2?.startsWith("tg:") && !product.iconEmojiId) productDisplay2 = { ...product, iconEmojiId: ov2.slice(3) };
                 } catch {}
                 productDisplay2 = await flashProduct(productDisplay2, ctx);
+                const inputReqs2 = inStock && productDisplay2.price > 0 ? getApiPurchaseRequirements(product) : null;
                 const text = productDetailMessage({ product: productDisplay2, stockCount, soldCount: soldCount + (product.soldFake || 0), lang, flash: flashViewOf(productDisplay2) });
-                const keyboard = buildProductDetailKeyboard({ productId: product.id, inStock, categoryId: product.categoryId, stockCount, deliveryMode: product.deliveryMode, lang });
+                const keyboard = buildProductDetailKeyboard({ productId: product.id, inStock, categoryId: product.categoryId, stockCount, deliveryMode: product.deliveryMode, promptMode: Boolean(inputReqs2), lang });
                 const imageSource2 = product.imageFileId || product.imageUrl;
                 if (imageSource2) {
                     try {
@@ -2634,10 +2639,12 @@ export function createBot({ paymentProvider }) {
                         const msg = await ctx.replyWithPhoto(imageSource2, { caption, parse_mode: "HTML", ...keyboard });
                         getState(ctx.chat.id).lastMenuId = msg.message_id;
                         cacheProductImageFileId(product, msg);
+                        if (inputReqs2) await promptApiCustomerInput(ctx, product, inputReqs2, lang);
                         return;
                     } catch {}
                 }
                 await sendMenu(ctx, text, { parse_mode: "HTML", ...keyboard });
+                if (inputReqs2) await promptApiCustomerInput(ctx, product, inputReqs2, lang);
                 return;
             }
             // Link trỏ tới hàng đã tắt: trước đây bot im lặng hoàn toàn, khách không
@@ -5704,16 +5711,41 @@ ${lines.join("\n\n")}`, {
             await editMenu(ctx, text, keyboard);
         }
 
-        // Gửi prompt nhập số lượng ngay sau khi hiện sản phẩm
+        // Gửi prompt nhập Gmail / Username Bot (cho SP slot / upgrade_account) hoặc số lượng
         if (usePrompt) {
-            ctx.session.customQuantityProduct = product.id;
-            const maxStock = stockCount !== null && stockCount !== undefined && stockCount > 0 ? stockCount : null;
-            const rangeText = maxStock ? ` (1-${maxStock})` : "";
-            const promptMsg = await ctx.reply(
-                uiText.quantityPrompt(rangeText)
-            );
-            getState(ctx.chat.id).tempMessages.push(promptMsg.message_id);
+            const inputReqs = getApiPurchaseRequirements(product);
+            if (inputReqs) {
+                delete ctx.session?.customQuantityProduct;
+                await promptApiCustomerInput(ctx, product, inputReqs, lang);
+            } else {
+                delete ctx.session?.customInputProduct;
+                ctx.session.customQuantityProduct = product.id;
+                const maxStock = stockCount !== null && stockCount !== undefined && stockCount > 0 ? stockCount : null;
+                const rangeText = maxStock ? ` (1-${maxStock})` : "";
+                const promptMsg = await ctx.reply(
+                    uiText.quantityPrompt(rangeText)
+                );
+                getState(ctx.chat.id).tempMessages.push(promptMsg.message_id);
+            }
         }
+    }
+
+    async function promptApiCustomerInput(ctx, product, reqs, lang = "vi") {
+        const mode = reqs?.needsCustomerEmail ? "email" : "accounts";
+        ctx.session.customInputProduct = { productId: product.id, mode };
+        const msg = mode === "email"
+            ? (lang === "en"
+                ? "📧 Please enter the Gmail address to receive the invitation (1 email per order):"
+                : lang === "zh"
+                    ? "📧 请输入接收邀请的 Gmail 邮箱（每单限 1 个邮箱）："
+                    : "📧 Vui lòng nhập địa chỉ Gmail nhận lời mời (mỗi đơn 1 Gmail):")
+            : (lang === "en"
+                ? "🤖 Please enter the Telegram Bot username(s) (1 per line if ordering multiple, e.g. BotFather):"
+                : lang === "zh"
+                    ? "🤖 请输入 Telegram 机器人用户名（多个请每行一个，例如：BotFather）："
+                    : "🤖 Vui lòng nhập Username Bot Telegram cần tăng (mỗi dòng 1 username nếu mua nhiều, ví dụ: BotFather):");
+        const promptMsg = await ctx.reply(msg);
+        getState(ctx.chat.id).tempMessages.push(promptMsg.message_id);
     }
 
     // List products (Inline Action)
@@ -5814,6 +5846,7 @@ ${lines.join("\n\n")}`, {
         await answerCallback(ctx);
         const productId = ctx.match[1];
         delete ctx.session?.customQuantityProduct;
+        delete ctx.session?.customInputProduct;
         await showProductDetail(ctx, productId, 1);
     });
 
@@ -5946,6 +5979,11 @@ ${lines.join("\n\n")}`, {
             return ctx.reply(stockCheck.message);
         }
 
+        const inputReqs = getApiPurchaseRequirements(product);
+        if (inputReqs) {
+            return promptApiCustomerInput(ctx, product, inputReqs, lang);
+        }
+
         const orderData = await createPendingOrder(ctx, product, quantity);
         await processPaymentFlow(ctx, orderData, {
             prefetchedProduct: product,
@@ -5981,8 +6019,74 @@ ${lines.join("\n\n")}`, {
         const rawText = ctx.message.text.trim();
         if (MENU_KEYWORDS.some(kw => rawText === kw || rawText.endsWith(" " + kw))) {
             delete ctx.session?.customQuantityProduct;
+            delete ctx.session?.customInputProduct;
             delete ctx.session?.pendingOrder;
             return next();
+        }
+
+        // Handle customer email / bot username input for API slot & upgrade_account products
+        if (ctx.session?.customInputProduct) {
+            if (rawText.startsWith("/")) return next();
+            const lang = getLang(ctx);
+            const uiText = userUi(lang);
+            const { productId, mode } = ctx.session.customInputProduct;
+            const product = await getCachedProduct(productId);
+            if (!product || !product.isActive) {
+                delete ctx.session.customInputProduct;
+                return ctx.reply(uiText.productUnavailable);
+            }
+
+            let quantity = 1;
+            let providerCustomerInput = null;
+            if (mode === "email") {
+                const email = rawText.trim().toLowerCase();
+                if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || email.length > 200) {
+                    const errMsg = lang === "en"
+                        ? "❌ Invalid email. Please enter a valid Gmail address (e.g. name@gmail.com):"
+                        : lang === "zh"
+                            ? "❌ 邮箱格式无效，请输入有效的 Gmail 地址："
+                            : "❌ Email chưa hợp lệ. Vui lòng nhập đúng địa chỉ Gmail (vd: ten@gmail.com):";
+                    return ctx.reply(errMsg, Markup.inlineKeyboard([[Markup.button.callback(uiText.cancel, "LIST_PRODUCTS")]]));
+                }
+                quantity = 1;
+                providerCustomerInput = { email };
+            } else {
+                const accounts = [...new Set(
+                    rawText
+                        .split(/\r?\n|,/)
+                        .map((s) => s.trim().replace(/^@+/, "").trim())
+                        .filter((s) => s.length >= 2 && s.length <= 200 && !/\s/.test(s)),
+                )];
+                if (!accounts.length || accounts.length > 50) {
+                    const errMsg = lang === "en"
+                        ? "❌ Invalid username. Please enter 1 bot username per line (e.g. BotFather):"
+                        : lang === "zh"
+                            ? "❌ 用户名无效，请每行输入一个机器人用户名："
+                            : "❌ Username chưa hợp lệ. Vui lòng nhập username bot (vd: BotFather, mỗi dòng 1 bot):";
+                    return ctx.reply(errMsg, Markup.inlineKeyboard([[Markup.button.callback(uiText.cancel, "LIST_PRODUCTS")]]));
+                }
+                quantity = accounts.length;
+                providerCustomerInput = { accounts };
+            }
+
+            const stockCount = await getProductLiveStock(product);
+            if (stockCount !== null && stockCount < quantity) {
+                return ctx.reply(
+                    uiText.stockShortageDetail(stockCount, quantity),
+                    Markup.inlineKeyboard([[Markup.button.callback(uiText.backProduct, `PRODUCT:${productId}`)]]),
+                );
+            }
+
+            delete ctx.session.customInputProduct;
+            const orderData = await createPendingOrder(ctx, product, quantity);
+            orderData.providerCustomerInput = providerCustomerInput;
+            ctx.session.pendingOrder = orderData;
+
+            await processPaymentFlow(ctx, ctx.session.pendingOrder, {
+                prefetchedProduct: product,
+                prefetchedStockCount: stockCount,
+            });
+            return;
         }
 
         // Handle custom quantity input first
@@ -6270,6 +6374,7 @@ ${lines.join("\n\n")}`, {
     bot.action("CANCEL_CHECKOUT", async (ctx) => {
         await answerCallback(ctx, userUi(getLang(ctx)).checkoutCanceled);
         ctx.session.pendingOrder = null;
+        delete ctx.session?.customInputProduct;
         await showMainMenu(ctx, { edit: true });
     });
 
@@ -6362,6 +6467,7 @@ ${lines.join("\n\n")}`, {
                     paymentMethod: "wallet",
                     couponId: orderData.couponId,
                     userId: user.id,
+                    ...(orderData.providerCustomerInput ? { providerCustomerInput: orderData.providerCustomerInput } : {}),
                 },
             });
 
@@ -6581,6 +6687,7 @@ ${lines.join("\n\n")}`, {
                     paymentMethod: "vietqr",
                     couponId: orderData.couponId,
                     userId: user.id,
+                    ...(orderData.providerCustomerInput ? { providerCustomerInput: orderData.providerCustomerInput } : {}),
                 },
             });
 
@@ -6704,6 +6811,7 @@ ${lines.join("\n\n")}`, {
                         cryptoAmount: amountUsdt,
                         couponId: orderData.couponId,
                         userId: user.id,
+                        ...(orderData.providerCustomerInput ? { providerCustomerInput: orderData.providerCustomerInput } : {}),
                     },
                 });
 
