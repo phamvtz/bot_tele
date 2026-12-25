@@ -83,7 +83,7 @@ test("buildAdminOrderNotification: đơn hàng STOCK_LINES chi tiết đầy đ�
     // 5. Thanh toán
     assert.match(text, /Đơn giá:.*100\.000đ/);
     assert.match(text, /Tổng tiền gốc:.*200\.000đ/);
-    assert.match(text, /Mã giảm giá:.*-20\.000đ/);
+    assert.match(text, /Giảm giá VIP \/ ưu đãi:.*-20\.000đ/);
     assert.match(text, /Thực thanh toán:.*180\.000đ/);
     assert.match(text, /Chuyển khoản VietQR/);
     assert.match(text, /ORDER12345678/);
@@ -276,4 +276,95 @@ test("buildAdminOrderNotification: dùng custom emoji khi menu_button_ids đư�
 
     setCachedMenuIconIds(null);
     process.env.CUSTOM_EMOJI_ICONS = prevEnv;
+});
+
+test("buildAdminOrderNotification: đơn VND có displayUnitPrice không bị gắn ký hiệu $ sai", async () => {
+    const mockOrder = {
+        id: "order-94190191",
+        odelegramId: "5347195031",
+        quantity: 1,
+        amount: 150_000,
+        discount: 3_000,
+        finalAmount: 147_000,
+        currency: "VND",
+        displayCurrency: "VND",
+        displayUnitPrice: 150_000,
+        displayFinalUsd: 5.66,
+        paymentMethod: "vietqr",
+        paymentRef: "FT26359715450549",
+    };
+    const mockProduct = {
+        id: "prod-gpt",
+        code: "GPTUPIRNJU",
+        name: "CHATGPT PLUS UPI 25D Warranty (GMAIL/CUSTOM DOMAIN)",
+        price: 150_000,
+        currency: "VND",
+        deliveryMode: "API_CALL",
+    };
+    const mockUser = {
+        telegramId: "5347195031",
+        firstName: "Mai",
+        username: "Themicro03",
+        vipLevel: 1,
+        balance: 0,
+        totalSpent: 1_238_333,
+    };
+
+    const { text } = await buildAdminOrderNotification({
+        order: mockOrder,
+        product: mockProduct,
+        user: mockUser,
+        prisma: {
+            user: { findUnique: async () => mockUser, findFirst: async () => mockUser },
+            category: { findUnique: async () => ({ name: "CHATGPT" }) },
+            order: { findUnique: async () => mockOrder },
+            coupon: { findUnique: async () => null },
+        },
+    });
+
+    assert.match(text, /Đơn giá:<\/b> 150\.000đ\n/);
+    assert.doesNotMatch(text, /\$150000/);
+    assert.match(text, /Giảm giá VIP \/ ưu đãi:<\/b> -3\.000đ/);
+    assert.match(text, /Thực thanh toán:<\/b> <b>147\.000đ<\/b> \(\$5\.66\)/);
+});
+
+test("buildAdminOrderNotification: đơn USD hiện đúng đơn giá USD kèm quy đổi VND và mã giảm giá khi có couponId", async () => {
+    const mockOrder = {
+        id: "order-usd-coupon",
+        odelegramId: "111222333",
+        quantity: 1,
+        amount: 124_800,
+        discount: 12_480,
+        couponId: "cp-1",
+        finalAmount: 112_320,
+        currency: "VND",
+        displayCurrency: "USD",
+        displayUnitPrice: 4.8,
+        displayFinalUsd: 4.32,
+        paymentMethod: "wallet",
+    };
+    const mockProduct = {
+        id: "prod-usd",
+        code: "GPTUSD",
+        name: "ChatGPT Plus USD",
+        price: 4.8,
+        currency: "USD",
+        deliveryMode: "API_CALL",
+    };
+
+    const { text } = await buildAdminOrderNotification({
+        order: mockOrder,
+        product: mockProduct,
+        user: { telegramId: "111222333", firstName: "Alex", vipLevel: 0 },
+        prisma: {
+            user: { findUnique: async () => null, findFirst: async () => null },
+            category: { findUnique: async () => null },
+            order: { findUnique: async () => mockOrder },
+            coupon: { findUnique: async () => ({ code: "SALE10" }) },
+        },
+    });
+
+    assert.match(text, /Đơn giá:<\/b> \$4\.8 \(124\.800đ\)\n/);
+    assert.doesNotMatch(text, /\(4[,.]8đ\)/);
+    assert.match(text, /Mã giảm giá \(<code>SALE10<\/code>\):<\/b> -12\.480đ/);
 });

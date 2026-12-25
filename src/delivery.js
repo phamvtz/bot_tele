@@ -33,6 +33,7 @@ import {
     notifyAdminProviderInsufficientBalance,
 } from "./api-provider-balance.js";
 import { getProductTranslations, localizeProduct } from "./product-i18n.js";
+import { isUsdCurrency } from "./money-display.js";
 
 const _deliveryHttpsAgent = new HttpsAgent({ keepAlive: true, maxSockets: 16, keepAliveMsecs: 15000 });
 const _deliveryHttpAgent = new HttpAgent({ keepAlive: true, maxSockets: 16, keepAliveMsecs: 15000 });
@@ -560,14 +561,31 @@ export async function buildAdminOrderNotification({ order, product, user = null,
     // Thanh toán
     msg += `\n\n${notifIcon("ADMIN_NOTIF_PAYMENT")} <b>CHI TIẾT THANH TOÁN</b>\n`;
     const qty = order?.quantity || 1;
+    const isApiKeyOrder = mode === "API_KEY" || isRenew;
+    const unitCurrency = String(order?.displayCurrency || product?.currency || "").trim().toUpperCase();
+    const isUnitUsd = isUsdCurrency(unitCurrency) || (!unitCurrency && isApiKeyOrder);
 
-    if (order?.displayUnitPrice != null) {
-        msg += `• <b>Đơn giá:</b> $${order.displayUnitPrice}${product?.price ? ` (${Number(product.price).toLocaleString("vi-VN")}đ)` : ""}\n`;
+    if (order?.displayUnitPrice != null && Number(order.displayUnitPrice) > 0) {
+        const unitVal = Number(order.displayUnitPrice);
+        if (isUnitUsd) {
+            const vndUnit = !isApiKeyOrder && order?.amount && qty > 0 && !isUsdCurrency(order?.currency || "VND")
+                ? Math.round(Number(order.amount) / qty)
+                : (!isApiKeyOrder && !isUsdCurrency(product?.currency) && product?.price ? Math.round(Number(product.price)) : 0);
+            msg += `• <b>Đơn giá:</b> $${unitVal}${vndUnit > 0 ? ` (${vndUnit.toLocaleString("vi-VN")}đ)` : ""}\n`;
+        } else {
+            msg += `• <b>Đơn giá:</b> ${Math.round(unitVal).toLocaleString("vi-VN")}đ\n`;
+        }
     } else if (product?.price) {
-        msg += `• <b>Đơn giá:</b> ${Number(product.price).toLocaleString("vi-VN")}đ\n`;
+        const prodPrice = Number(product.price);
+        if (isUsdCurrency(product?.currency)) {
+            msg += `• <b>Đơn giá:</b> $${prodPrice}\n`;
+        } else {
+            msg += `• <b>Đơn giá:</b> ${Math.round(prodPrice).toLocaleString("vi-VN")}đ\n`;
+        }
     }
 
-    const originalAmount = order?.amount || (product?.price ? product.price * qty : order?.finalAmount);
+    const originalAmount = order?.amount
+        || (!isUsdCurrency(product?.currency) && product?.price ? product.price * qty : order?.finalAmount);
     if (originalAmount && originalAmount !== order?.finalAmount) {
         msg += `• <b>Tổng tiền gốc:</b> ${Number(originalAmount).toLocaleString("vi-VN")}đ\n`;
     }
@@ -586,7 +604,10 @@ export async function buildAdminOrderNotification({ order, product, user = null,
                 if (cp?.code) couponCode = cp.code;
             } catch {}
         }
-        msg += `• ${notifIcon("ADMIN_NOTIF_COUPON")} <b>Mã giảm giá${couponCode ? ` (<code>${escapeHtml(couponCode)}</code>)` : ""}:</b> -${orderDiscount.toLocaleString("vi-VN")}đ\n`;
+        const discountLabel = order?.couponId || couponCode
+            ? `Mã giảm giá${couponCode ? ` (<code>${escapeHtml(couponCode)}</code>)` : ""}`
+            : (vipLvl > 0 ? "Giảm giá VIP / ưu đãi" : "Giảm giá ưu đãi");
+        msg += `• ${notifIcon("ADMIN_NOTIF_COUPON")} <b>${discountLabel}:</b> -${orderDiscount.toLocaleString("vi-VN")}đ\n`;
     }
 
     const finalVnd = `${Number(order?.finalAmount || 0).toLocaleString("vi-VN")}đ`;
@@ -935,7 +956,9 @@ export async function deliverOrder({
         const isPointRedeem = String(order.paymentMethod || "").toLowerCase() === "referral_points";
         const hasFlash = Number(order.flashDiscountAmount) > 0;
         const hasListPrice = Number(product.price) > 0 && !hasFlash && !isPointRedeem;
-        const usesOrderUsd = !hasListPrice && order.displayFinalUsd != null;
+        const isOrderUsd = isUsdCurrency(order.displayCurrency || product.currency)
+            || (!Number(product.price) && order.displayFinalUsd != null);
+        const usesOrderUsd = !hasListPrice && isOrderUsd && order.displayFinalUsd != null;
 
         // §6 — "🛒 đã mua bằng giá giảm" và "💸 tổng tiền đã giảm", ghi từ SỐ THẬT trên
         // đơn chứ không ước lượng. Chạy nền: một lỗi thống kê không được chặn giao hàng.
@@ -950,10 +973,10 @@ export async function deliverOrder({
             quantity: order.quantity,
             price: hasListPrice
                 ? product.price
-                : (order.displayFinalUsd ?? order.finalAmount ?? 0),
+                : (usesOrderUsd ? order.displayFinalUsd : (order.finalAmount ?? order.displayFinalUsd ?? 0)),
             currency: hasListPrice
                 ? (product.currency || order.currency || "VND")
-                : (usesOrderUsd ? (order.displayCurrency || "USD") : (order.currency || "VND")),
+                : (usesOrderUsd ? "USD" : (order.currency || "VND")),
             buyerName: user?.username || user?.firstName || "",
             buyerTelegramId: order.odelegramId || order.telegramId || order.chatId,
             buyUrl: null,
