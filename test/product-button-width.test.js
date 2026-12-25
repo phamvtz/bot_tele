@@ -22,10 +22,24 @@ test("compactProductLabel và buildProductsKeyboard hiển thị đủ tên dài
     ]);
 
     const rows = buildProductsKeyboard(products, { stockById, lang: "vi" }).reply_markup.inline_keyboard;
-    assert.equal(rows[0][0].text, "[Hết hàng] GPT OFFER BUSINESS 5S GGMAIL-NW");
-    assert.equal(rows[1][0].text, "[434] GPT 100% GMAIL.COM OFFER OAICS-NW");
-    assert.equal(rows[2][0].text, "[Hết hàng] GPT OFFER BUSINESS X2 PLUS GMAIL-NW");
-    assert.equal(rows[3][0].text, "GPT PLUS GMAIL NO 5H LIMIT PIX-NW");
+    assert.equal(rows[0][0].text, "[Hết hàng] GPT OFFER BUSINESS 5S GGMAIL-NW | 20k");
+    assert.equal(rows[1][0].text, "[434] GPT 100% GMAIL.COM OFFER OAICS-NW | 4k");
+    assert.equal(rows[2][0].text, "[Hết hàng] GPT OFFER BUSINESS X2 PLUS GMAIL-NW | 40k");
+    assert.equal(rows[3][0].text, "GPT PLUS GMAIL NO 5H LIMIT PIX-NW | 49k");
+
+    // Giá lẻ 500đ (2.5k), dưới 1000đ (220đ), USD ($4.8)
+    assert.equal(
+        compactProductLabel({ id: "p5", name: "MUSE AI 1B", deliveryMode: "API_CALL", price: 2500, currency: "VND" }, { stockById: new Map([["p5", 10]]) }),
+        "[10] MUSE AI 1B | 2.5k",
+    );
+    assert.equal(
+        compactProductLabel({ id: "p6", name: "HOTMAIL", deliveryMode: "API_CALL", price: 220, currency: "VND" }, { stockById: new Map([["p6", 5]]) }),
+        "[5] HOTMAIL | 220đ",
+    );
+    assert.equal(
+        compactProductLabel({ id: "p7", name: "GPT PLUS", deliveryMode: "API_CALL", price: 4.8, currency: "USD" }, { stockById: new Map([["p7", 3]]) }),
+        "[3] GPT PLUS | $4.8",
+    );
 });
 
 test("compactProductLabel vẫn giữ tổng độ dài an toàn (~<=64 ký tự) khi tên rất dài hoặc có flash sale", () => {

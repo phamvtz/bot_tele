@@ -248,28 +248,45 @@ function productPrice(product) {
     return product.price > 0 ? formatCurrency(product.price, product.currency) : "Liên hệ";
 }
 
+function formatCompactButtonPrice(product) {
+    const raw = Number(product?.price);
+    if (!Number.isFinite(raw) || raw <= 0) return "";
+    const cur = String(product?.currency || "VND").trim().toUpperCase();
+    if (cur === "USD" || cur === "USDT") {
+        return `$${Number(raw.toFixed(2))}`;
+    }
+    const rounded = Math.round(raw);
+    if (rounded < 1000) return `${rounded}đ`;
+    if (rounded % 1000 === 0) return `${Math.round(rounded / 1000).toLocaleString("vi-VN")}k`;
+    if (rounded % 100 === 0) return `${Number((rounded / 1000).toFixed(1))}k`;
+    return `${rounded.toLocaleString("vi-VN")}đ`;
+}
+
 const MAX_PRODUCT_BUTTON_CHARS = 62;
 
 export function compactProductLabel(product, { stockById = new Map(), soldById = new Map(), emojiById = new Map(), lang = "vi", flashPct = 0, outOfStockLabel = null } = {}) {
     // Nhãn nút KHÔNG parse HTML và bị Telegram giới hạn, nên dấu hiệu flash sale ở
-    // đây chỉ là ⚡ đầu nhãn và −N% cuối nhãn; giá gạch-ngang đầy đủ nằm ở màn chi
-    // tiết sản phẩm. Tính phần tên còn lại theo độ dài tag tồn kho / flash để hiển
-    // thị đầy đủ tên dài (~46-58 ký tự) mà vẫn gọn trong giới hạn nút Telegram.
+    // đây chỉ là ⚡ đầu nhãn và −N% cuối nhãn; giá gọn `| 42k` nằm ngay sau tên để
+    // khách nhìn thấy giá luôn không cần bấm vào chi tiết. Tính phần tên còn lại theo
+    // độ dài tag tồn kho / giá / flash để giữ giá luôn hiển thị đủ, không bị cắt cụt.
     const pct = Number(flashPct) > 0 ? Number(flashPct) : 0;
     const prefix = pct ? "⚡ " : "";
+    const priceStr = formatCompactButtonPrice(product);
+    const priceTag = priceStr ? ` | ${priceStr}` : "";
     const suffix = pct ? ` −${pct}%` : "";
+    const tail = `${priceTag}${suffix}`;
     const rawName = resolveProductCopy(product, lang).name || product.name;
     const rawCount = stockById.get(product.id);
     if (hasTrackedStockCount(product, rawCount)) {
         const count = rawCount ?? 0;
         const stockTag = count > 0 ? `[${count}]` : `[${outOfStockLabel || uiLabel(lang, "outOfStock")}]`;
-        const maxNameLen = Math.max(36, MAX_PRODUCT_BUTTON_CHARS - prefix.length - stockTag.length - 1 - suffix.length);
+        const maxNameLen = Math.max(24, MAX_PRODUCT_BUTTON_CHARS - prefix.length - stockTag.length - 1 - tail.length);
         const name = truncateText(rawName, maxNameLen).toUpperCase();
-        return `${prefix}${stockTag} ${name}${suffix}`;
+        return `${prefix}${stockTag} ${name}${tail}`;
     }
 
-    const maxNameLen = Math.max(40, MAX_PRODUCT_BUTTON_CHARS - prefix.length - suffix.length);
-    return `${prefix}${truncateText(rawName, maxNameLen).toUpperCase()}${suffix}`;
+    const maxNameLen = Math.max(28, MAX_PRODUCT_BUTTON_CHARS - prefix.length - tail.length);
+    return `${prefix}${truncateText(rawName, maxNameLen).toUpperCase()}${tail}`;
 }
 
 function buildCategoryButton(category) {
