@@ -4,9 +4,14 @@ import assert from "node:assert/strict";
 import { DIVIDER } from "../src/bot-ui/format.js";
 import {
     buildCategoriesKeyboard,
+    buildProductButton,
     buildProductsKeyboard,
     compactProductLabel,
 } from "../src/bot-ui/keyboards.js";
+import {
+    applyCategoryIconToProduct,
+    resolveCategoryIcon,
+} from "../src/emoji-map.js";
 
 test("compactProductLabel và buildProductsKeyboard hiển thị đủ tên dài mà không cắt cụt ở 28 ký tự", () => {
     const products = [
@@ -71,4 +76,98 @@ test("buildCategoriesKeyboard giữ tên danh mục tới 36 ký tự và DIVIDE
     ]).reply_markup.inline_keyboard;
     assert.equal(kb[0][0].text, "🤖 CHATGPT PLUS BUSINESS AUTO · 9");
     assert.equal(DIVIDER.length, 24);
+});
+
+test("buildProductsKeyboard tự kế thừa custom emoji ID của danh mục mà không cần điền vào từng sản phẩm", () => {
+    const gmailCategory = {
+        id: "cat-gmail",
+        name: "GMAIL",
+        icon: "📧",
+        iconEmojiId: "5368324170671202286",
+    };
+    const products = [
+        { id: "p1", name: "GMAIL CỔ TRÂU RANDOM IP 2010-2025 CÓ 2FA", deliveryMode: "API_CALL", price: 37000, currency: "VND", icon: "📦", iconEmojiId: null, categoryId: "cat-gmail" },
+        { id: "p2", name: "GMAIL REG NEW LOG ALL THIẾT BỊ", deliveryMode: "API_CALL", price: 8500, currency: "VND", icon: "📦", iconEmojiId: "5999999999999999999", categoryId: "cat-gmail" },
+    ];
+    const stockById = new Map([
+        ["p1", 46],
+        ["p2", 168],
+    ]);
+
+    const rows = buildProductsKeyboard(products, {
+        categoryId: "cat-gmail",
+        category: gmailCategory,
+        stockById,
+        lang: "vi",
+    }).reply_markup.inline_keyboard;
+
+    // SP không có iconEmojiId tự thừa hưởng iconEmojiId của danh mục GMAIL, không chèn trùng emoji chữ
+    assert.equal(rows[0][0].icon_custom_emoji_id, "5368324170671202286");
+    assert.equal(rows[0][0].text, "[46] GMAIL CỔ TRÂU RANDOM IP 2010-2025 CÓ 2FA | 37k");
+    // SP tự khai báo iconEmojiId riêng vẫn giữ ưu tiên của riêng nó
+    assert.equal(rows[1][0].icon_custom_emoji_id, "5999999999999999999");
+    assert.equal(rows[1][0].text, "[168] GMAIL REG NEW LOG ALL THIẾT BỊ | 8.5k");
+});
+
+test("buildProductsKeyboard và buildProductButton kế thừa emoji thường của danh mục (vd 🎨 XINGTU, ✨ WINK) vẫn giữ gọn giá", () => {
+    const xingtuCategory = {
+        id: "cat-xingtu",
+        name: "XINGTU",
+        icon: "🎨",
+        iconEmojiId: null,
+    };
+    const winkCategory = {
+        id: "cat-wink",
+        name: "WINK",
+        icon: "✨",
+        iconEmojiId: null,
+    };
+    const products = [
+        { id: "x1", name: "Xingtu SVIP 7D BHF", deliveryMode: "API_CALL", price: 75000, currency: "VND", categoryId: "cat-xingtu" },
+    ];
+    const stockById = new Map([["x1", 50], ["w1", 20]]);
+
+    const rows = buildProductsKeyboard(products, {
+        categoryId: "cat-xingtu",
+        category: xingtuCategory,
+        stockById,
+        lang: "vi",
+    }).reply_markup.inline_keyboard;
+
+    assert.equal(rows[0][0].icon_custom_emoji_id, undefined);
+    assert.equal(rows[0][0].text, "🎨 [50] XINGTU SVIP 7D BHF | 75k");
+    assert.ok(rows[0][0].text.length <= 64);
+
+    // Kiểm tra chế độ "Tất cả sản phẩm" (buildProductButton theo từng category riêng)
+    const winkBtn = buildProductButton(
+        { id: "w1", name: "Wink VIP+ 14 Ngày - BHF", deliveryMode: "API_CALL", price: 53000, currency: "VND", categoryId: "cat-wink" },
+        { stockById, category: winkCategory, lang: "vi" },
+    );
+    assert.equal(winkBtn.icon_custom_emoji_id, undefined);
+    assert.equal(winkBtn.text, "✨ [20] WINK VIP+ 14 NGÀY - BHF | 53k");
+});
+
+test("applyCategoryIconToProduct và resolveCategoryIcon kế thừa icon danh mục đúng ưu tiên cho trang chi tiết", () => {
+    const gmailCat = { id: "c1", name: "GMAIL", icon: "📧", iconEmojiId: "5368324170671202286" };
+    const xingtuCat = { id: "c2", name: "XINGTU", icon: "🎨", iconEmojiId: null };
+
+    assert.deepEqual(resolveCategoryIcon(gmailCat), { char: "📧", id: "5368324170671202286", fromCategory: true });
+    assert.deepEqual(resolveCategoryIcon(xingtuCat), { char: "🎨", id: null, fromCategory: true });
+
+    // SP mặc định icon "📦" không có iconEmojiId → lấy custom emoji danh mục
+    const p1 = { id: "p1", name: "Gmail cổ", icon: "📦", iconEmojiId: null };
+    const r1 = applyCategoryIconToProduct(p1, gmailCat);
+    assert.equal(r1.iconEmojiId, "5368324170671202286");
+    assert.equal(r1.icon, "📧");
+    assert.equal(p1.iconEmojiId, null, "không được mutate object gốc");
+
+    // SP mặc định icon "📦" trong danh mục emoji thường → kế thừa 🎨
+    const p2 = { id: "p2", name: "Xingtu", icon: "📦", iconEmojiId: null };
+    const r2 = applyCategoryIconToProduct(p2, xingtuCat);
+    assert.equal(r2.icon, "🎨");
+    assert.equal(r2.iconEmojiId, null);
+
+    // SP có iconEmojiId riêng → giữ nguyên
+    const p3 = { id: "p3", name: "Gmail VIP", icon: "⭐", iconEmojiId: "5111111111111111111" };
+    assert.equal(applyCategoryIconToProduct(p3, gmailCat), p3);
 });

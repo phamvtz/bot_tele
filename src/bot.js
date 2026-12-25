@@ -61,7 +61,8 @@ import { parseReferralStartParam } from "./referral-math.js";
 import { createReferralBotModule } from "./bot-referral.js";
 import { webLoginStore } from "./web-login.js";
 import { signTmaSessionToken, signReplyMiniAppToken } from "./middleware/tmaAuth.js";
-import { renderCategoryList, renderProductsInCategory, renderAllProducts, getHiddenCategoryIds, invalidateCategoryCache } from "./category.js";
+import { renderCategoryList, renderProductsInCategory, renderAllProducts, getCategoriesByIdMap, getHiddenCategoryIds, invalidateCategoryCache } from "./category.js";
+import { applyCategoryIconToProduct, getProductEmojis } from "./emoji-map.js";
 import { filterProductsByVisibleCategories, isProductHiddenByCategory } from "./catalog-visibility.js";
 import {
     applyFlashToProduct, applyFlashToProducts, applyOfferToProduct, getActiveFlashOffer, invalidateFlashOfferCache,
@@ -167,6 +168,7 @@ import {
     iconUrlBtn,
     iconWebAppBtn,
     navBtn,
+    resolveProductButtonIcon,
 } from "./bot-ui/keyboards.js";
 import { answerCallback, safeEditOrReply, sendChatAction } from "./bot-ui/safe.js";
 import { getVipLevels, getVipEmoji, getVipDiscount, getVipLevelsVersion } from "./vip.js";
@@ -1858,6 +1860,29 @@ export function createBot({ paymentProvider }) {
     const flashCtx = (ctx) => ({ telegramId: ctx.from?.id, isAdmin: false });
     const flashProduct = (product, ctx) => applyFlashToProduct(product, ctx.from?.id, { isAdmin: false });
     const flashProductList = (products, ctx) => applyFlashToProducts(products, ctx.from?.id, { isAdmin: false });
+    // Kế thừa icon danh mục (custom emoji hoặc emoji thường) cho sản phẩm nếu sản phẩm
+    // không tự set iconEmojiId — giữ nguyên ưu tiên icon_overrides nếu admin từng cấu hình.
+    const withResolvedProductIcon = async (product, iconSetting = null) => {
+        if (!product) return product;
+        let resolved = product;
+        try {
+            const iconOverrides = iconSetting?.value ? JSON.parse(iconSetting.value) : {};
+            const ov = iconOverrides[product.id];
+            if (typeof ov === "string" && ov && !String(resolved.iconEmojiId || "").trim()) {
+                if (ov.startsWith("tg:")) {
+                    resolved = { ...resolved, iconEmojiId: ov.slice(3) };
+                } else if (!String(resolved.icon || "").trim()) {
+                    resolved = { ...resolved, icon: ov };
+                }
+            }
+        } catch {}
+        if (!String(resolved.iconEmojiId || "").trim() && resolved.categoryId) {
+            const categoriesById = await getCategoriesByIdMap().catch(() => new Map());
+            const cat = categoriesById.get(resolved.categoryId) || null;
+            if (cat) resolved = applyCategoryIconToProduct(resolved, cat);
+        }
+        return resolved;
+    };
     // Một dòng giá, có gạch-ngang khi khách đang giữ ưu đãi. Dùng ở các màn prompt số
     // lượng và danh sách — những chỗ không đi qua productDetailMessage.
     const flashPriceHtml = (product, lang, flash) => (flash
@@ -2106,14 +2131,8 @@ export function createBot({ paymentProvider }) {
                     getCachedSoldCount(product.id),
                     getCachedIconOverrides(),
                 ]);
-                const icons2 = iconSetting2?.value ? JSON.parse(iconSetting2.value) : {};
-                const icon = icons2[product.id] || product.icon || iconOf("FIELD_STOCK");
-                const productDisplay = await flashProduct(
-                    icon?.startsWith?.("tg:")
-                        ? { ...product, iconEmojiId: icon.slice(3) }
-                        : { ...product, icon },
-                    ctx,
-                );
+                const resolvedProduct = await withResolvedProductIcon(product, iconSetting2);
+                const productDisplay = await flashProduct(resolvedProduct, ctx);
                 const lang = getLang(ctx);
                 const inStock = isProductInStock(product, stockCount);
                 const inputReqs = inStock && productDisplay.price > 0 ? getApiPurchaseRequirements(product) : null;
@@ -2460,7 +2479,11 @@ export function createBot({ paymentProvider }) {
 
         // Danh sách này CÓ hiện giá, nên khách giữ ưu đãi phải thấy giá của chính họ
         // ngay ở đây (§2). Bản gộp nên chỉ tốn hai query cho cả danh sách, không phải 2N.
-        const pricedProducts = await flashProductList(products, ctx);
+        const categoriesById = await getCategoriesByIdMap().catch(() => new Map());
+        const [pricedProducts, emojiById] = await Promise.all([
+            flashProductList(products, ctx),
+            getProductEmojis(products, { categoriesById }),
+        ]);
         const lines = pricedProducts.map((product, index) => (Number(product.flashPct) > 0
             ? `<b>${index + 1}.</b> ${flashListLabel({
                 name: product.name, priceAfter: product.price, currency: product.currency,
@@ -2469,7 +2492,17 @@ export function createBot({ paymentProvider }) {
             : `<b>${index + 1}.</b> ${escapeHtml(product.name)}\n${formatUsdPrimary(product.price, product.currency, { lang, rate: liveUsdVndRate() })}`));
         await editMenu(ctx, `<b>${uiText.newPackages}</b>\n${DIVIDER}\n${lines.join("\n\n")}`, {
             ...Markup.inlineKeyboard([
-                ...products.map((product) => [Markup.button.callback(`${truncateText(product.name, 56)}`, `product:${product.id}`)]),
+                ...products.map((product) => {
+                    const cat = product.categoryId ? categoriesById.get(product.categoryId) || null : null;
+                    const { customEmojiId, unicodeIcon } = resolveProductButtonIcon(product, { emojiById, category: cat });
+                    const rawName = String(product.name || "");
+                    const label = unicodeIcon && !rawName.trimStart().startsWith(unicodeIcon)
+                        ? `${unicodeIcon} ${truncateText(rawName, 53)}`
+                        : truncateText(rawName, 56);
+                    const btn = { text: label, callback_data: `product:${product.id}` };
+                    if (customEmojiId) btn.icon_custom_emoji_id = customEmojiId;
+                    return [btn];
+                }),
                 [Markup.button.callback(uiText.products, "LIST_PRODUCTS")],
                 [Markup.button.callback(uiText.menu, "BACK_HOME")],
             ]),
@@ -2622,12 +2655,7 @@ export function createBot({ paymentProvider }) {
                     getCachedIconOverrides(),
                 ]);
                 const inStock = isProductInStock(product, stockCount);
-                let productDisplay2 = product;
-                try {
-                    const iconOvs = iconSetting2 ? JSON.parse(iconSetting2.value) : {};
-                    const ov2 = iconOvs[product.id];
-                    if (ov2?.startsWith("tg:") && !product.iconEmojiId) productDisplay2 = { ...product, iconEmojiId: ov2.slice(3) };
-                } catch {}
+                let productDisplay2 = await withResolvedProductIcon(product, iconSetting2);
                 productDisplay2 = await flashProduct(productDisplay2, ctx);
                 const inputReqs2 = inStock && productDisplay2.price > 0 ? getApiPurchaseRequirements(product) : null;
                 const text = productDetailMessage({ product: productDisplay2, stockCount, soldCount: soldCount + (product.soldFake || 0), lang, flash: flashViewOf(productDisplay2) });
@@ -5631,15 +5659,8 @@ ${lines.join("\n\n")}`, {
         ]);
         const inStock = isProductInStock(product, stockCount);
 
-        // Inject tg: icon from icon_overrides if product has no iconEmojiId set
-        let productDisplay = product;
-        try {
-            const iconOverrides = iconSetting ? JSON.parse(iconSetting.value) : {};
-            const ov = iconOverrides[product.id];
-            if (ov?.startsWith("tg:") && !product.iconEmojiId) {
-                productDisplay = { ...product, iconEmojiId: ov.slice(3) };
-            }
-        } catch {}
+        // Inject tg: icon from icon_overrides or inherit parent category icon if product has no iconEmojiId set
+        let productDisplay = await withResolvedProductIcon(product, iconSetting);
         // Giá của CHÍNH khách đang xem. Đặt SAU bước icon vì cả hai đều trả bản copy —
         // làm ngược lại thì bước icon sẽ spread từ bản gốc và xoá mất giá ưu đãi.
         // `getCachedProduct` trả object DÙNG CHUNG, nên tuyệt đối không mutate ở đây.

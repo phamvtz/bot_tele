@@ -264,20 +264,43 @@ function formatCompactButtonPrice(product) {
 
 const MAX_PRODUCT_BUTTON_CHARS = 62;
 
-export function compactProductLabel(product, { stockById = new Map(), soldById = new Map(), emojiById = new Map(), lang = "vi", flashPct = 0, outOfStockLabel = null } = {}) {
+export function resolveProductButtonIcon(product, { emojiById = new Map(), category = null } = {}) {
+    const emoji = emojiById?.get?.(product?.id) || null;
+    const ownEmojiId = String(product?.iconEmojiId || "").trim() || null;
+    const catEmojiId = String(category?.iconEmojiId || "").trim() || null;
+    const rawCustomId = ownEmojiId || String(emoji?.id || "").trim() || catEmojiId || null;
+    const customEmojiId = CUSTOM_EMOJI_ENABLED ? rawCustomId : null;
+
+    if (customEmojiId) {
+        return { customEmojiId, unicodeIcon: "" };
+    }
+
+    // Khi danh mục chỉ dùng emoji thường (vd 🎨 XINGTU, ✨ WINK) hoặc CUSTOM_EMOJI_ENABLED=false,
+    // kế thừa đúng emoji của danh mục thay vì bắt admin nhập icon cho từng sản phẩm.
+    const unicodeIcon = emoji?.fromCategory
+        ? String(emoji.char || "").trim()
+        : String(category?.icon || "").trim();
+    return { customEmojiId: null, unicodeIcon };
+}
+
+export function compactProductLabel(product, { stockById = new Map(), soldById = new Map(), emojiById = new Map(), category = null, lang = "vi", flashPct = 0, outOfStockLabel = null } = {}) {
     // Nhãn nút KHÔNG parse HTML và bị Telegram giới hạn, nên dấu hiệu flash sale ở
     // đây chỉ là ⚡ đầu nhãn và −N% cuối nhãn; giá gọn `| 42k` nằm ngay sau tên để
     // khách nhìn thấy giá luôn không cần bấm vào chi tiết. Tính phần tên còn lại theo
-    // độ dài tag tồn kho / giá / flash để giữ giá luôn hiển thị đủ, không bị cắt cụt.
+    // độ dài tag tồn kho / giá / flash / icon danh mục để giữ giá luôn hiển thị đủ.
     const pct = Number(flashPct) > 0 ? Number(flashPct) : 0;
-    const prefix = pct ? "⚡ " : "";
+    const { unicodeIcon } = resolveProductButtonIcon(product, { emojiById, category });
+    const rawName = resolveProductCopy(product, lang).name || product.name;
+    const rawCount = stockById.get(product.id);
+    const hasStockTag = hasTrackedStockCount(product, rawCount);
+    const skipDupUnicode = Boolean(unicodeIcon && !hasStockTag && String(rawName || "").trimStart().startsWith(unicodeIcon));
+    const iconPrefix = unicodeIcon && !skipDupUnicode ? `${unicodeIcon} ` : "";
+    const prefix = `${iconPrefix}${pct ? "⚡ " : ""}`;
     const priceStr = formatCompactButtonPrice(product);
     const priceTag = priceStr ? ` | ${priceStr}` : "";
     const suffix = pct ? ` −${pct}%` : "";
     const tail = `${priceTag}${suffix}`;
-    const rawName = resolveProductCopy(product, lang).name || product.name;
-    const rawCount = stockById.get(product.id);
-    if (hasTrackedStockCount(product, rawCount)) {
+    if (hasStockTag) {
         const count = rawCount ?? 0;
         const stockTag = count > 0 ? `[${count}]` : `[${outOfStockLabel || uiLabel(lang, "outOfStock")}]`;
         const maxNameLen = Math.max(24, MAX_PRODUCT_BUTTON_CHARS - prefix.length - stockTag.length - 1 - tail.length);
@@ -287,6 +310,17 @@ export function compactProductLabel(product, { stockById = new Map(), soldById =
 
     const maxNameLen = Math.max(28, MAX_PRODUCT_BUTTON_CHARS - prefix.length - tail.length);
     return `${prefix}${truncateText(rawName, maxNameLen).toUpperCase()}${tail}`;
+}
+
+export function buildProductButton(product, { stockById = new Map(), soldById = new Map(), emojiById = new Map(), category = null, lang = "vi", flashPct = 0, outOfStockLabel = null } = {}) {
+    const { customEmojiId } = resolveProductButtonIcon(product, { emojiById, category });
+    const btn = {
+        text: compactProductLabel(product, { stockById, soldById, emojiById, category, lang, flashPct, outOfStockLabel }),
+        callback_data: `product:${product.id}`,
+        style: isProductInStock(product, stockById.get(product.id)) ? "success" : "danger",
+    };
+    if (customEmojiId) btn.icon_custom_emoji_id = customEmojiId;
+    return btn;
 }
 
 function buildCategoryButton(category) {
@@ -561,17 +595,18 @@ export function buildCategoriesKeyboard(categories, { page = 1, totalPages = 1, 
     return Markup.inlineKeyboard(rows);
 }
 
-export function buildProductsKeyboard(products, { categoryId, page = 1, totalPages = 1, stockById = new Map(), soldById = new Map(), emojiById = new Map(), lang = "vi", flashById = new Map() } = {}) {
+export function buildProductsKeyboard(products, { categoryId, category = null, page = 1, totalPages = 1, stockById = new Map(), soldById = new Map(), emojiById = new Map(), lang = "vi", flashById = new Map() } = {}) {
     const rows = products.map((product) => {
         // `flashById` rỗng (mặc định) → hệt hành vi cũ. Chỉ khách ĐÃ NHẬN ưu đãi mới
         // có phần tử trong map này, nên người khác nhìn danh sách không thấy gì lạ.
-        const btn = {
-            text: compactProductLabel(product, { stockById, soldById, emojiById, lang, flashPct: flashById.get(product.id)?.discountPct || 0 }),
-            callback_data: `product:${product.id}`,
-            style: isProductInStock(product, stockById.get(product.id)) ? "success" : "danger",
-        };
-        const emoji = emojiById.get(product.id);
-        if (CUSTOM_EMOJI_ENABLED && emoji?.id) btn.icon_custom_emoji_id = emoji.id;
+        const btn = buildProductButton(product, {
+            stockById,
+            soldById,
+            emojiById,
+            category,
+            lang,
+            flashPct: flashById.get(product.id)?.discountPct || 0,
+        });
         return [btn];
     });
 

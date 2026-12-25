@@ -1011,7 +1011,7 @@ export default function Products() {
                         value={form.iconEmojiId}
                         onChange={f("iconEmojiId")}
                         inputMode="numeric"
-                        placeholder="5368324170671202286"
+                        placeholder="Để trống = tự lấy icon của danh mục"
                         className="w-full dev-input px-3 py-2 text-xs font-mono"
                       />
                     </div>

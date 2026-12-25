@@ -1,6 +1,6 @@
 import { Markup } from "telegraf";
 import prisma from "./lib/prisma.js";
-import { buildCategoriesKeyboard, buildProductsKeyboard, compactProductLabel, navBtn } from "./bot-ui/keyboards.js";
+import { buildCategoriesKeyboard, buildProductButton, buildProductsKeyboard, compactProductLabel, navBtn } from "./bot-ui/keyboards.js";
 import {
     categoriesMessage,
     emptyCategoriesMessage,
@@ -92,6 +92,15 @@ export async function getActiveCategories() {
 
 export async function getHiddenCategoryIds() {
     return splitCategoriesByVisibility(await getAllCategories()).hiddenCategoryIds;
+}
+
+export async function getCategoriesByIdMap() {
+    const cached = cacheGet("categories_by_id_map");
+    if (cached) return cached;
+    const categories = await getAllCategories();
+    const map = new Map(categories.map((cat) => [cat.id, cat]));
+    cacheSet("categories_by_id_map", map);
+    return map;
 }
 
 export async function getCategoryById(id) {
@@ -226,19 +235,21 @@ export async function renderAllProducts(page = 1, { lang = "vi", telegramId = nu
     const stockById = await getStockCounts(products, { forceRefresh });
     const sortedProducts = sortProductsInStockFirst(products, stockById);
     const pageSlice = sortedProducts.slice(start, start + ALL_PRODUCTS_PAGE_SIZE);
-    const flashById = await flashOffersById(pageSlice, { telegramId, isAdmin });
+    const categoriesById = await getCategoriesByIdMap().catch(() => new Map());
+    const [emojiById, flashById] = await Promise.all([
+        getProductEmojis(pageSlice, { categoriesById }),
+        flashOffersById(pageSlice, { telegramId, isAdmin }),
+    ]);
     const visibleProducts = pageSlice.map((p) => (p ? applyOfferToProduct(p, flashById.get(String(p.id)) || null) : p));
 
-    const rows = visibleProducts.map((product) => [{
-        text: compactProductLabel(product, {
-            stockById,
-            lang,
-            flashPct: flashById.get(product.id)?.discountPct || 0,
-            outOfStockLabel: copy.out,
-        }),
-        callback_data: `product:${product.id}`,
-        style: isProductInStock(product, stockById.get(product.id)) ? "success" : "danger",
-    }]);
+    const rows = visibleProducts.map((product) => [buildProductButton(product, {
+        stockById,
+        emojiById,
+        category: product.categoryId ? categoriesById.get(product.categoryId) || null : null,
+        lang,
+        flashPct: flashById.get(product.id)?.discountPct || 0,
+        outOfStockLabel: copy.out,
+    })]);
 
     if (totalPages > 1) {
         const nav = [];
@@ -293,7 +304,7 @@ export async function renderProductsInCategory(categoryId, page = 1, { lang = "v
     // soldById từng được fetch ở đây nhưng KHÔNG dùng trong render (compactProductLabel
     // chỉ đọc stockById; productsMessage không nhận soldById) → bỏ để tiết kiệm 1 query.
     const [emojiById, flashById] = await Promise.all([
-        getProductEmojis(pageSlice),
+        getProductEmojis(pageSlice, { category }),
         flashOffersById(pageSlice, { telegramId, isAdmin }),
     ]);
     const visibleProducts = pageSlice.map((p) => (p ? applyOfferToProduct(p, flashById.get(String(p.id)) || null) : p));

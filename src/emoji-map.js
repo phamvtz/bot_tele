@@ -118,11 +118,56 @@ export async function matchEmojiByName(name = "") {
     return null;
 }
 
+const GENERIC_PRODUCT_ICONS = new Set(["📦", "🟢", "🔴"]);
+
 /**
- * Build a Map<productId, { char, id }> for a list of products.
- * Respects manually set product.iconEmojiId first.
+ * Resolve icon config from a category object (custom emoji ID first, else unicode icon).
  */
-export async function getProductEmojis(products = []) {
+export function resolveCategoryIcon(category) {
+    if (!category) return null;
+    const id = String(category.iconEmojiId || "").trim() || null;
+    const char = String(category.icon || "").trim() || null;
+    if (!id && !char) return null;
+    return { char: char || "📦", id, fromCategory: true };
+}
+
+/**
+ * Return a copy of `product` inheriting its parent category's icon when the product
+ * does not explicitly specify its own `iconEmojiId` (or custom non-default `icon`).
+ * Never mutates the input product object.
+ */
+export function applyCategoryIconToProduct(product, category) {
+    if (!product || !category) return product;
+    const ownEmojiId = String(product.iconEmojiId || "").trim();
+    if (ownEmojiId) return product;
+
+    const catIcon = resolveCategoryIcon(category);
+    if (!catIcon) return product;
+
+    if (catIcon.id) {
+        return {
+            ...product,
+            icon: catIcon.char || product.icon || "📦",
+            iconEmojiId: catIcon.id,
+        };
+    }
+
+    const ownIcon = String(product.icon || "").trim();
+    if (!ownIcon || GENERIC_PRODUCT_ICONS.has(ownIcon)) {
+        return {
+            ...product,
+            icon: catIcon.char,
+        };
+    }
+
+    return product;
+}
+
+/**
+ * Build a Map<productId, { char, id, fromCategory? }> for a list of products.
+ * Priority: explicit product.iconEmojiId > parent category icon > keyword fallback.
+ */
+export async function getProductEmojis(products = [], { category = null, categoriesById = null } = {}) {
     if (!products.length) return new Map();
 
     // Preload cache once
@@ -131,8 +176,18 @@ export async function getProductEmojis(products = []) {
     const result = new Map();
     await Promise.all(
         products.map(async (product) => {
-            if (product.iconEmojiId) {
-                result.set(product.id, { char: product.icon || "📦", id: product.iconEmojiId });
+            const ownEmojiId = String(product?.iconEmojiId || "").trim();
+            if (ownEmojiId) {
+                result.set(product.id, { char: product.icon || "📦", id: ownEmojiId });
+                return;
+            }
+            const parentCategory = category
+                || (categoriesById && product?.categoryId ? categoriesById.get(product.categoryId) : null)
+                || product?.category
+                || null;
+            const catIcon = resolveCategoryIcon(parentCategory);
+            if (catIcon) {
+                result.set(product.id, catIcon);
                 return;
             }
             const match = await matchEmojiByName(product.name);
