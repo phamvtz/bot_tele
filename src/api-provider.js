@@ -44,7 +44,7 @@ const SAFE_409_ERROR_CODES = new Set([
     "FORBIDDEN",
 ]);
 const INSUFFICIENT_BALANCE_MSG_RE = /insufficient[_\s-]?(balance|funds|donate[_\s-]?credits?|credits?)|not[_\s-]?enough[_\s-]?(balance|funds|credits?)|low[_\s-]?balance|balance[_\s-]?insufficient|số\s*dư\s*không\s*đủ|không\s*đủ\s*(số\s*dư|tiền|credit)|so\s*du\s*khong\s*du|khong\s*du\s*(so\s*du|tien|credit)/i;
-const PROVIDER_BUSY_MSG_RE = /hang\s+vua\s+duoc\s+mua|hàng\s+vừa\s+được\s+mua/i;
+const PROVIDER_BUSY_MSG_RE = /hang\s+vua\s+duoc\s+mua|hàng\s+vừa\s+được\s+mua|stock\s+was\s+just\s+purchased|purchased\s+by\s+another\s+buyer/i;
 const AMBIGUOUS_ERROR_CODES = new Set([
     "DUPLICATE_ORDER",
     "DUPLICATE_IDEMPOTENCY_KEY",
@@ -742,10 +742,15 @@ export function extractProviderBalance(data, { apiFormat = "standard" } = {}) {
 
     const candidates = [
         data.balance,
+        data.balance_vnd,
         data.user?.balance,
+        data.user?.balance_vnd,
         data.data?.balance,
+        data.data?.balance_vnd,
         data.wallet?.balance,
+        data.wallet?.balance_vnd,
         data.account?.balance,
+        data.account?.balance_vnd,
         data.credits,
         data.data?.credits,
     ];

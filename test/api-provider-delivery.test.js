@@ -516,6 +516,60 @@ test("QwanHaiShop Telehub API v1 (telehub): detect format, config defaults, buy 
     };
     assert.equal(isDefinitiveApiCallRejection(race409), true);
     assert.equal(isApiCallProviderBusyError(race409), true);
+
+    // TunvnMMO variant: /api/balance trả balance_vnd ở top-level & HTTP 409 tiếng Anh
+    const tunvnBal = extractProviderBalance({
+        success: true,
+        user_id: 8548644671,
+        username: null,
+        balance_vnd: 125000,
+        balance_usdt: 2.5,
+        usdt_vnd: 25979,
+    }, { apiFormat: "telehub" });
+    assert.deepEqual(tunvnBal, {
+        balance: 125000,
+        unit: "VND",
+        balanceUsdt: 2.5,
+        acceptingOrders: true,
+        accountLabel: "",
+        topupUrl: "",
+        creditPriceVnd: null,
+    });
+    const tunvnCfg = parseApiCallConfig({
+        baseUrl: "https://tunvnmmo.duckdns.org/",
+        apiFormat: "telehub",
+        authMode: "x-api-key",
+        apiKey: "tunvn_test_key",
+        listEndpoint: "/api/products",
+        purchaseEndpoint: "/api/buy",
+        balanceEndpoint: "/api/balance",
+        providerProductId: "87",
+    });
+    assert.equal(tunvnCfg?.balanceEndpoint, "/api/balance");
+    assert.equal(tunvnCfg?.idField, "id");
+    assert.equal(tunvnCfg?.stockField, "stock");
+    const tunvnBuy = buildProviderPurchaseRequest({
+        config: tunvnCfg,
+        order: { id: "ord-tunvn-1", quantity: 1 },
+        orderCode: "ORDTV1",
+    });
+    assert.equal(tunvnBuy.url, "https://tunvnmmo.duckdns.org/api/buy");
+    assert.deepEqual(tunvnBuy.body, { product_id: 87, quantity: 1, currency: "vnd" });
+    assert.equal(
+        extractApiDeliveryContent({
+            success: true,
+            order: { order_group: "ORD1", product: "Capcut Pro 1M(FW)", quantity: 1, total_price: 27900, currency: "VND" },
+            items: ["mail@example.com | pass123"],
+            new_balance: 97100,
+        }),
+        "mail@example.com | pass123",
+    );
+    const tunvn409 = {
+        httpStatus: 409,
+        responseJson: { success: false, error: "Stock was just purchased by another buyer; safe to retry" },
+    };
+    assert.equal(isDefinitiveApiCallRejection(tunvn409), true);
+    assert.equal(isApiCallProviderBusyError(tunvn409), true);
 });
 
 test("Bunnies Shop Worker API v1 (bunnies): detect format, available_stock, category_id order body & profile balance", () => {
