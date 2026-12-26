@@ -14,6 +14,7 @@ import {
     serializeDumpArchive,
     verifyArchiveFile,
 } from "../scripts/backup-mongo.mjs";
+import { parseBackupStreamBuffer } from "../scripts/pull-vps-backup.mjs";
 
 test("backup-mongo giữ nguyên kiểu BSON (ObjectId, Date) và phát hiện hỏng SHA-256", async () => {
     const oid = new ObjectId("6b0ac539c5da3125e37d3e5f");
@@ -102,4 +103,20 @@ test("rotateBackupFiles giữ đúng số bản mới nhất và xóa cả file 
     } finally {
         await fs.rm(tmpDir, { recursive: true, force: true });
     }
+});
+
+test("parseBackupStreamBuffer tách đúng header FILENAME/SHA256 và chặn tên file path-traversal", () => {
+    const sha = "a".repeat(64);
+    const body = Buffer.from([0x1f, 0x8b, 0x08, 0x00, 0x01, 0x02]);
+    const stream = Buffer.concat([
+        Buffer.from(`FILENAME:mongo-full-2026-12-26T03-30-00-000Z-daily.ejson.gz\nSHA256:${sha}\n`, "utf8"),
+        body,
+    ]);
+    const parsed = parseBackupStreamBuffer(stream);
+    assert.equal(parsed.filename, "mongo-full-2026-12-26T03-30-00-000Z-daily.ejson.gz");
+    assert.equal(parsed.sha256, sha);
+    assert.deepEqual(parsed.body, body);
+
+    const bad = Buffer.from(`FILENAME:../evil.ejson.gz\nSHA256:${sha}\nxyz`, "utf8");
+    assert.throws(() => parseBackupStreamBuffer(bad), /Unsafe backup filename/);
 });

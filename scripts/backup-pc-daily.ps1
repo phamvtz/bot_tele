@@ -1,5 +1,6 @@
 # Daily verified MongoDB backup runner for Windows PC (Task Scheduler).
-# Uses local .env (MONGODB_URI / MONGODB_DB) — stores NO SSH passwords.
+# Pulls the latest verified backup from VPS over a restricted read-only SSH key
+# (configured in gitignored backups/pc-backup.env — zero passwords stored).
 $ErrorActionPreference = "Stop"
 
 $projectDir = Split-Path -Parent $PSScriptRoot
@@ -30,7 +31,7 @@ if (-not $nodeExe) {
 
 Push-Location $projectDir
 try {
-    $output = & $nodeExe "scripts/backup-mongo.mjs" --out $backupDir --keep 14 --verify --tag "pc-daily" 2>&1
+    $output = & $nodeExe "scripts/pull-vps-backup.mjs" --out $backupDir --keep 14 2>&1
     $exitCode = $LASTEXITCODE
     if ($output) {
         ($output | Out-String).TrimEnd() | Add-Content -Path $logFile -Encoding UTF8
